@@ -4,7 +4,6 @@ use core::{fmt, hash};
 use super::{QName, raw};
 use crate::string_pool::InternedString;
 
-#[cfg(feature = "embedded")]
 #[path = "dom/current.rs"]
 pub(crate) mod current;
 
@@ -442,7 +441,6 @@ impl<'d> Element<'d> {
 
     /// Borrow declarations without a snapshot. The internal callback must not
     /// mutate this arena while its immutable storage guard is live.
-    #[cfg(feature = "embedded")]
     pub(crate) fn try_visit_namespace_labels<E>(
         &self,
         work: &impl structured_asn1::memory::Work,

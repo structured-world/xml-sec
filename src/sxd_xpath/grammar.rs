@@ -12,11 +12,7 @@ use crate::node_test::NameTest;
 use crate::token::{AxisName, NodeTestName, TokenData as Token};
 use crate::tokenizer;
 
-#[cfg(feature = "embedded")]
 use crate::hard_limits::xpath as limits;
-#[cfg(not(feature = "embedded"))]
-#[path = "../hard_limits/xpath.rs"]
-mod limits;
 
 pub(super) const MAX_DEPTH: usize = limits::MAX_DEPTH;
 
@@ -32,11 +28,7 @@ pub(crate) enum Fault<T> {
     Tokenizer(tokenizer::Error),
     TrailingSlash,
     UnexpectedToken(T),
-    AllocationLimit {
-        limit: usize,
-        actual: usize,
-    },
-    #[cfg(feature = "embedded")]
+    AllocationLimit { limit: usize, actual: usize },
     Resource(structured_asn1::memory::MemoryError),
 }
 
@@ -56,7 +48,6 @@ impl<T: core::fmt::Debug> core::fmt::Display for Fault<T> {
             Self::AllocationLimit { limit, actual } => {
                 write!(f, "allocation limit {limit} exceeded by {actual}")
             }
-            #[cfg(feature = "embedded")]
             Self::Resource(cause) => cause.fmt(f),
         }
     }

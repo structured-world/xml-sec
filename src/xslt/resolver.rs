@@ -1,4 +1,3 @@
-#[cfg(feature = "embedded")]
 use crate::xml_input_shared as xml_sec_xml_input;
 
 use super::{ParseUsage, Reported, Result};

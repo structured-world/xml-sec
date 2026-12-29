@@ -12,8 +12,8 @@ use super::{
     format_number_sequence, metered_node_id_snapshot, select_attribute_set_declarations,
     validate_parameter_value, value_string,
 };
-use crate::budget::Meter;
-use crate::compiler::{AttributeSet, Instruction};
+use crate::xslt::budget::Meter;
+use crate::xslt::compiler::{AttributeSet, Instruction};
 use crate::{
     BudgetKind, CompileBudget, Compiler, Document, Error, ExecutionBudget, ExpandedName,
     NoResolver, NodeId, NodeKind, NodeReference, Value,
@@ -92,8 +92,9 @@ fn variable_scope_retains_its_hash_storage_charge() {
             &mut meter,
         )
         .expect("scope insertion remains within budget");
-    let index_bytes =
-        crate::budget::retained_hash_storage::<(ExpandedName, Value)>(scope.values.capacity());
+    let index_bytes = crate::xslt::budget::retained_hash_storage::<(ExpandedName, Value)>(
+        scope.values.capacity(),
+    );
 
     assert!(index_bytes > 0);
     assert_eq!(scope.retained_owned_bytes, index_bytes);
@@ -120,7 +121,7 @@ fn saved_variable_scopes_are_metered_before_detach_and_released_on_restore() {
     let mut scopes = Vec::new();
     let mut reserved = 0;
     let mut constrained = meter(scope_bytes * 6 - 1);
-    crate::budget::reserve_temporary_vec_slot(&mut scopes, &mut constrained, &mut reserved)
+    crate::xslt::budget::reserve_temporary_vec_slot(&mut scopes, &mut constrained, &mut reserved)
         .expect("active scope vector fits");
     scopes.extend((0..3).map(|_| super::VariableScope::default()));
     assert!(matches!(
@@ -135,7 +136,7 @@ fn saved_variable_scopes_are_metered_before_detach_and_released_on_restore() {
     let mut sufficient = meter(scope_bytes * 16);
     let mut scopes = Vec::new();
     let mut reserved = 0;
-    crate::budget::reserve_temporary_vec_slot(&mut scopes, &mut sufficient, &mut reserved)
+    crate::xslt::budget::reserve_temporary_vec_slot(&mut scopes, &mut sufficient, &mut reserved)
         .expect("active scope vector fits");
     scopes.extend((0..3).map(|_| super::VariableScope::default()));
     let before = sufficient.remaining_owned_bytes();
@@ -168,8 +169,9 @@ fn evaluated_parameters_retain_their_hash_storage_charge() {
             &mut unlimited_meter,
         )
         .expect("parameter table fits the test budget");
-    let index_bytes =
-        crate::budget::retained_hash_storage::<(ExpandedName, Value)>(parameters.values.capacity());
+    let index_bytes = crate::xslt::budget::retained_hash_storage::<(ExpandedName, Value)>(
+        parameters.values.capacity(),
+    );
 
     assert!(index_bytes > 0);
     assert_eq!(parameters.retained_owned_bytes, payload_bytes + index_bytes);
@@ -1179,12 +1181,12 @@ fn sibling_and_comment_fast_paths_charge_traversal() {
     // Implicit count/from patterns must not bypass the work gate while level="any"
     // traverses preceding nodes, even though no XPath expression is evaluated.
     execution.meter = Meter::new(budget, 0).expect("fresh work meter");
-    let instruction = crate::compiler::NumberInstruction {
+    let instruction = crate::xslt::compiler::NumberInstruction {
         value: None,
         count: None,
         from: None,
         level: "any".into(),
-        format: crate::compiler::AttributeValueTemplate(Vec::new()),
+        format: crate::xslt::compiler::AttributeValueTemplate(Vec::new()),
         lang: None,
         letter_value: None,
         grouping_separator: None,

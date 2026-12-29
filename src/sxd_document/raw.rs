@@ -10,7 +10,6 @@ use alloc::{
 };
 use core::{cell::RefCell, marker::PhantomData};
 
-#[cfg(feature = "embedded")]
 #[path = "raw/current.rs"]
 pub(crate) mod current;
 
@@ -1115,7 +1114,6 @@ impl Connections {
             .saturating_mul(core::mem::size_of::<(InternedString, InternedString)>())
     }
 
-    #[cfg(feature = "embedded")]
     pub(crate) fn try_visit_element_namespace_labels<E>(
         storage: &Storage,
         element: Index<Element>,

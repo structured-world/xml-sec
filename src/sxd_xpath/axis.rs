@@ -1,4 +1,3 @@
-#[cfg(feature = "embedded")]
 use crate::sxd_document as sxd_document_no_unsafe;
 use core::fmt;
 
@@ -397,7 +396,6 @@ where
 
 #[cfg(test)]
 mod test {
-    #[cfg(feature = "embedded")]
     #[test]
     fn current_namespace_axis_owns_labels_and_clones_without_copying() {
         // The shadow set and returned labels are actual current owners.
@@ -453,7 +451,6 @@ mod test {
             assert_eq!(work.used(), 0);
         }
     }
-    #[cfg(feature = "embedded")]
     #[test]
     fn current_axis_stack_precedes_matcher_and_retains_real_result_capacity() {
         // Descendant traversal must admit its actual stack before the first

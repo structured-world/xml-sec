@@ -2,7 +2,7 @@ use super::{
     EncodingCounter, OutputDefinition, OutputEncoding, OutputMethod, RenderBuffer, RenderTask,
     push_cdata_range, serialize, serialize_fragment,
 };
-use crate::budget::Meter;
+use crate::xslt::budget::Meter;
 use crate::{BudgetKind, Document, ExecutionBudget, ExpandedName, NodeKind};
 
 #[test]
@@ -13,7 +13,7 @@ fn output_definition_accounts_for_retained_cdata_hash_capacity() {
     with_cdata
         .cdata_section_elements
         .insert(ExpandedName::new(None::<String>, "e"));
-    let storage = crate::budget::retained_hash_storage::<ExpandedName>(
+    let storage = crate::xslt::budget::retained_hash_storage::<ExpandedName>(
         with_cdata.cdata_section_elements.capacity(),
     );
     assert!(

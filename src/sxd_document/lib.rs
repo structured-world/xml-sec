@@ -1,21 +1,4 @@
-//!
-//! ```
-//! # #[cfg(not(feature = "embedded"))]
-//! # {
-//! use sxd_document_no_unsafe::Package;
-//! let package = Package::new();
-//! let doc = package.as_document();
-//!
-//! let hello = doc.create_element("hello");
-//! hello.set_attribute_value("planet", "Earth");
-//! let comment = doc.create_comment("What about other planets?");
-//! let text = doc.create_text("Greetings, Earthlings!");
-//!
-//! hello.append_child(comment);
-//! hello.append_child(text);
-//! doc.root().append_child(hello);
-//! # }
-//! ```
+//! The indexed XML tree that `XPath` and XSLT evaluate over.
 //!
 //! ### Memory and ownership
 //!
@@ -53,23 +36,6 @@
 
 #![deny(rust_2018_idioms)]
 
-#[cfg(not(feature = "embedded"))]
-#[macro_use]
-extern crate peresil;
-#[cfg(not(feature = "embedded"))]
-extern crate alloc;
-
-// The standalone crate always has std; embedded, the tables follow xml-sec's build.
-#[cfg(not(feature = "embedded"))]
-mod collections {
-    pub(crate) use std::collections::HashSet as Set;
-    pub(crate) use std::collections::{HashMap as Map, hash_map as map};
-
-    pub(crate) trait Key: core::hash::Hash + Eq {}
-    impl<T: core::hash::Hash + Eq + ?Sized> Key for T {}
-}
-
-#[cfg(feature = "embedded")]
 use alloc::borrow::ToOwned;
 use alloc::string::String;
 use core::{
@@ -163,67 +129,48 @@ mod str_ext;
 mod raw;
 mod storage;
 pub(crate) mod string_pool;
+pub(crate) mod tables;
 pub use string_pool::{AccountedStringPool, InternedString};
 pub mod dom;
 #[doc(hidden)]
 pub mod thindom;
-// Embedded in xml-sec, the writer and the XML parser only serve tests;
-// documents under verification come from xml-sec's own parsers.
-#[cfg(any(test, not(feature = "embedded")))]
+// The writer and the XML parser only serve tests; evaluated documents are
+// projected from the parsers of the embedding.
+#[cfg(test)]
 pub mod writer;
 
-#[cfg(any(test, not(feature = "embedded")))]
+#[cfg(test)]
 pub mod parser;
 
-#[cfg(feature = "__internal_expose_string_pool")]
-pub mod __internal {
-    pub use super::string_pool::StringPool;
-}
-
 pub use crate::str::XmlChar;
-#[cfg(feature = "embedded")]
-pub use crate::{as_opt_str, as_qname, as_str, to_ns_str};
 
-#[macro_export]
 macro_rules! as_str {
     ($e:expr) => {
         &*$e
     };
 }
 
-#[macro_export]
 macro_rules! as_opt_str {
     ($e:expr) => {
         $e.as_deref()
     };
 }
 
-#[macro_export]
 macro_rules! as_qname {
     ($e:expr) => {
         $e.get()
     };
 }
 
-#[macro_export]
-macro_rules! to_ns_str {
-    ($e:expr) => {
-        ($e).to_owned().into()
-    };
-}
+pub(crate) use {as_opt_str, as_qname, as_str};
 
 /// String type used for namespace prefix/URI storage.
 ///
 /// The lifetime is intentionally retained so generic code has one public type
 /// signature; owned storage does not borrow from `'d`.
-#[cfg(not(feature = "embedded"))]
-pub type NsStr<'d> = String;
-
-#[cfg(feature = "embedded")]
 pub type NsStr<'d> = NamespaceText;
 
 /// Namespace payloads preserve the execution owner when identity handles clone.
-#[cfg(feature = "embedded")]
 #[derive(Debug, Clone)]
 pub enum NamespaceText {
     Native(String),
@@ -231,25 +178,21 @@ pub enum NamespaceText {
     Static(&'static str),
 }
 
-#[cfg(feature = "embedded")]
 impl NamespaceText {
     pub(crate) fn can_share(&self) -> bool {
         matches!(self, Self::Current(_) | Self::Static(_))
     }
 }
-#[cfg(feature = "embedded")]
 impl From<String> for NamespaceText {
     fn from(value: String) -> Self {
         Self::Native(value)
     }
 }
-#[cfg(feature = "embedded")]
 impl From<&str> for NamespaceText {
     fn from(value: &str) -> Self {
         Self::Native(value.to_owned())
     }
 }
-#[cfg(feature = "embedded")]
 impl core::ops::Deref for NamespaceText {
     type Target = str;
     fn deref(&self) -> &str {
@@ -260,45 +203,37 @@ impl core::ops::Deref for NamespaceText {
         }
     }
 }
-#[cfg(feature = "embedded")]
 impl AsRef<str> for NamespaceText {
     fn as_ref(&self) -> &str {
         self
     }
 }
-#[cfg(feature = "embedded")]
 impl PartialEq for NamespaceText {
     fn eq(&self, other: &Self) -> bool {
         **self == **other
     }
 }
-#[cfg(feature = "embedded")]
 impl Eq for NamespaceText {}
-#[cfg(feature = "embedded")]
 impl PartialOrd for NamespaceText {
     fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
-#[cfg(feature = "embedded")]
 impl Ord for NamespaceText {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         (**self).cmp(&**other)
     }
 }
-#[cfg(feature = "embedded")]
 impl core::borrow::Borrow<str> for NamespaceText {
     fn borrow(&self) -> &str {
         self
     }
 }
-#[cfg(feature = "embedded")]
 impl structured_asn1::memory::HashWork for NamespaceText {
     fn hash_work(&self) -> Result<u64, structured_asn1::memory::MemoryError> {
         structured_asn1::memory::HashWork::hash_work(&**self)
     }
 }
-#[cfg(feature = "embedded")]
 impl core::hash::Hash for NamespaceText {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         core::hash::Hash::hash(&**self, state);
@@ -434,7 +369,6 @@ impl Package {
         }
     }
 
-    #[cfg(feature = "embedded")]
     pub(crate) fn try_current(
         work: &impl structured_asn1::memory::Work,
     ) -> Result<Self, structured_asn1::memory::MemoryError> {

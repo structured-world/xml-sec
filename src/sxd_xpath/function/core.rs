@@ -1,8 +1,8 @@
 //! Storage-specialized `XPath` 1.0 core library.
-use super::super::xpath_size_number;
+use super::super::{Value, xpath_size_number};
 use super::{Args, Error};
 use crate::{
-    Value, context,
+    context,
     nodeset::{NamePart, Node},
     runtime::{List, Runtime},
 };

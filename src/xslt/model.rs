@@ -1,4 +1,3 @@
-#[cfg(feature = "embedded")]
 use crate::xml_input_shared as xml_sec_xml_input;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};

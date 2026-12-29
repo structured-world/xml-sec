@@ -21,7 +21,7 @@ libxmlsec1-compatible library run against it under coverage.
 
 The evidence directory must be new and outside Cargo build output. All-feature
 workspace tests execute with the real isolated token provider. Known lexical
-aliases of embedded XSLT/SXD/XML-input sources are remapped by rustc before
+aliases of the shared XSLT, XPath and XML-input sources are remapped by rustc before
 coverage instrumentation. LLVM merges their executions against one source;
 no file or package is excluded, and no better-looking percentage is selected.
 The report check rejects noncanonical or duplicate physical source identities.
@@ -72,6 +72,23 @@ the unpacked archive, with the xmlsec1 oracle and a disposable token. A test tha
 reads a sibling package or the donor checkout cannot pass there, so it stays out
 of the package through `include` in the root manifest and runs in the workspace.
 
+### Standalone XSLT Engine
+
+```sh
+cargo run -p xml-sec-tools -- xslt-package /new/directory/outside/the/repository
+```
+
+`xml-sec` and the standalone engine `xml-sec-xslt` compile the same sources
+below `src/`, which Cargo cannot package from the engine's own directory. The
+command copies the tracked sources, examples, contract tests and notices into
+`source/`, with a manifest derived from the crate's own, and runs `cargo package`
+there. Everything after that works on the unpacked archive: its dependency graph
+must come from the registry and hold no other package of this repository, its
+lints, unit and contract tests, documentation examples and example programs must
+pass, and the contract tests also run on the toolchain its `rust-version` names.
+The oracle corpus and the tests that read it stay in the repository. The command
+publishes nothing.
+
 ## Pedantic Lint
 
 `clippy::pedantic` is part of the workspace lint table in the root
@@ -99,7 +116,8 @@ not have.
 
 CI builds, lints and tests with the stable channel only and names no compiler
 release; `rust-version` is the declared minimum, and clippy's `incompatible_msrv`
-lint keeps standard-library use within it. The lint matrix of the `ci-blocks`
+lint keeps standard-library use within it. Only `xslt-package` also runs an older
+compiler, the one the packaged engine's `rust-version` declares. The lint matrix of the `ci-blocks`
 tool command resolves each feature graph separately: the default,
 backend, all-feature, experimental, FIPS and XSLT workspace graphs, plus
 library-only minimal graphs for `xmldsig`, `xmldsig-sign`, `xmlenc` and `xslt` on

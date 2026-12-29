@@ -195,12 +195,7 @@ fn the_runner_preserves_every_source_and_merges_every_object_for_the_85_percent_
     assert!(env.contains(&("CARGO_ENCODED_RUSTFLAGS".into(), flags.clone())));
     assert!(env.contains(&("LLVM_PROFILE_FILE".into(), "/target/x-%p.profraw".into())));
     assert!(flags.starts_with("-Dwarnings\x1f"));
-    for name in [
-        "xml-sec-xslt",
-        "sxd-document-no-unsafe",
-        "sxd-xpath-no-unsafe",
-        "xml-sec-xml-input",
-    ] {
+    for name in ["xml-sec-xslt", "xml-sec-xml-input"] {
         assert!(flags.contains(name), "{name}");
     }
     assert!(flags.contains("--remap-path-prefix=/repo/crates/xml-sec-xslt/../..=/repo"));

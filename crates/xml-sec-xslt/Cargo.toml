@@ -4,17 +4,27 @@ version = "0.1.1"
 publish = false
 edition = "2024"
 rust-version = "1.92"
-license = "Apache-2.0"
+# The XPath engine and its document tree derive from the MIT-licensed SXD
+# projects; LICENSE-THIRD-PARTY carries their notices.
+license = "Apache-2.0 AND MIT"
 description = "Safe Rust XSLT 1.0 compiler and runtime"
 repository = "https://github.com/structured-world/xml-sec"
 readme = "README.md"
+keywords = ["xslt", "xml", "xpath", "stylesheet", "transform"]
+categories = ["text-processing", "template-engine"]
 
 [lib]
 name = "xml_sec_xslt"
-# The published xml-sec package compiles the same sources for its XSLT transform.
-path = "../../src/xslt/lib.rs"
+# The sources are shared with xml-sec, which compiles them for its XSLT
+# transform. `xml-sec-tools xslt-package` copies them into a self-contained
+# package, where this file is src/lib.rs.
+path = "../../src/xslt_crate.rs"
 
 [features]
+default = ["std"]
+# The engine shares state across threads and reads the host clock on request,
+# so it builds only with this feature.
+std = ["snafu/std", "structured-asn1/std", "xmlparser/std"]
 benchmark-internals = []
 
 [[example]]
@@ -35,17 +45,22 @@ workspace = true
 encoding_rs = "0.8"
 icu_collator = "2.3.1"
 icu_locale = "2.3.1"
+libm = "0.2.16"
 md-5 = "0.11"
 roxmltree = { version = "0.21", features = ["positions"] }
 sha1 = "0.11"
-sxd-document-no-unsafe = { package = "xml-sec-sxd-document", version = "0.1.0", path = "../../vendor/sxd-document-no-unsafe" }
-sxd-xpath-no-unsafe = { package = "xml-sec-sxd-xpath", version = "0.1.1", path = "../../vendor/sxd-xpath-no-unsafe" }
+snafu = { version = "0.9", default-features = false, features = ["rust_1_81"] }
+structured-asn1 = { version = "0.35", default-features = false, features = ["alloc"] }
 thiserror = "2"
 time = { version = "0.3.55", features = ["local-offset"] }
 url = "2"
-xml-sec-xml-input = { version = "0.1.0", path = "../xml-sec-xml-input" }
+winnow = { version = "1.0.4", default-features = false, features = ["parser"] }
+xmlparser = { version = "0.13.6", default-features = false }
 
 [dev-dependencies]
-pretty_assertions = "1"
 divan = "0.1.21"
+# The XPath engine's tests build documents with its XML parser.
+peresil = "0.3"
+pretty_assertions = "1"
 serde_json = "1"
+xml-sec-xml-input = { path = "../xml-sec-xml-input" }

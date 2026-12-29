@@ -5,8 +5,8 @@ use super::{
     DOCUMENT_ELEMENT, DOCUMENTS_ELEMENT, Meter, Namespace, ProjectedSlots, changed_bindings,
     project_semantic_document,
 };
+use crate::sxd_document::dom::{ChildOfElement, ChildOfRoot, Element};
 use crate::{Document, ExecutionBudget, NodeKind};
-use sxd_document_no_unsafe::dom::{ChildOfElement, ChildOfRoot, Element};
 
 fn unlimited() -> ExecutionBudget {
     ExecutionBudget {
@@ -37,9 +37,7 @@ fn namespace(prefix: Option<&str>, uri: &str) -> Namespace {
 /// The projected source elements in document order, wrappers skipped.
 fn elements<'d>(element: Element<'d>, into: &mut Vec<Element<'d>>) {
     let name = element.name();
-    let local = sxd_document_no_unsafe::as_qname!(name)
-        .local_part()
-        .to_owned();
+    let local = crate::sxd_document::as_qname!(name).local_part().to_owned();
     if local != DOCUMENTS_ELEMENT && local != DOCUMENT_ELEMENT {
         into.push(element);
     }

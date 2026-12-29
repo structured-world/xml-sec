@@ -4,7 +4,6 @@ use super::{lazy_hash_map, string_pool::InternedString};
 
 pub(crate) enum Bindings {
     Native(lazy_hash_map::LazyHashMap<InternedString, InternedString>),
-    #[cfg(feature = "embedded")]
     Current(Option<structured_asn1::memory::OwnedMap<InternedString, InternedString>>),
 }
 
@@ -16,7 +15,6 @@ impl Bindings {
     fn native(&self) -> &lazy_hash_map::LazyHashMap<InternedString, InternedString> {
         match self {
             Self::Native(map) => map,
-            #[cfg(feature = "embedded")]
             Self::Current(_) => unreachable!("current namespace reads require their execution"),
         }
     }
@@ -32,7 +30,6 @@ impl Bindings {
     ) -> Option<InternedString> {
         match self {
             Self::Native(map) => map.insert(prefix, uri),
-            #[cfg(feature = "embedded")]
             Self::Current(_) => unreachable!("current declarations use their scoped builder"),
         }
     }
@@ -41,7 +38,6 @@ impl Bindings {
         self.native().iter()
     }
 
-    #[cfg(feature = "embedded")]
     pub(crate) fn visit<E>(
         &self,
         work: &impl structured_asn1::memory::Work,

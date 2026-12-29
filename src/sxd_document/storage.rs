@@ -2,12 +2,10 @@
 
 use alloc::vec::Vec;
 use core::ops::{Deref, DerefMut};
-#[cfg(feature = "embedded")]
 use structured_asn1::memory::{MemoryError, OwnedVec, Work};
 
 pub(crate) enum Values<T> {
     Native(Vec<T>),
-    #[cfg(feature = "embedded")]
     Current(Option<OwnedVec<T>>),
 }
 
@@ -26,12 +24,10 @@ impl<T> Values<T> {
     pub(crate) fn reserve_exact(&mut self, additional: usize) {
         match self {
             Self::Native(values) => values.reserve_exact(additional),
-            #[cfg(feature = "embedded")]
             Self::Current(_) => unreachable!("current arena growth requires its execution"),
         }
     }
 
-    #[cfg(feature = "embedded")]
     pub(crate) fn current() -> Self {
         Self::Current(None)
     }
@@ -39,12 +35,10 @@ impl<T> Values<T> {
     pub(crate) fn push(&mut self, value: T) {
         match self {
             Self::Native(values) => values.push(value),
-            #[cfg(feature = "embedded")]
             Self::Current(_) => unreachable!("current arena growth requires its execution"),
         }
     }
 
-    #[cfg(feature = "embedded")]
     pub(crate) fn try_push<W: Work>(&mut self, value: T, work: &W) -> Result<(), MemoryError> {
         // Move the actual allocation through the execution boundary, never its
         // bytes. Restore it even if a downstream allocator unwinds.
@@ -84,7 +78,6 @@ impl<T> Values<T> {
     pub(crate) fn clear(&mut self) {
         match self {
             Self::Native(values) => values.clear(),
-            #[cfg(feature = "embedded")]
             Self::Current(_) => unreachable!("current arenas are immutable after construction"),
         }
     }
@@ -92,7 +85,6 @@ impl<T> Values<T> {
     pub(crate) fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
         match self {
             Self::Native(values) => values.retain(keep),
-            #[cfg(feature = "embedded")]
             Self::Current(_) => unreachable!("current arenas are immutable after construction"),
         }
     }
@@ -102,7 +94,6 @@ impl<T: Clone> Values<T> {
     pub(crate) fn clone(&self) -> Vec<T> {
         match self {
             Self::Native(values) => values.clone(),
-            #[cfg(feature = "embedded")]
             Self::Current(_) => unreachable!("current queries use borrowed arena accessors"),
         }
     }
@@ -119,7 +110,6 @@ impl<T> Deref for Values<T> {
     fn deref(&self) -> &[T] {
         match self {
             Self::Native(values) => values,
-            #[cfg(feature = "embedded")]
             Self::Current(values) => values.as_ref().map_or(&[], |values| &**values),
         }
     }
@@ -129,7 +119,6 @@ impl<T> DerefMut for Values<T> {
     fn deref_mut(&mut self) -> &mut [T] {
         match self {
             Self::Native(values) => values,
-            #[cfg(feature = "embedded")]
             Self::Current(values) => values.as_mut().map_or(&mut [], |values| &mut **values),
         }
     }

@@ -1,13 +1,11 @@
 //! Native compatibility storage and the current query's retained table.
 
-#[cfg(feature = "embedded")]
 use super::Nodeset;
 use super::{Node, Set};
 
 #[derive(Debug)]
 pub(crate) enum Storage<'d> {
     Native(Set<Node<'d>>),
-    #[cfg(feature = "embedded")]
     Current(structured_asn1::memory::OwnedMap<Node<'d>, ()>),
 }
 
@@ -37,7 +35,6 @@ impl<'d> Storage<'d> {
     pub(super) fn native(&self) -> &Set<Node<'d>> {
         match self {
             Self::Native(nodes) => nodes,
-            #[cfg(feature = "embedded")]
             Self::Current(_) => unreachable!("current node-set reads require their execution"),
         }
     }
@@ -49,7 +46,6 @@ impl<'d> Storage<'d> {
     pub(super) fn native_mut(&mut self) -> &mut Set<Node<'d>> {
         match self {
             Self::Native(nodes) => nodes,
-            #[cfg(feature = "embedded")]
             Self::Current(_) => unreachable!("current node-set growth requires its execution"),
         }
     }
@@ -61,7 +57,6 @@ impl<'d> Storage<'d> {
     pub(super) fn into_native(self) -> Set<Node<'d>> {
         match self {
             Self::Native(nodes) => nodes,
-            #[cfg(feature = "embedded")]
             Self::Current(_) => unreachable!("current node-sets use borrowed funded traversal"),
         }
     }
@@ -69,13 +64,11 @@ impl<'d> Storage<'d> {
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Native(nodes) => nodes.len(),
-            #[cfg(feature = "embedded")]
             Self::Current(nodes) => nodes.len(),
         }
     }
 }
 
-#[cfg(feature = "embedded")]
 impl<'d> Nodeset<'d> {
     pub(crate) fn current(nodes: structured_asn1::memory::OwnedMap<Node<'d>, ()>) -> Self {
         Self {
@@ -93,7 +86,7 @@ impl<'d> Nodeset<'d> {
     ) -> Result<impl Iterator<Item = &'a Node<'d>> + 'a, structured_asn1::memory::MemoryError> {
         let (native, current) = match &self.nodes {
             Storage::Native(nodes) => {
-                use crate::collections::Table as _;
+                use crate::sxd_document::tables::EntryCapacity as _;
                 work.charge_work(nodes.entry_capacity() as u64)?;
                 (Some(nodes.iter()), None)
             }

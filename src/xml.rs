@@ -6,8 +6,13 @@ pub(crate) mod stream;
 
 use alloc::{borrow::ToOwned, string::String};
 
+#[cfg(all(not(feature = "std"), any(feature = "xmldsig", test)))]
+use alloc::collections::btree_map::Entry;
+#[cfg(all(feature = "std", any(feature = "xmldsig", test)))]
+use std::collections::hash_map::Entry;
+
 #[cfg(any(feature = "xmldsig", test))]
-use crate::collections::{Entry, Map, Set};
+use crate::collections::{Map, Set};
 
 #[cfg(any(feature = "xmldsig", test))]
 use crate::xml::dom::Document;

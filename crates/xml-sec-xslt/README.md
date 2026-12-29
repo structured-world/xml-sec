@@ -1,125 +1,133 @@
 # xml-sec-xslt
 
-Opt-in phase and reuse measurements: [runbook](../../docs/xslt-performance.md).
+An XSLT 1.0 compiler and engine in safe Rust. A stylesheet is compiled once
+into an immutable `Stylesheet`, which threads share and apply to any number of
+documents. The caller states what each compilation and each transformation may
+consume, and supplies every external resource: the engine reads no file, opens
+no connection and looks at no environment variable or global registry.
 
-Safe-Rust XSLT 1.0 compiler and runtime for parser-independent XML processing.
-The crate is an independent engine: it has no XMLDSig, XMLEnc, key-provider,
-filesystem, network, environment, or global registry coupling. Pure EXSLT digest
-functions are implemented locally and do not expose or depend on XML-security key
-handling.
+```rust
+use std::sync::Arc;
+use xml_sec_xslt::{
+    CompileBudget, Compiler, Document, ExecutionBudget, ExecutionOptions, NoResolver, Parameters,
+};
 
-Compilation produces an immutable `Stylesheet` that can be shared and executed
-repeatedly. Callers provide explicit compile/execution budgets and a resolver
-contract; `NoResolver` denies external access.
+# fn main() -> xml_sec_xslt::Result<()> {
+// Stylesheet bytes, imported modules, nesting depth, live memory.
+let budget = CompileBudget::new(64 * 1024, 0, 64, 1024 * 1024);
+let stylesheet = Compiler::new(Arc::new(NoResolver), budget).compile(
+    r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+         <xsl:output method="text"/>
+         <xsl:template match="/">Hello, <xsl:value-of select="user/@name"/></xsl:template>
+       </xsl:stylesheet>"#,
+    None,
+)?;
 
-`Resolver::authorize` checks borrowed requests before acquisition and exact resource identities
-before cache reuse. It also admits every retained include/import dependency before a compiled
-stylesheet starts a new execution. Callers enforce lease expiry, revocation and identity binding
-there; the engine never reads an ambient clock to make those decisions. `ResourceAccess::denied`
-constructs typed `NotGranted`, `Revoked` or `Expired` refusals (`ErrorKind::Policy`). These failures
-are fatal: neither `document()` missing-resource recovery nor `xi:fallback` swallows them.
-Permanent in-memory grants can explicitly return `Ok(())`; authorization must not reacquire bytes.
-Acquisition must enforce the same grant atomically if permission can change concurrently.
-
-Execution capabilities are explicit through `ExecutionEnvironment`. The default grants a
-caller-owned resolver but neither XInclude processing nor ambient clock access. Callers may grant
-XInclude with `with_xinclude()` and may inject `FixedClock` for reproducible zero-argument EXSLT
-date functions or `SystemClock` for conventional compatibility behavior. XML-security adapters
-derive those grants from the operation's single compiled policy rather than exposing a second
-policy surface.
-
-The engine implements template matching and precedence, modes, named templates,
-variables and parameters, keys, whitespace declarations, decimal formats,
-namespace aliases, attribute sets, XSLT instruction execution, result-tree
-construction, numbering, sorting, and XML/HTML/text serialization.
-
-XPath node sets retain element, attribute, and namespace identities. Converting a
-public `Value` to a string therefore requires the associated `Document`; result-tree
-fragments remain owned temporary trees rather than flattened text.
-
-Stylesheet modules and runtime `document()` resources use the same explicit
-resolver contract with purpose, base URI, stable resource identity, and byte
-budgeting. `ResolveRequest` also carries XInclude `accept` and `accept-language`
-preferences without allocating or interpreting transport policy inside the engine.
-Both preferences must contain only printable ASCII (XInclude 1.0 section 3.1);
-invalid values are fatal before resolution and cannot select fallback content.
-The XMLDSig transform adapter remains outside this crate so no XML-security types
-enter the reusable engine.
-
-Execution budgets cover internal work, not just output: node-set string traversal,
-EXSLT date parsing and URI conversion, and both small and large XPath projections
-are metered, including runtime identity paths and optimized result-fragment scans.
-Cached stylesheet-function results also charge replay copies, identity resolution,
-and node-set growth. `lang()` ancestor visits and `str:align()` Unicode scans consume
-their respective XPath and extension work allowances before execution.
-`current()` reuses indexed projection identity rather than rescanning sibling lists.
-Existing string arguments are borrowed rather than copied for conversion.
-Result-fragment string projections are shared immutably across XPath evaluations;
-the fragment's tree identity is retained independently. Actual value copies and
-node-set/container capacity growth are reserved before allocation. Namespace-axis
-and name-function evaluation visit borrowed declarations with shadowing preserved,
-without first materializing every in-scope namespace. String construction, number
-formatting, set membership, and default numbering also consume work allowances.
-
-Resolver resources are byte-oriented. XML declarations, BOMs, UTF-16/UTF-32 initial
-patterns, and explicit resolver encoding metadata are honored without lossy
-fallback; unsupported labels and malformed byte sequences are rejected. XML,
-HTML, and text output supports registered `encoding_rs` labels, including UTF-8,
-UTF-16LE/BE, and ISO-8859-1, with the method-specific escaping or rejection
-required for unrepresentable characters.
-`Document::parse` accepts trusted, already-decoded Rust text. Untrusted callers use
-`Document::parse_with_budget` or `Document::parse_bytes_with_budget` to bound decoded
-bytes, semantic nodes, and element depth before arena growth; `Compiler::compile_bytes`
-applies the same strict XML byte-decoding boundary used by resolver resources. The
-production semantic tree always uses one iterative
-lexical-event path, so attacker-controlled document depth cannot select a different
-parser implementation. Stylesheet compilation uses a `roxmltree` frontend and
-immediately projects it into the engine's owned compiler IR; source documents and
-runtime trees do not retain that DOM. The event tokenizer and compiler frontend are
-private implementation details and do not define the engine's semantic or encoding
-contract.
-
-The crate exposes policy-neutral compile and execution limits. An embedding security protocol
-must derive those limits, source-processing permission, and extension permission from one compiled
-operation-policy snapshot at its adapter boundary; they are not a second policy domain. The
-optional `xml-sec` XSLT adapter derives these grants from its immutable operation policy and
-preserves resource and node-set identity through the shared transform pipeline.
-
-## Compatibility oracle
-
-The repository vendors the complete test tree of the libxslt oracle (checked in
-CI against the newest libxslt release and against master) and registers all
-554 transformations driven by its core, REC/REC2, EXSLT, XSLTMark, DocBook,
-multiple-output, XInclude, and xmlspec suites. Every registered case executes
-through this engine. Portable output is compared byte-for-byte; comparisons are
-normalized only where the donor output is stale or XSLT permits
-implementation-defined lexical values. The harness projects donor DTD defaults,
-ID and tokenized attributes, entities, and unparsed-entity system identifiers
-without granting production code implicit filesystem access.
-
-`files.sha256` accounts for all 2,021 files in the vendored upstream source tree, so
-the importer and CI detect fixture omissions and byte drift independently of
-engine behavior.
-
-The selected Recommendation corpus consists of all 83 REC/REC2 example invocations
-registered by the vendored release, including standalone stylesheets. Its inventory
-is checked separately from the other regression suites. This is an explicit
-selection of W3C XSLT 1.0 examples, not a complete W3C certification suite.
-
-The combined engine, XMLDSig, negative-path and reciprocal oracle gate is documented
-in [XSLT conformance](../../docs/xslt-conformance.md).
-
-Refresh or verify the snapshot from a matching donor checkout with:
-
-```console
-LIBXSLT_SOURCE_DIR=/path/to/libxslt cargo run -p xml-sec-tools -- libxslt-fixtures
-LIBXSLT_SOURCE_DIR=/path/to/libxslt cargo run -p xml-sec-tools -- libxslt-fixtures --check
+let options = ExecutionOptions {
+    budget: ExecutionBudget {
+        source_bytes: 64 * 1024,
+        external_documents: 0,
+        recursion_depth: 64,
+        xpath_evaluations: 1_000,
+        xpath_operations: 100_000,
+        extension_operations: 0,
+        pattern_evaluations: 1_000,
+        template_applications: 1_000,
+        sort_comparisons: 0,
+        key_entries: 0,
+        result_nodes: 1_000,
+        serialized_bytes: 64 * 1024,
+        messages: 0,
+        owned_bytes: 4 * 1024 * 1024,
+    },
+    initial_mode: None,
+    initial_template: None,
+};
+let source = Document::parse(r#"<user name="Ada"/>"#, None)?;
+let result = stylesheet.execute(&source, &Parameters::new(), Arc::new(NoResolver), options)?;
+assert_eq!(result.serialized.bytes, b"Hello, Ada");
+# Ok(())
+# }
 ```
 
-Run the oracle tests against the test tree of another libxslt checkout, such
-as master, without replacing the snapshot:
+Two programs in the package show more:
 
-```console
-LIBXSLT_SOURCE_DIR=/path/to/libxslt cargo run -p xml-sec-tools -- libxslt-fixtures --into /tmp/libxslt-corpus
-XML_SEC_LIBXSLT_CORPUS=/tmp/libxslt-corpus cargo nextest run -p xml-sec-xslt --test libxslt_oracle
-```
+- `cargo run --example transform`: one stylesheet over several untrusted
+  documents, with a parameter, bounded output and the class of each error;
+- `cargo run --example resources`: `xsl:import` and `document()` served from
+  memory by a resolver, and a resource it refuses.
+
+## What it implements
+
+Template matching and precedence, modes, named templates, variables and
+parameters, keys, whitespace declarations, decimal formats, namespace aliases,
+attribute sets, numbering, sorting, result-tree construction, XML, HTML and
+text output, XInclude, and the EXSLT functions used with XSLT 1.0. EXSLT digest
+functions are computed inside the crate.
+
+XPath node sets keep element, attribute and namespace identities, so converting
+a public `Value` to a string needs the `Document` it came from. Result-tree
+fragments are owned temporary trees, not flattened text.
+
+The engine runs against the complete test tree of libxslt, 554 transformations,
+and compares portable output byte for byte; see
+[XSLT conformance](https://github.com/structured-world/xml-sec/blob/main/docs/xslt-conformance.md)
+for the corpus, its W3C Recommendation examples and the documented differences.
+
+## Untrusted input
+
+`Document::parse` accepts trusted, decoded text. For anything else use
+`Document::parse_with_budget` or `Document::parse_bytes_with_budget`, which
+bound decoded bytes, nodes, depth, entity expansion and namespace storage before
+the corresponding work or allocation. `Compiler::compile_bytes` decodes
+stylesheet bytes by the same rules: XML declarations, byte order marks,
+UTF-16/UTF-32 initial patterns and the resolver's encoding metadata are honored,
+and an unsupported label or a malformed sequence is refused, never replaced.
+Output is written in any encoding `encoding_rs` knows, and in UTF-16.
+
+An `ExecutionBudget` covers the engine's internal work, not only its output:
+XPath evaluation and node-set traversal, string conversion, sorting, key tables,
+extension functions, numbering and live memory. Reaching a limit ends the run
+with `Error::Budget`, which names the limit; the stylesheet stays usable.
+
+`Error::kind` gives every failure a stable class.
+
+## Resources and capabilities
+
+A `Resolver` answers for `xsl:include`, `xsl:import`, `document()` and
+XInclude. `authorize` is asked before each acquisition, before a cached
+resource is used again, and for every module of a compiled stylesheet before a
+run starts, so an expired or revoked grant takes effect at once. The engine
+reads no clock for this: the resolver checks expiry, revocation and identity.
+`ResourceAccess::denied` builds the typed refusal (`NotGranted`, `Revoked` or
+`Expired`, `ErrorKind::Policy`). A refusal is fatal: neither the recovery of
+`document()` from a missing resource nor `xi:fallback` hides it. When a grant can change
+concurrently, `resolve` must enforce it together with the acquisition. A
+resolver with permanent grants may return `Ok(())`.
+
+`ResolveRequest` carries the purpose, the base URI and XInclude's `accept` and
+`accept-language`. Both must be printable ASCII (XInclude 1.0 section 3.1); any
+other value is a fatal error before the resolver is asked.
+
+`ExecutionEnvironment` grants what a run may do besides asking the resolver.
+XInclude processing needs `with_xinclude()`; the EXSLT date functions without an
+argument need a clock, `FixedClock` for reproducible output or `SystemClock`.
+
+## Relation to `xml-sec`
+
+`xml-sec` compiles the same sources for its XMLDSig XSLT transform and derives
+the limits, resources and extensions of a run from its operation policy. This
+crate depends on no part of it and knows no signature, key or encryption types.
+
+The crate needs the standard library: its `std` feature is on by default and
+required.
+
+## Development
+
+The repository measures the engine's phases and stylesheet reuse; see
+[XSLT performance](https://github.com/structured-world/xml-sec/blob/main/docs/xslt-performance.md).
+
+## License
+
+Apache-2.0. The XPath engine and its document tree derive from the MIT-licensed
+`sxd-document` and `sxd-xpath`; `LICENSE-THIRD-PARTY` carries their notices.

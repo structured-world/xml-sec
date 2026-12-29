@@ -6,25 +6,19 @@ use structured_asn1::memory::{MemoryError, OwnedMap, SharedString, Work};
 
 use crate::collections::Set;
 
-#[cfg(not(feature = "embedded"))]
-pub type StorageText = Rc<str>;
-
 /// Retained labels keep the storage owner chosen when their arena was built.
-#[cfg(feature = "embedded")]
 #[derive(Clone)]
 pub enum StorageText {
     Native(Rc<str>),
     Current(SharedString),
 }
 
-#[cfg(feature = "embedded")]
 impl From<Rc<str>> for StorageText {
     fn from(value: Rc<str>) -> Self {
         Self::Native(value)
     }
 }
 
-#[cfg(feature = "embedded")]
 impl Deref for StorageText {
     type Target = str;
     fn deref(&self) -> &str {
@@ -36,7 +30,6 @@ impl Deref for StorageText {
 }
 
 /// A callback-scoped view preserves retained label ownership without a copy.
-#[cfg(feature = "embedded")]
 #[derive(Clone, Copy)]
 pub enum Label<'a> {
     Borrowed(&'a str),
@@ -44,7 +37,6 @@ pub enum Label<'a> {
     Current(&'a SharedString),
 }
 
-#[cfg(feature = "embedded")]
 impl<'a> Label<'a> {
     pub fn as_str(self) -> &'a str {
         match self {
@@ -54,7 +46,6 @@ impl<'a> Label<'a> {
     }
 }
 
-#[cfg(feature = "embedded")]
 impl Deref for Label<'_> {
     type Target = str;
     fn deref(&self) -> &str {
@@ -62,28 +53,15 @@ impl Deref for Label<'_> {
     }
 }
 
-#[cfg(feature = "embedded")]
 impl<'a> From<&'a str> for Label<'a> {
     fn from(text: &'a str) -> Self {
         Self::Borrowed(text)
     }
 }
 
-fn native_text(value: Rc<str>) -> StorageText {
-    #[cfg(feature = "embedded")]
-    {
-        StorageText::Native(value)
-    }
-    #[cfg(not(feature = "embedded"))]
-    {
-        value
-    }
-}
-
 #[derive(Clone)]
 pub struct InternedString<S: Deref<Target = str> = StorageText>(S);
 
-#[cfg(feature = "embedded")]
 impl<S: Deref<Target = str>> structured_asn1::memory::HashWork for InternedString<S> {
     fn hash_work(&self) -> Result<u64, MemoryError> {
         structured_asn1::memory::HashWork::hash_work(&**self)
@@ -91,7 +69,6 @@ impl<S: Deref<Target = str>> structured_asn1::memory::HashWork for InternedStrin
 }
 
 impl InternedString {
-    #[cfg(feature = "embedded")]
     pub(crate) fn label(&self) -> Label<'_> {
         match &self.0 {
             StorageText::Native(text) => Label::Borrowed(text),
@@ -101,7 +78,7 @@ impl InternedString {
     #[allow(clippy::should_implement_trait)] // We implement FromStr; this is a convenience that returns T directly
     #[must_use]
     pub fn from_str(s: &str) -> InternedString {
-        InternedString(native_text(Rc::<str>::from(s)))
+        InternedString(StorageText::Native(Rc::<str>::from(s)))
     }
 }
 
@@ -262,13 +239,12 @@ impl StringPool {
             return InternedString::from_str("");
         }
         match intern(&self.index, s) {
-            Ok(value) => InternedString(native_text(value.0)),
+            Ok(value) => InternedString(StorageText::Native(value.0)),
             Err(never) => match never {},
         }
     }
 }
 
-#[cfg(feature = "embedded")]
 impl InternedString<SharedString> {
     pub(crate) fn into_retained(self) -> InternedString {
         InternedString(StorageText::Current(self.0))

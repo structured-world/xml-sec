@@ -272,11 +272,12 @@ request host-clock compatibility.
 Resolver authorization also gates cached documents and retained stylesheet dependencies, with
 typed expiry/revocation failures that cannot be hidden by resource fallback.
 
-The engine remains an in-repository workspace crate rather than a separately published package.
+The engine is not published yet. Its package is self-contained: it depends on registry crates
+alone and on no XML Security code, and CI builds and tests it from the unpacked archive (see
+[Standalone XSLT Engine](docs/ci-hardening.md#standalone-xslt-engine)).
 The optional `xslt` feature of `xml-sec` compiles the same
 engine sources and executes the XMLDSig XSLT transform with them; see
-[XML Digital Signatures](docs/xmldsig.md#xslt-transform). The shared strict byte-decoding and
-lexical source is compiled into `xml-sec` and reused by the internal XSLT workspace crate.
+[XML Digital Signatures](docs/xmldsig.md#xslt-transform).
 
 ## Specifications
 

@@ -19,6 +19,8 @@ include = [
     "/assets/usdt-qr.svg",
     "/docs/**",
     "/src/**",
+    # The root of the standalone engine library, not a module of this one.
+    "!/src/xslt_crate.rs",
     "/examples/**",
     "/benches/**",
     "/benchmarks/dashboard/**",
@@ -47,8 +49,6 @@ members = [
     "crates/xml-sec-libxslt",
     "crates/xml-sec-xmlsec1",
     "tools/xmlsec1",
-    "vendor/sxd-document-no-unsafe",
-    "vendor/sxd-xpath-no-unsafe",
 ]
 resolver = "3"
 
@@ -56,7 +56,7 @@ resolver = "3"
 # enforces it on its own toolchain and feature graph.
 [workspace.lints.rust]
 # Sources shared through `#[path]` test features that only some members declare.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("embedded", "__internal_expose_string_pool"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("embedded"))'] }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
@@ -219,12 +219,6 @@ zero_sized_map_values = "forbid"
 # production-equivalent XSLT/XPath code generation in the test profile so the
 # per-case watchdog measures algorithmic stalls rather than debug arithmetic.
 [profile.dev.package.xml-sec-xslt]
-opt-level = 2
-
-[profile.dev.package.xml-sec-sxd-document]
-opt-level = 2
-
-[profile.dev.package.xml-sec-sxd-xpath]
 opt-level = 2
 
 [[test]]

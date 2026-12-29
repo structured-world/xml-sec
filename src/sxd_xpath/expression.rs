@@ -1,19 +1,17 @@
-#[cfg(feature = "embedded")]
 use crate::sxd_document as sxd_document_no_unsafe;
-#[cfg(feature = "embedded")]
 use alloc::{borrow::ToOwned, string::ToString, vec};
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::fmt;
 use snafu::{ResultExt, Snafu};
 use sxd_document_no_unsafe::{PrefixedName, QName};
 
-use crate::Value::{Boolean, Number};
+use super::Value::{Boolean, Number};
+use super::{LiteralValue, OwnedPrefixedName, Value};
 use crate::axis::{Axis, AxisLike};
 use crate::context;
 use crate::function;
 use crate::node_test::NodeTest;
 use crate::nodeset::{Nodeset, OrderedNodes};
-use crate::{LiteralValue, OwnedPrefixedName, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NameKind {
@@ -32,14 +30,12 @@ impl fmt::Display for NameKind {
     }
 }
 
-#[cfg(feature = "embedded")]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NameText {
     pub(crate) prefix: Option<structured_asn1::memory::SharedString>,
     pub(crate) local: structured_asn1::memory::SharedString,
 }
 
-#[cfg(feature = "embedded")]
 impl fmt::Display for NameText {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(prefix) = &self.prefix {
@@ -62,7 +58,6 @@ pub enum Error {
     #[snafu(display("unknown namespace prefix {}", prefix))]
     UnknownNamespace { prefix: String },
     /// The diagnostic owns actual capacity admitted by the failing query.
-    #[cfg(feature = "embedded")]
     #[snafu(display("unknown {kind} {name}"))]
     CurrentName { kind: NameKind, name: NameText },
     #[snafu(display("error while evaluating function: {}", source))]
@@ -1316,7 +1311,6 @@ impl Expression for Variable {
     }
 }
 
-#[cfg(feature = "embedded")]
 #[derive(Clone, Copy)]
 pub(super) struct ArenaExpression<'p, 's, R: crate::runtime::Runtime> {
     pub program: &'p super::arena::Program<'s>,
@@ -1324,7 +1318,6 @@ pub(super) struct ArenaExpression<'p, 's, R: crate::runtime::Runtime> {
     pub runtime: R,
 }
 
-#[cfg(feature = "embedded")]
 impl<R: crate::runtime::Runtime> fmt::Debug for ArenaExpression<'_, '_, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("XPathEntry")
@@ -1333,7 +1326,6 @@ impl<R: crate::runtime::Runtime> fmt::Debug for ArenaExpression<'_, '_, R> {
     }
 }
 
-#[cfg(feature = "embedded")]
 impl<R: crate::runtime::Runtime> ArenaExpression<'_, '_, R> {
     fn evaluate_binary<'d>(
         &self,
@@ -1402,7 +1394,6 @@ impl<R: crate::runtime::Runtime> ArenaExpression<'_, '_, R> {
     }
 }
 
-#[cfg(feature = "embedded")]
 impl<R: crate::runtime::Runtime> Expression for ArenaExpression<'_, '_, R> {
     fn evaluate<'d>(&self, context: &context::Evaluation<'_, 'd>) -> Result<Value<'d>, Error> {
         use super::arena::Entry;
@@ -1514,7 +1505,6 @@ mod test {
         assert_eq!(asked, 4, "no comparison is asked for after the refusal");
     }
 
-    #[cfg(feature = "embedded")]
     #[test]
     fn current_predicate_compacts_original_slots_without_a_second_allocation() {
         // Predicate positions/size use the original axis list; accepted nodes
@@ -1568,7 +1558,6 @@ mod test {
         drop(selected);
         assert_eq!(current.used(), 0);
     }
-    #[cfg(feature = "embedded")]
     #[test]
     fn numeric_workspace_refuses_current_capacity_before_conversion() {
         // A retained node-set must not finance a later comparison's workspace.
@@ -1596,7 +1585,6 @@ mod test {
         assert_eq!(current.used(), 0);
     }
 
-    #[cfg(feature = "embedded")]
     #[test]
     fn nodeset_comparison_text_uses_current_owner_and_preserves_existential_inequality() {
         // Equal and not-equal are independent existential comparisons in
@@ -1650,8 +1638,8 @@ mod test {
     use sxd_document_no_unsafe::Package;
     use sxd_document_no_unsafe::dom::Document;
 
+    use super::super::Value::{self, Boolean, Number, String};
     use super::*;
-    use crate::Value::{self, Boolean, Number, String};
     use crate::axis::AxisLike;
     use crate::context::{self, Context};
     use crate::function;
@@ -1720,8 +1708,8 @@ mod test {
         let mut setup = Setup::new(&package);
         let left = setup.doc.create_element("left");
         let right = setup.doc.create_element("right");
-        setup.context.set_variable("left", crate::nodeset![left]);
-        setup.context.set_variable("right", crate::nodeset![right]);
+        setup.context.set_variable("left", nodeset![left]);
+        setup.context.set_variable("right", nodeset![right]);
         setup.context.set_string_allocation_limit(0);
         let expression = Union::new(
             Box::new(Variable {
@@ -1744,8 +1732,8 @@ mod test {
         let mut setup = Setup::new(&package);
         let left = setup.doc.create_text("");
         let right = setup.doc.create_text("different");
-        setup.context.set_variable("left", crate::nodeset![left]);
-        setup.context.set_variable("right", crate::nodeset![right]);
+        setup.context.set_variable("left", nodeset![left]);
+        setup.context.set_variable("right", nodeset![right]);
         setup.context.set_evaluation_work_limit(0);
         let expression = Equal::new(
             Box::new(Variable {
@@ -1769,8 +1757,8 @@ mod test {
         let package = Package::new();
         let mut setup = Setup::new(&package);
         let value = setup.doc.create_text("");
-        setup.context.set_variable("value", crate::nodeset![value]);
-        setup.context.set_variable("empty", crate::nodeset![]);
+        setup.context.set_variable("value", nodeset![value]);
+        setup.context.set_variable("empty", nodeset![]);
         setup.context.set_evaluation_work_limit(0);
 
         let equality = Equal::new(

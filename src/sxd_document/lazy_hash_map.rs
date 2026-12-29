@@ -1,6 +1,7 @@
 use core::borrow::Borrow;
 
-use crate::collections::{Key, Map, map};
+use super::tables::{EntryCapacity, map};
+use crate::collections::{Key, Map};
 
 pub struct LazyHashMap<K, V> {
     map: Option<Map<K, V>>,
@@ -43,11 +44,8 @@ where
         Iter(self.map.as_ref().map(|m| m.iter()))
     }
 
-    #[cfg(feature = "embedded")]
     pub fn capacity(&self) -> usize {
-        self.map
-            .as_ref()
-            .map_or(0, crate::collections::Table::entry_capacity)
+        self.map.as_ref().map_or(0, EntryCapacity::entry_capacity)
     }
 }
 

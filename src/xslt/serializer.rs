@@ -3,7 +3,6 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::Deref;
 
-#[cfg(feature = "embedded")]
 use crate::xml_input_shared as xml_sec_xml_input;
 
 use super::budget::Meter;

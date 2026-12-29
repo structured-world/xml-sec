@@ -1,13 +1,12 @@
-#[cfg(feature = "embedded")]
 use crate::sxd_document as sxd_document_no_unsafe;
 use alloc::{boxed::Box, string::String, vec::Vec};
 use snafu::Snafu;
 
 use super::grammar::{self, Binary, Builder, Fault, Node, Test};
-use crate::Value;
 use crate::axis::Axis;
 use crate::expression::{self, SubExpression};
 use crate::node_test::SubNodeTest;
+use crate::sxd_xpath::Value;
 use crate::token::Token;
 use crate::tokenizer::{self, TokenResult};
 
@@ -16,7 +15,7 @@ const MAX_EXPRESSION_NESTING: usize = grammar::MAX_DEPTH;
 
 #[allow(missing_copy_implementations)]
 pub struct Parser<'a> {
-    budget: Option<&'a crate::ParseBudget>,
+    budget: Option<&'a crate::sxd_xpath::ParseBudget>,
 }
 
 impl<'a> Parser<'a> {
@@ -24,7 +23,7 @@ impl<'a> Parser<'a> {
         Self { budget: None }
     }
 
-    pub fn with_budget(budget: &'a crate::ParseBudget) -> Self {
+    pub fn with_budget(budget: &'a crate::sxd_xpath::ParseBudget) -> Self {
         Self {
             budget: Some(budget),
         }
@@ -127,7 +126,6 @@ impl From<Fault<Token>> for Error {
             Fault::AllocationLimit { limit, actual } => Self::AllocationLimit { limit, actual },
             // The native builder has no shared allocator. A scoped allocation
             // failure must never be converted to this legacy parser error.
-            #[cfg(feature = "embedded")]
             Fault::Resource(_) => unreachable!("resource failure from native builder"),
         }
     }
@@ -297,19 +295,19 @@ mod test {
         // node(). An extra Box would exceed it; one byte less must still fail.
         fn parse(
             source: &str,
-            budget: &crate::ParseBudget,
+            budget: &crate::sxd_xpath::ParseBudget,
         ) -> Result<super::SubExpression, super::Error> {
             let tokens = crate::tokenizer::Tokenizer::with_budget(source, budget);
             super::Parser::with_budget(budget)
                 .parse(crate::tokenizer::TokenDeabbreviator::new(tokens))
         }
-        let baseline = crate::ParseBudget::new(usize::MAX);
+        let baseline = crate::sxd_xpath::ParseBudget::new(usize::MAX);
         let reference = parse("node()", &baseline).expect("reference AST");
         let required = baseline.used.get();
         assert!(required > 0, "the complete AST owns storage");
         drop(reference);
         for limit in [required - 1, required] {
-            let budget = crate::ParseBudget::new(limit);
+            let budget = crate::sxd_xpath::ParseBudget::new(limit);
             let result = parse("processing-instruction()", &budget);
             if limit < required {
                 assert!(matches!(result, Err(super::Error::AllocationLimit { .. })));
@@ -326,7 +324,7 @@ mod test {
     fn vector_growth_charges_overlap_then_releases_old_capacity() {
         // The fifth u64 needs an eight-slot buffer beside the existing four-slot buffer.
         for limit in [95, 96] {
-            let budget = crate::ParseBudget::new(limit);
+            let budget = crate::sxd_xpath::ParseBudget::new(limit);
             let parser = super::Parser::with_budget(&budget);
             let mut values = Vec::new();
             for value in 0u64..4 {
@@ -370,12 +368,12 @@ mod test {
     use sxd_document_no_unsafe::Package;
     use sxd_document_no_unsafe::dom::{self, Document, Element, Root, Text};
 
-    use crate::Value;
-    use crate::Value::{Boolean, Number, String};
     use crate::context::{self, Context};
     use crate::expression::{Expression, SubExpression};
     use crate::node_test;
     use crate::nodeset::Node;
+    use crate::sxd_xpath::Value;
+    use crate::sxd_xpath::Value::{Boolean, Number, String};
     use crate::token::{AxisName, NodeTestName, Token};
     use crate::tokenizer::{self, TokenResult};
 

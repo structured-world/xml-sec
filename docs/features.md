@@ -132,7 +132,7 @@ application PIN is used. Missing setup fails, rather than skipping the test.
 
 ## CI coverage
 
-Stable and MSRV Linux jobs run every minimal profile. Portable default-core
+A Linux job runs every minimal profile on stable Rust. Portable default-core
 qualification additionally runs on macOS and Windows. Workspace default and
 all-feature jobs run on Linux; all-feature execution uses disposable SoftHSM
 storage and real provider tests. The existing backend, native FIPS, token,

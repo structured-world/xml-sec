@@ -1,8 +1,6 @@
 //! Support for collections of nodes.
 
-#[cfg(feature = "embedded")]
 use crate::sxd_document as sxd_document_no_unsafe;
-#[cfg(feature = "embedded")]
 use alloc::string::ToString;
 use alloc::{
     borrow::{Cow, ToOwned},
@@ -12,14 +10,17 @@ use alloc::{
 };
 use core::iter::{FromIterator, IntoIterator};
 use core::mem::size_of;
+use core::ops::ControlFlow;
 use sxd_document_no_unsafe::NsStr;
 use sxd_document_no_unsafe::QName;
 use sxd_document_no_unsafe::dom;
 
 #[path = "nodeset/storage.rs"]
 pub(crate) mod storage;
-use crate::collections::{Set, set};
+use crate::collections::Set;
 use storage::Storage;
+use sxd_document_no_unsafe::string_pool::Label;
+use sxd_document_no_unsafe::tables::set;
 
 use crate::OwnedQName;
 
@@ -92,33 +93,6 @@ impl<'d> Namespace<'d> {
     }
 }
 
-#[cfg(feature = "embedded")]
-pub(crate) type DeclarationText<'a, 'd> = sxd_document_no_unsafe::string_pool::Label<'a>;
-#[cfg(not(feature = "embedded"))]
-pub(crate) type DeclarationText<'a, 'd> = &'a str;
-
-fn declaration_str<'a, 'd: 'a>(text: DeclarationText<'a, 'd>) -> &'a str {
-    #[cfg(feature = "embedded")]
-    {
-        text.as_str()
-    }
-    #[cfg(not(feature = "embedded"))]
-    {
-        text
-    }
-}
-
-fn declaration_constant<'a, 'd>(text: &'static str) -> DeclarationText<'a, 'd> {
-    #[cfg(feature = "embedded")]
-    {
-        sxd_document_no_unsafe::string_pool::Label::Static(text)
-    }
-    #[cfg(not(feature = "embedded"))]
-    {
-        text
-    }
-}
-
 /// Enumerate effective bindings without collecting DOM namespaces or cloning their URIs.
 /// Nearest declarations win; a callback break or error stops the underlying DOM visitor.
 pub(crate) fn visit_namespace_bindings_in<
@@ -129,47 +103,42 @@ pub(crate) fn visit_namespace_bindings_in<
     owner: dom::Element<'d>,
     context: &crate::context::Evaluation<'_, 'd>,
     runtime: R,
-    mut visit: impl FnMut(
-        DeclarationText<'_, 'd>,
-        DeclarationText<'_, 'd>,
-    ) -> Result<core::ops::ControlFlow<()>, E>,
+    mut visit: impl FnMut(Label<'_>, Label<'_>) -> Result<core::ops::ControlFlow<()>, E>,
 ) -> Result<(), E> {
     use crate::runtime::NamespaceSet;
-    use core::ops::ControlFlow;
     // XPath 1.0 §5.4 supplies xml independently of declarations. Emit it
     // before allocating shadow state; no ancestor can override this binding.
     // https://www.w3.org/TR/1999/REC-xpath-19991116/#namespace-nodes
-    let implicit_prefix = declaration_constant("xml");
-    let implicit_uri = declaration_constant("http://www.w3.org/XML/1998/namespace");
+    let implicit_prefix = Label::Static("xml");
+    let implicit_uri = Label::Static("http://www.w3.org/XML/1998/namespace");
     context.charge_work(implicit_prefix.len().saturating_add(implicit_uri.len()))?;
     if let ControlFlow::Break(()) = visit(implicit_prefix, implicit_uri)? {
         return Ok(());
     }
     let mut seen = runtime.namespaces();
-    let mut emit =
-        |prefix: DeclarationText<'_, 'd>, uri: DeclarationText<'_, 'd>| -> Result<(), Option<E>> {
-            context
-                .charge_work(prefix.len().saturating_add(uri.len()).max(1))
-                .map_err(|error| Some(E::from(error)))?;
-            if declaration_str(prefix) == "xml" {
-                return Ok(());
-            }
-            if !seen
-                .insert(context, prefix)
-                .map_err(|error| Some(E::from(error)))?
-            {
-                return Ok(());
-            }
-            // XPath 1.0 section 5.4: empty declarations shadow ancestors but are not nodes.
-            // https://www.w3.org/TR/xpath/#namespace-nodes
-            if uri.is_empty() {
-                return Ok(());
-            }
-            match visit(prefix, uri).map_err(Some)? {
-                ControlFlow::Continue(()) => Ok(()),
-                ControlFlow::Break(()) => Err(None),
-            }
-        };
+    let mut emit = |prefix: Label<'_>, uri: Label<'_>| -> Result<(), Option<E>> {
+        context
+            .charge_work(prefix.len().saturating_add(uri.len()).max(1))
+            .map_err(|error| Some(E::from(error)))?;
+        if prefix.as_str() == "xml" {
+            return Ok(());
+        }
+        if !seen
+            .insert(context, prefix)
+            .map_err(|error| Some(E::from(error)))?
+        {
+            return Ok(());
+        }
+        // XPath 1.0 section 5.4: empty declarations shadow ancestors but are not nodes.
+        // https://www.w3.org/TR/xpath/#namespace-nodes
+        if uri.is_empty() {
+            return Ok(());
+        }
+        match visit(prefix, uri).map_err(Some)? {
+            ControlFlow::Continue(()) => Ok(()),
+            ControlFlow::Break(()) => Err(None),
+        }
+    };
     let mut current = Some(owner);
     while let Some(element) = current {
         match runtime
@@ -197,7 +166,6 @@ pub enum Node<'d> {
     ProcessingInstruction(dom::ProcessingInstruction<'d>),
 }
 
-#[cfg(feature = "embedded")]
 impl structured_asn1::memory::HashWork for Node<'_> {
     fn hash_work(&self) -> Result<u64, structured_asn1::memory::MemoryError> {
         // Arena handles hash fixed identity words. A namespace additionally
@@ -237,8 +205,8 @@ impl<'d> Node<'d> {
                 && let (Some(uri), Some(owner)) = (name.namespace_uri(), owner)
             {
                 visit_namespace_bindings_in(owner, context, runtime, |prefix, candidate| {
-                    let prefix = declaration_str(prefix);
-                    let candidate = declaration_str(candidate);
+                    let prefix = prefix.as_str();
+                    let candidate = candidate.as_str();
                     if candidate == uri && (output.is_empty() || preferred == Some(prefix)) {
                         output = runtime.empty_text()?;
                         runtime.append_text(context, &mut output, prefix)?;
@@ -284,7 +252,6 @@ impl<'d> Node<'d> {
         &self,
         context: &crate::context::Evaluation<'_, '_>,
     ) -> Result<Self, crate::function::Error> {
-        #[cfg(feature = "embedded")]
         if let Self::Namespace(namespace) = self
             && namespace.prefix.can_share()
             && namespace.uri.can_share()
@@ -1053,6 +1020,16 @@ impl<'d> Nodeset<'d> {
         if self.nodes.len() == 1 {
             return Some(node.clone());
         }
+        let mut first = None;
+        let siblings = self
+            .visit_siblings_in(None, crate::runtime::Native, |node| {
+                first = Some(node.clone());
+                Ok(ControlFlow::Break(()))
+            })
+            .expect("unmetered document ordering cannot fail");
+        if siblings {
+            return first;
+        }
 
         self.nodes
             .native()
@@ -1084,6 +1061,13 @@ impl<'d> Nodeset<'d> {
                 .map(|node| runtime.clone_node(context, node))
                 .transpose();
         }
+        let mut sibling = None;
+        if self.visit_siblings_in(Some(context), runtime, |node| {
+            sibling = Some(runtime.clone_node(context, node)?);
+            Ok(ControlFlow::Break(()))
+        })? {
+            return Ok(sibling);
+        }
         let mut first: Option<(&Node<'d>, R::List<OrderStep<'_>>)> = None;
         for node in nodes {
             let path = order_path_in(node, Some(context), runtime)?;
@@ -1102,6 +1086,16 @@ impl<'d> Nodeset<'d> {
 
     #[must_use]
     pub fn document_order(&self) -> Vec<Node<'d>> {
+        let mut ordered = Vec::new();
+        let siblings = self
+            .visit_siblings_in(None, crate::runtime::Native, |node| {
+                ordered.push(node.clone());
+                Ok(ControlFlow::Continue(()))
+            })
+            .expect("unmetered document ordering cannot fail");
+        if siblings {
+            return ordered;
+        }
         let mut keyed: Vec<_> = self
             .iter_ref()
             .map(|node| (node, order_path(node)))
@@ -1135,6 +1129,15 @@ impl<'d> Nodeset<'d> {
             }
             return Ok(ordered);
         }
+        if self.visit_siblings_in(Some(context), runtime, |node| {
+            if ordered.is_empty() {
+                runtime.reserve(context, &mut ordered, self.size())?;
+            }
+            ordered.push(runtime.clone_node(context, node)?)?;
+            Ok(ControlFlow::Continue(()))
+        })? {
+            return Ok(ordered);
+        }
         let keyed = self.sorted_document_order_in(context, runtime)?;
         runtime.reserve(context, &mut ordered, self.size())?;
         for (node, _) in keyed.iter() {
@@ -1155,11 +1158,80 @@ impl<'d> Nodeset<'d> {
             }
             return Ok(());
         }
+        if self.visit_siblings_in(Some(context), runtime, |node| {
+            visit(node)?;
+            Ok(ControlFlow::Continue(()))
+        })? {
+            return Ok(());
+        }
         let sorted = self.sorted_document_order_in(context, runtime)?;
         for (node, _) in sorted.iter() {
             visit(node)?;
         }
         Ok(())
+    }
+
+    /// Visits the nodes in document order when all are children of one parent,
+    /// as after `*` or `text()`, and returns whether they are.
+    ///
+    /// One walk over the parent's children orders the whole set, where an
+    /// [`order_path_in`] per node scans those children again for each. The set
+    /// is searched by identity in a sorted list: a lookup in the accounted
+    /// table is charged for all of its buckets.
+    fn visit_siblings_in<'a, R: crate::runtime::Runtime>(
+        &'a self,
+        context: Option<&crate::context::Evaluation<'_, '_>>,
+        runtime: R,
+        mut visit: impl FnMut(&'a Node<'d>) -> Result<ControlFlow<()>, crate::function::Error>,
+    ) -> Result<bool, crate::function::Error> {
+        use crate::runtime::List;
+        let charge = |units| context.map_or(Ok(()), |context| context.charge_work(units));
+        // XPath 1.0 section 5: the parent of an attribute or namespace node
+        // does not have it as a child.
+        let parent_of_child = |node: &Node<'d>| match node {
+            Node::Attribute(_) | Node::Namespace(_) => None,
+            child => child.parent(),
+        };
+        let mut nodes = runtime.nodes(self)?;
+        charge(1)?;
+        let Some(parent) = nodes.next().and_then(parent_of_child) else {
+            return Ok(false);
+        };
+        for node in nodes {
+            charge(1)?;
+            if parent_of_child(node).as_ref() != Some(&parent) {
+                return Ok(false);
+            }
+        }
+
+        let mut by_identity = runtime.list();
+        match context {
+            Some(context) => runtime.reserve(context, &mut by_identity, self.size())?,
+            None => by_identity.reserve(self.size())?,
+        }
+        for node in runtime.nodes(self)? {
+            by_identity.push(node)?;
+        }
+        // Comparisons of one binary search, and per node of the sort below.
+        let levels = (usize::BITS - by_identity.len().leading_zeros()) as usize;
+        charge(by_identity.len().saturating_mul(levels).saturating_mul(2))?;
+        by_identity.sort_unstable();
+
+        let mut remaining = by_identity.len();
+        for index in 0..parent.children_len() {
+            charge(levels)?;
+            let Some(child) = parent.child_at(index) else {
+                break;
+            };
+            let Ok(found) = by_identity.binary_search_by(|node| (**node).cmp(&child)) else {
+                continue;
+            };
+            remaining -= 1;
+            if visit(by_identity[found])?.is_break() || remaining == 0 {
+                break;
+            }
+        }
+        Ok(true)
     }
 
     fn sorted_document_order_in<'a, R: crate::runtime::Runtime>(
@@ -1291,7 +1363,7 @@ fn order_path_in<'a, R: crate::runtime::Runtime>(
     Ok(path)
 }
 
-#[cfg(any(feature = "std", not(feature = "embedded")))]
+#[cfg(feature = "std")]
 pub(crate) fn reserve_hashset_slot<T: Eq + ::core::hash::Hash>(
     values: &mut Set<T>,
     context: &crate::context::Evaluation<'_, '_>,
@@ -1309,7 +1381,7 @@ pub(crate) fn reserve_hashset_slot<T: Eq + ::core::hash::Hash>(
 
 /// Charges one insertion into the ordered set used without std. A tree
 /// allocates nodes as it grows instead of reserving.
-#[cfg(all(feature = "embedded", not(feature = "std")))]
+#[cfg(not(feature = "std"))]
 pub(crate) fn reserve_hashset_slot<T: Ord>(
     values: &mut Set<T>,
     context: &crate::context::Evaluation<'_, '_>,
@@ -1320,7 +1392,7 @@ pub(crate) fn reserve_hashset_slot<T: Ord>(
 
 /// Bytes charged for the next insertion into the ordered set used without
 /// std: its share of an internal node at the minimum occupancy of five keys.
-#[cfg(all(feature = "embedded", not(feature = "std")))]
+#[cfg(not(feature = "std"))]
 pub(crate) fn set_slot_bytes<T>(_current_len: usize) -> Result<usize, crate::function::Error> {
     // std's B-tree: 11 keys and 12 edges per internal node, plus the parent link.
     size_of::<T>()
@@ -1333,7 +1405,7 @@ pub(crate) fn set_slot_bytes<T>(_current_len: usize) -> Result<usize, crate::fun
 }
 
 /// Bytes charged for the next insertion into the hash set used with std.
-#[cfg(any(feature = "std", not(feature = "embedded")))]
+#[cfg(feature = "std")]
 pub(crate) fn set_slot_bytes<T>(current_len: usize) -> Result<usize, crate::function::Error> {
     // std's SwissTable uses power-of-two buckets at at most 7/8 occupancy, plus
     // a control byte per bucket and a SIMD control group. Charge the whole new
@@ -1483,7 +1555,6 @@ impl<'d> FromIterator<Node<'d>> for OrderedNodes<'d> {
 mod test {
     use std::borrow::ToOwned;
 
-    #[cfg(feature = "embedded")]
     use super::sxd_document_no_unsafe;
     use sxd_document_no_unsafe::Package;
 
@@ -1619,6 +1690,146 @@ mod test {
         let nodes = nodeset![child, attr];
 
         assert_eq!(Some(attr.into()), nodes.document_order_first());
+    }
+
+    /// Checks every ordering entry point against the expected order.
+    fn assert_document_order(nodes: &Nodeset<'_>, expected: &[Node<'_>]) {
+        let context = crate::Context::new();
+        let root = expected[0].document().root();
+        let evaluation = crate::context::Evaluation::new(&context, root.into());
+        assert_eq!(nodes.document_order(), expected);
+        assert_eq!(nodes.document_order_first().as_ref(), expected.first());
+        assert_eq!(
+            nodes.document_order_with_context(&evaluation).unwrap(),
+            expected
+        );
+        assert_eq!(
+            nodes
+                .document_order_first_with_context(&evaluation)
+                .unwrap()
+                .as_ref(),
+            expected.first()
+        );
+        let mut visited = Vec::new();
+        nodes
+            .visit_document_order_in(&evaluation, crate::runtime::Native, |node| {
+                visited.push(node.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(visited, expected);
+    }
+
+    #[test]
+    fn siblings_are_in_document_order_whatever_their_creation_order() {
+        // Creation order is the arena's identity order, so the children are
+        // attached in another one: identity alone must not decide.
+        let package = Package::new();
+        let doc = package.as_document();
+        let parent = doc.create_element("parent");
+        let text = doc.create_text("text");
+        let last = doc.create_element("last");
+        let comment = doc.create_comment("comment");
+        let first = doc.create_element("first");
+        let instruction = doc.create_processing_instruction("pi", None);
+        doc.root().append_child(parent);
+        parent.append_child(first);
+        parent.append_child(instruction);
+        parent.append_child(comment);
+        parent.append_child(text);
+        parent.append_child(last);
+
+        assert_document_order(
+            &nodeset![last, text, comment, instruction, first],
+            &[
+                first.into(),
+                instruction.into(),
+                comment.into(),
+                text.into(),
+                last.into(),
+            ],
+        );
+        // Children outside the set, the first one included, stay outside.
+        assert_document_order(&nodeset![last, comment], &[comment.into(), last.into()]);
+    }
+
+    #[test]
+    fn siblings_of_a_detached_parent_are_in_document_order() {
+        let package = Package::new();
+        let doc = package.as_document();
+        let parent = doc.create_element("parent");
+        let second = doc.create_element("second");
+        let first = doc.create_element("first");
+        parent.append_child(first);
+        parent.append_child(second);
+        assert_document_order(&nodeset![second, first], &[first.into(), second.into()]);
+    }
+
+    #[test]
+    fn nodes_that_are_not_all_siblings_are_in_document_order() {
+        let package = Package::new();
+        let doc = package.as_document();
+        let parent = doc.create_element("parent");
+        let attribute = parent.set_attribute_value("a", "v");
+        let second = doc.create_element("second");
+        let grandchild = doc.create_element("grandchild");
+        let first = doc.create_element("first");
+        doc.root().append_child(parent);
+        parent.append_child(first);
+        parent.append_child(second);
+        first.append_child(grandchild);
+        let namespace = Node::Namespace(super::Namespace {
+            parent,
+            prefix: "p".into(),
+            uri: "urn:test".into(),
+        });
+
+        assert_document_order(
+            &nodeset![second, grandchild, first],
+            &[first.into(), grandchild.into(), second.into()],
+        );
+        // XPath 1.0 section 5: an element is the parent of its attribute and
+        // namespace nodes, but they are not its children and precede them.
+        assert_document_order(
+            &nodeset![second, attribute, first, namespace.clone()],
+            &[namespace, attribute.into(), first.into(), second.into()],
+        );
+        assert_document_order(
+            &nodeset![parent, doc.root()],
+            &[doc.root().into(), parent.into()],
+        );
+    }
+
+    #[test]
+    fn ordering_siblings_costs_no_scan_of_the_parent_per_node() {
+        // Finding each node's place by scanning its parent's children takes
+        // over a million steps here and exhausted limits meant for real work.
+        const CHILDREN: usize = 1000;
+        let package = Package::new();
+        let doc = package.as_document();
+        let parent = doc.create_element("parent");
+        doc.root().append_child(parent);
+        let children: Vec<Node<'_>> = (0..CHILDREN)
+            .map(|_| {
+                let child = doc.create_element("child");
+                parent.append_child(child);
+                child.into()
+            })
+            .collect();
+        let nodes: Nodeset<'_> = children.iter().rev().cloned().collect();
+        let mut context = crate::Context::new();
+        context.set_evaluation_work_limit(100 * CHILDREN);
+        let evaluation = crate::context::Evaluation::new(&context, doc.root().into());
+        assert_eq!(
+            nodes.document_order_with_context(&evaluation).unwrap(),
+            children
+        );
+        assert_eq!(
+            nodes
+                .document_order_first_with_context(&evaluation)
+                .unwrap(),
+            children.first().cloned()
+        );
     }
 
     #[test]
@@ -1900,7 +2111,6 @@ mod test {
         assert!(context.string_allocation_exceeded().is_some());
     }
 
-    #[cfg(feature = "embedded")]
     #[test]
     fn current_document_order_retains_only_funded_result_storage() {
         // Keys and ancestor paths must use the current owner, even when the
@@ -1943,7 +2153,6 @@ mod test {
         assert_eq!(context.string_allocation_exceeded(), None);
     }
 
-    #[cfg(feature = "embedded")]
     #[test]
     fn current_singleton_order_needs_only_its_output_slot() {
         // A singleton has no ordering comparison. Its minimum live storage is
@@ -1976,7 +2185,6 @@ mod test {
         assert_eq!(work.used(), 0);
     }
 
-    #[cfg(feature = "embedded")]
     #[test]
     fn current_document_order_preserves_local_work_refusal() {
         // Spare aggregate memory cannot bypass an exhausted query's local

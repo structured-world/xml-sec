@@ -15,21 +15,6 @@
 //! The quickest way to evaluate an `XPath` against an XML document is
 //! to use [`evaluate_xpath`][evaluate_xpath].
 //!
-//! ```
-//! # #[cfg(not(feature = "embedded"))]
-//! # {
-//! use sxd_document_no_unsafe::parser;
-//! use sxd_xpath_no_unsafe::{evaluate_xpath, Value};
-//!
-//! let package = parser::parse("<root>hello</root>").expect("failed to parse XML");
-//! let document = package.as_document();
-//!
-//! let value = evaluate_xpath(&document, "/root").expect("XPath evaluation failed");
-//!
-//! assert_eq!("hello", value.string());
-//! # }
-//! ```
-//!
 //! Evaluating an `XPath` returns a [`Value`][], representing the
 //! primary `XPath` types.
 //!
@@ -39,30 +24,7 @@
 //! may also compile an `XPath` once and reuse it multiple times.
 //!
 //! Parsing is handled with the [`Factory`][] and evaluation relies on
-//! the [`Context`][]. Similar functionality to above can be
-//! accomplished:
-//!
-//! ```
-//! # #[cfg(not(feature = "embedded"))]
-//! # {
-//! use sxd_document_no_unsafe::parser;
-//! use sxd_xpath_no_unsafe::{Factory, Context, Value};
-//!
-//! let package = parser::parse("<root>hello</root>")
-//!     .expect("failed to parse XML");
-//! let document = package.as_document();
-//!
-//! let factory = Factory::new();
-//! let xpath = factory.build("/root").expect("Could not compile XPath");
-//!
-//! let context = Context::new();
-//!
-//! let value = xpath.evaluate(&context, document.root())
-//!     .expect("XPath evaluation failed");
-//!
-//! assert_eq!("hello", value.string());
-//! # }
-//! ```
+//! the [`Context`][].
 //!
 //! See [`Context`][] for details on how to customize the
 //! evaluation of the `XPath`.
@@ -108,16 +70,6 @@
     clippy::option_as_ref_deref
 )]
 
-#[cfg(not(feature = "embedded"))]
-extern crate alloc;
-
-// The standalone crate always has std; embedded, the tables follow xml-sec's build.
-#[cfg(not(feature = "embedded"))]
-mod collections {
-    pub(crate) use std::collections::{HashMap as Map, HashSet as Set, hash_set as set};
-}
-
-#[cfg(feature = "embedded")]
 use crate::sxd_document as sxd_document_no_unsafe;
 use alloc::{
     borrow::ToOwned,
@@ -134,9 +86,9 @@ use crate::tokenizer::{TokenDeabbreviator, Tokenizer};
 
 pub use crate::context::Context;
 
+#[cfg(test)]
 #[macro_use]
-pub mod macros;
-#[cfg(feature = "embedded")]
+mod macros;
 pub(crate) mod arena;
 pub(crate) mod axis;
 pub mod context;
@@ -266,7 +218,6 @@ pub(crate) fn write_xpath_number(
 /// The primary types of values that an `XPath` expression accepts
 /// as an argument or returns as a result.
 #[derive(Debug)]
-#[cfg_attr(not(feature = "embedded"), derive(Clone))]
 pub enum Value<'d> {
     /// A true or false value
     Boolean(bool),
@@ -275,7 +226,6 @@ pub enum Value<'d> {
     /// A string
     String(string::String),
     /// Immutable string capacity retained independently of its producing query.
-    #[cfg(feature = "embedded")]
     AccountedString(structured_asn1::memory::OwnedText),
     /// An XSLT 1.0 result-tree fragment. It is truthy but is not navigable as a node-set.
     ResultTreeFragment(u64, alloc::sync::Arc<string::String>),
@@ -365,7 +315,6 @@ impl<'d> Value<'d> {
     pub(crate) fn string_text(&self) -> Option<&str> {
         match self {
             Self::String(value) => Some(value),
-            #[cfg(feature = "embedded")]
             Self::AccountedString(value) => Some(value),
             _ => None,
         }
@@ -391,7 +340,6 @@ impl<'d> Value<'d> {
             Self::Boolean(value) => Self::Boolean(*value),
             Self::Number(value) => Self::Number(*value),
             Self::String(text) => Self::String(copy_string(text)?),
-            #[cfg(feature = "embedded")]
             Self::AccountedString(text) => Self::String(copy_string(text)?),
             Self::Nodeset(nodes) => Self::Nodeset(nodes.clone_with_context(context)?),
             Self::ResultTreeFragment(identity, text) => {
@@ -420,7 +368,6 @@ impl<'d> Value<'d> {
                 length.0
             }
             Value::String(value) => value.len(),
-            #[cfg(feature = "embedded")]
             Value::AccountedString(value) => value.len(),
             Value::ResultTreeFragment(_, value) => value.len(),
             Value::Nodeset(nodes) => nodes
@@ -435,7 +382,6 @@ impl<'d> Value<'d> {
             Self::Boolean(val) => val,
             Self::Number(n) => n != 0.0 && !n.is_nan(),
             Self::String(ref s) => !s.is_empty(),
-            #[cfg(feature = "embedded")]
             Self::AccountedString(ref s) => !s.is_empty(),
             Self::ResultTreeFragment(..) => true,
             Self::Nodeset(ref nodeset) => nodeset.size() > 0,
@@ -469,7 +415,6 @@ impl<'d> Value<'d> {
             Self::Boolean(value) => Ok(if *value { 1.0 } else { 0.0 }),
             Self::Number(value) => Ok(*value),
             Self::String(value) => parse_text(value),
-            #[cfg(feature = "embedded")]
             Self::AccountedString(value) => parse_text(value),
             Self::ResultTreeFragment(_, value) => parse_text(value),
             Self::Nodeset(nodes) => match nodes.document_order_first_in(context, runtime)? {
@@ -498,7 +443,6 @@ impl<'d> Value<'d> {
                 value
             }
             Self::String(ref val) => val.clone(),
-            #[cfg(feature = "embedded")]
             Self::AccountedString(ref val) => val.as_str().to_owned(),
             Self::ResultTreeFragment(_, ref val) => val.as_ref().clone(),
             Self::Nodeset(ref ns) => match ns.document_order_first() {
@@ -605,28 +549,6 @@ impl XPath {
     }
 
     /// Evaluate this expression in the given context.
-    ///
-    /// # Examples
-    ///
-    /// The most common case is to pass in a reference to a [`Context`][]:
-    ///
-    /// ```rust,no_run
-    /// # #[cfg(not(feature = "embedded"))]
-    /// # mod example {
-    /// use sxd_document_no_unsafe::dom::Document;
-    /// use sxd_xpath_no_unsafe::{XPath, Context};
-    ///
-    /// fn my_evaluate(doc: Document, xpath: XPath) {
-    ///     let mut context = Context::new();
-    ///     let value = xpath.evaluate(&context, doc.root());
-    ///     println!("The result was: {:?}", value);
-    /// }
-    ///
-    /// # fn main() {}
-    /// # }
-    /// ```
-    ///
-    /// [`Context`]: context/struct.Context.html
     ///
     /// # Errors
     /// Returns evaluation errors, including unresolved functions or variables,
@@ -867,21 +789,6 @@ pub enum Error {
 ///
 /// # Errors
 /// Returns the parsing or execution error without hiding its cause.
-///
-/// # Examples
-///
-/// ```
-/// # #[cfg(not(feature = "embedded"))]
-/// # {
-/// use sxd_document_no_unsafe::parser;
-/// use sxd_xpath_no_unsafe::{evaluate_xpath, Value};
-///
-/// let package = parser::parse("<root><a>1</a><b>2</b></root>").expect("failed to parse the XML");
-/// let document = package.as_document();
-///
-/// assert_eq!(Ok(Value::Number(3.0)), evaluate_xpath(&document, "/*/a + /*/b"));
-/// # }
-/// ```
 pub fn evaluate_xpath<'d>(document: &'d Document<'d>, xpath: &str) -> Result<Value<'d>, Error> {
     let factory = Factory::new();
     let expression = factory.build(xpath).context(Parsing)?;
@@ -893,6 +800,8 @@ pub fn evaluate_xpath<'d>(document: &'d Document<'d>, xpath: &str) -> Result<Val
         .context(Executing)
 }
 
+#[cfg(test)]
+mod evaluation_tests;
 #[cfg(test)]
 mod number_tests;
 
@@ -927,7 +836,6 @@ mod test {
             .expect("test numeric conversion fits the default budget")
     }
 
-    #[cfg(feature = "embedded")]
     #[test]
     fn current_number_conversion_funds_ordering_and_text_together() {
         // number(node-set) selects the first node in document order, then

@@ -1,7 +1,7 @@
 use super::{
     has_unprefixed_function_call, innermost_namespaced_call, metered_unprefixed_call_arguments,
 };
-use crate::budget::{ExecutionBudget, Meter};
+use crate::xslt::budget::{ExecutionBudget, Meter};
 
 fn metered_calls<'a>(source: &'a str, name: &str) -> Vec<(usize, &'a str)> {
     let mut meter = Meter::new(
