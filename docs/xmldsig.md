@@ -196,7 +196,7 @@ DSA imports inspect borrowed PKCS#8 integers before allocating large-number
 storage, including the optional RFC 5958 public component. When that component
 is present it must agree with the public key derived from the private exponent;
 otherwise import fails. Plain and password-encrypted PEM/DER use the same decoder,
-also used for key-manager identity matching. Reciprocal xmlsec1 1.3.13 tests cover
+also used for key-manager identity matching. Reciprocal xmlsec1 1.3.14 tests cover
 1024/160, 2048/256 and 3072/256 keys, raw signature widths, embedded `DSAKeyValue`,
 tampering, and explicit legacy-policy refusal.
 Unencrypted DSA PEM imports distinguish malformed PEM (`InvalidKeyPem`), an
@@ -372,7 +372,7 @@ signature exists, so the document has to fit in the same limit. `Staged` writes 
 the document is read, which the application discards when the operation fails. `Edit` writes nothing
 and returns the bytes to replace. The example of
 [`sign_streamed`](https://docs.rs/xml-sec/latest/xml_sec/xmldsig/struct.SignContext.html#method.sign_streamed)
-signs a document this way.
+signs a document this way; encrypted documents are described in [XML Encryption](xmlenc.md#documents-read-in-one-pass).
 
 ## Detached Payloads
 

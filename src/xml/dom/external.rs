@@ -8,8 +8,8 @@
 
 use alloc::{string::String, vec::Vec};
 
-use super::storage::{Native, Storage, Values};
-use super::tree::{AttributeData, NamespaceData, NamespaceSet, NodeId, NodeKind, TreeBuilder};
+use super::storage::{Native, SharedText, SharedTexts, Values};
+use super::tree::{AttributeData, NamespaceSet, NodeId, NodeKind, TreeBuilder};
 use super::{Document, LexicalPreflight, ParseError};
 
 /// Ceilings a projection enforces, taken from the operation's policy.
@@ -59,7 +59,7 @@ struct Pending {
     node: ExternalNode,
     name: String,
     prefix: Option<String>,
-    namespace: Option<String>,
+    namespace: Option<SharedText>,
     attributes: Vec<AttributeData<Native>>,
 }
 
@@ -80,7 +80,9 @@ pub struct TreeSink<'input> {
     runs: TextRuns,
     pending: Option<Pending>,
     /// The current start tag's declarations; reused from element to element.
-    declarations: Vec<(Option<String>, String)>,
+    declarations: Vec<(Option<String>, SharedText)>,
+    /// Every namespace URI reported so far.
+    uris: SharedTexts,
     limits: ProjectionLimits,
     metrics: ProjectionMetrics,
     entity_depth: usize,
@@ -115,6 +117,7 @@ impl<'input> TreeSink<'input> {
             runs: Vec::new(),
             pending: None,
             declarations: Vec::new(),
+            uris: SharedTexts::default(),
             limits,
             metrics: ProjectionMetrics::default(),
             entity_depth: 0,
@@ -159,7 +162,7 @@ impl<'input> TreeSink<'input> {
             node,
             name: String::from(local_name),
             prefix: prefix.map(String::from),
-            namespace: namespace.filter(|uri| !uri.is_empty()).map(String::from),
+            namespace: self.namespace(namespace)?,
             attributes: Vec::new(),
         });
         self.declarations.clear();
@@ -176,10 +179,34 @@ impl<'input> TreeSink<'input> {
         if self.pending.is_none() {
             return Err(misuse("namespace declared outside a start tag"));
         }
-        Values::push(
-            &mut self.declarations,
-            (prefix.map(String::from), String::from(uri)),
-        )
+        let uri = self.uris.shared(uri)?;
+        let repeated = self
+            .declarations
+            .iter_mut()
+            .find(|(declared, _)| declared.as_deref() == prefix);
+        if let Some((_, declared)) = repeated {
+            *declared = uri;
+            return Ok(());
+        }
+        Values::push(&mut self.declarations, (prefix.map(String::from), uri))?;
+        // Only the default namespace can be undeclared (Namespaces in XML 1.0
+        // section 5), so more declarations than this always pass the limit;
+        // refusing them here bounds the search above.
+        if self.declarations.len() - 1 > self.limits.namespace_bindings {
+            let bound = self.declarations.iter().filter(|(_, uri)| !uri.is_empty());
+            return self.admit_bindings(bound.count());
+        }
+        Ok(())
+    }
+
+    fn admit_bindings(&self, active: usize) -> Result<(), ParseError> {
+        if active > self.limits.namespace_bindings {
+            return Err(ParseError::NamespaceBindingLimitReached {
+                maximum: self.limits.namespace_bindings,
+                actual: active,
+            });
+        }
+        Ok(())
     }
 
     /// Report an attribute of the current start tag. `is_id` is whether the
@@ -196,6 +223,7 @@ impl<'input> TreeSink<'input> {
         is_id: bool,
     ) -> Result<(), ParseError> {
         self.charge_bytes(local_name.len() + prefix.map_or(0, str::len) + value.len())?;
+        let namespace = self.namespace(namespace)?;
         let pending = self
             .pending
             .as_mut()
@@ -204,7 +232,7 @@ impl<'input> TreeSink<'input> {
             &mut pending.attributes,
             AttributeData {
                 name: String::from(local_name),
-                namespace: namespace.filter(|uri| !uri.is_empty()).map(String::from),
+                namespace,
                 prefix: prefix.map(String::from),
                 value: String::from(value),
                 is_id,
@@ -486,44 +514,32 @@ impl<'input> TreeSink<'input> {
         }
     }
 
+    /// The namespace of a name; an empty URI is none.
+    fn namespace(&mut self, uri: Option<&str>) -> Result<Option<SharedText>, ParseError> {
+        uri.filter(|uri| !uri.is_empty())
+            .map(|uri| self.uris.shared(uri))
+            .transpose()
+    }
+
     /// The element's in-scope set: its parent's, unless it declares bindings.
     fn namespaces(&mut self, parent: NodeId) -> Result<NamespaceSet, ParseError> {
-        let inherited = self.tree.namespace_set_of(Some(parent));
-        if self.declarations.is_empty() {
-            return Ok(inherited);
-        }
-        let inherited = self.tree.namespace_bindings(inherited);
-        let mut namespaces: Vec<NamespaceData<Native>> =
-            Native.values(inherited.len() + self.declarations.len())?;
-        for namespace in inherited {
-            Values::push(
-                &mut namespaces,
-                NamespaceData {
-                    prefix: namespace.prefix.clone(),
-                    uri: namespace.uri.clone(),
-                },
-            )?;
-        }
+        let mut scope = None;
         for (prefix, uri) in self.declarations.drain(..) {
-            match namespaces
-                .iter_mut()
-                .find(|existing| existing.prefix == prefix)
-            {
-                Some(existing) => existing.uri = uri,
-                None => Values::push(&mut namespaces, NamespaceData { prefix, uri })?,
-            }
+            self.tree
+                .declare_namespace(parent, &mut scope, prefix, uri)?;
         }
-        let active = namespaces
-            .iter()
+        let declares = scope.is_some();
+        let namespaces = self.tree.namespace_set(parent, scope);
+        if !declares {
+            return Ok(namespaces);
+        }
+        let active = self
+            .tree
+            .namespace_bindings(namespaces)
             .filter(|binding| !binding.uri.is_empty())
             .count();
-        if active > self.limits.namespace_bindings {
-            return Err(ParseError::NamespaceBindingLimitReached {
-                maximum: self.limits.namespace_bindings,
-                actual: active,
-            });
-        }
+        self.admit_bindings(active)?;
         self.metrics.peak_namespace_bindings = self.metrics.peak_namespace_bindings.max(active);
-        self.tree.add_namespace_set(namespaces)
+        Ok(namespaces)
     }
 }

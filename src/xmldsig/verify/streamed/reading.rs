@@ -45,7 +45,10 @@ pub(super) fn verify<'s>(
     #[cfg(feature = "xslt")]
     ctx.resume_stylesheets(&transforms)?;
     let mut prologue = read_prologue(ctx, &operation, input)?;
-    let document = operation.held_document(core::mem::take(&mut prologue.document), &transforms)?;
+    let document = operation.held_document(
+        core::mem::take(&mut prologue.document),
+        transforms.xml_parse_work(),
+    )?;
     let budgets = ctx.operation_budgets(transforms);
     let mut plan = OperationExecutionContext::new(
         &*ctx.policy,
@@ -107,6 +110,10 @@ impl From<StreamingError> for DsigError {
             StreamingError::Source(error) => Self::Source(error),
             #[cfg(feature = "xmldsig-sign")]
             StreamingError::Destination(_) => unreachable!("verification writes no document"),
+            #[cfg(feature = "xmlenc")]
+            StreamingError::Storage(_) | StreamingError::StorageChanged => {
+                unreachable!("verification stores nothing")
+            }
             StreamingError::SourceChanged => Self::SourceChanged,
             StreamingError::SourceReadOnce { maximum } => Self::SourceReadOnce { maximum },
             StreamingError::AnotherSignature => Self::InvalidStructure {

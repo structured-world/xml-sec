@@ -10,9 +10,7 @@ pub(super) use historical::normalize_in as normalize_historical_in;
 use super::Transform;
 use super::parameters::{Instruction, Selector, View};
 use super::{TransformError, TransformExecutionBudget, transform_resource_limit};
-#[cfg(test)]
-use crate::c14n::scratch::Native;
-use crate::c14n::scratch::{List, Scratch};
+use crate::c14n::scratch::{List, Native, Scratch};
 use crate::{
     c14n::C14nMode,
     policy::{OpcRelationshipEdition, RelationshipTargetModeSemantics},
@@ -50,13 +48,7 @@ pub(super) fn validate_owned_selectors(
     budget: &WorkspaceBudget,
     max_source_ids: usize,
 ) -> Result<(), TransformError> {
-    let source_ids = selectors
-        .iter()
-        .filter(|selector| matches!(selector, RelationshipSelector::SourceId(_)))
-        .count();
-    if source_ids > max_source_ids {
-        return Err(source_id_limit(max_source_ids, source_ids));
-    }
+    admit_source_ids(selectors, budget, max_source_ids, &Native)?;
     budget.charge(
         selectors
             .len()
@@ -239,7 +231,40 @@ fn parse_selectors(
     )
 }
 
-/// The policy's `max_relationship_source_ids` refusing `actual` selectors.
+/// Holds the distinct `SourceId` values of `selectors` to `max_source_ids`:
+/// the selectors form a union, so a repeated value selects nothing more.
+/// Values are compared only when their number exceeds the limit.
+fn admit_source_ids<P: Selector, S: Scratch>(
+    selectors: &[P],
+    budget: &WorkspaceBudget,
+    max_source_ids: usize,
+    scratch: &S,
+) -> Result<(), TransformError> {
+    let values = || {
+        selectors.iter().filter_map(|selector| {
+            let (_, attribute, value) = selector.parameter();
+            (attribute == "SourceId").then_some(value)
+        })
+    };
+    if values().count() <= max_source_ids {
+        return Ok(());
+    }
+    let mut sorted = scratch.values();
+    for value in values() {
+        budget.push(&mut sorted, value)?;
+    }
+    sorted.sort(|left, right| {
+        scratch.charge(left.len().min(right.len()) + 1)?;
+        Ok(left.cmp(right))
+    })?;
+    let distinct = sorted.chunk_by(|left, right| left == right).count();
+    if distinct > max_source_ids {
+        return Err(source_id_limit(max_source_ids, distinct));
+    }
+    Ok(())
+}
+
+/// The policy's `max_relationship_source_ids` refusing `actual` values.
 fn source_id_limit(maximum: usize, actual: usize) -> TransformError {
     crate::xmldsig::types::transform_resource_limit(
         crate::policy::resource_name::RELATIONSHIP_SOURCE_IDS,
@@ -255,7 +280,6 @@ pub(super) fn parse_selectors_in<'a, S: super::ParseStorage<'a>>(
     scratch: &S,
 ) -> Result<S::Values<S::Selector>, TransformError> {
     let mut selectors = scratch.values();
-    let mut source_ids = 0_usize;
     scratch.charge(node.children().len())?;
     for child in node.children() {
         if child.is_text()
@@ -276,14 +300,6 @@ pub(super) fn parse_selectors_in<'a, S: super::ParseStorage<'a>>(
             (Some(PARAM), "RelationshipsGroupReference") => "SourceType",
             _ => return Err(invalid("unexpected relationship selector")),
         };
-        // Refused before the selector is read further or retained.
-        if attribute == "SourceId" {
-            if source_ids == max_source_ids {
-                return Err(source_id_limit(max_source_ids, source_ids + 1));
-            }
-            // Below the maximum, so the count cannot overflow.
-            source_ids += 1;
-        }
         // ECMA-376 Part 2: 2021 C.2 / 2012 D.3 extend xsd:string.
         // Character content is permitted but does not participate in selection.
         // https://ecma-international.org/publications-and-standards/standards/ecma-376/
@@ -306,6 +322,7 @@ pub(super) fn parse_selectors_in<'a, S: super::ParseStorage<'a>>(
     if selectors.is_empty() {
         return Err(invalid("relationship transform requires selectors"));
     }
+    admit_source_ids(&selectors[..], budget, max_source_ids, scratch)?;
     Ok(selectors)
 }
 
@@ -1810,6 +1827,46 @@ mod tests {
                         result.expect("simple content is valid"),
                         expected.as_bytes()
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_source_id_limit_counts_a_repeated_value_once() {
+        // Selectors form a union, so a repeated SourceId selects nothing more
+        // and does not use up the limit, read from XML or given by a caller.
+        for (ids, distinct) in [
+            (&["a", "a", "b", "a"][..], 2),
+            (&["a", "b"], 2),
+            (&["a", "b", "a", "c", "c"], 3),
+        ] {
+            let references = ids.join("\"/><RelationshipReference SourceId=\"");
+            let xml = format!(
+                "<Transform xmlns=\"{PARAM}\"><RelationshipReference SourceId=\"{references}\"/><RelationshipsGroupReference SourceType=\"urn:t\"/></Transform>"
+            );
+            let document = Document::parse(&xml).expect("well-formed selectors");
+            let parsed = parse_selectors_in(
+                document.root_element(),
+                &WorkspaceBudget::default(),
+                2,
+                &Native,
+            )
+            .map(|selectors| selectors.len());
+            let owned: Vec<_> = ids
+                .iter()
+                .map(|id| RelationshipSelector::SourceId((*id).into()))
+                .collect();
+            let given = validate_owned_selectors(&owned, &WorkspaceBudget::default(), 2);
+            if distinct <= 2 {
+                assert_eq!(parsed.expect("within the limit"), ids.len() + 1);
+                given.expect("within the limit");
+            } else {
+                for error in [
+                    parsed.expect_err("a third value"),
+                    given.expect_err("a third value"),
+                ] {
+                    assert_eq!(error.to_string(), source_id_limit(2, distinct).to_string());
                 }
             }
         }

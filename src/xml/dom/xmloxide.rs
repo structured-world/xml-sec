@@ -12,7 +12,7 @@ use xmloxide::tree::NodeKind as XmloxNodeKind;
 use super::{
     Document, LexicalPreflight, ParseError, ParseLimits, ParsingOptions, Refused,
     XmlBackendImplementation,
-    tree::{AttributeData, NamespaceData, NamespaceSet, NodeId, NodeKind, TreeBuilder},
+    tree::{AttributeData, NodeId, NodeKind, TreeBuilder},
 };
 
 pub(super) struct XmloxideBackend;
@@ -196,7 +196,7 @@ impl<'input, S: NameStorage> Semantic<'input, S> {
         };
         self.admit_node()?;
         let storage = self.tree.storage();
-        let namespaces = self.namespaces(parent, &attributes)?;
+        let mut scope = None;
         // Declarations are namespace nodes, not attributes: an element that
         // only declares allocates no attribute list.
         storage.charge(attributes.len())?;
@@ -207,17 +207,26 @@ impl<'input, S: NameStorage> Semantic<'input, S> {
         let mut semantic_attributes = storage.values(attributes.len() - declarations)?;
         for attribute in attributes.drain_all()? {
             storage.charge(1)?;
-            if namespace_declaration(&attribute).is_none() {
-                semantic_attributes.push(AttributeData {
+            let named =
+                namespace_declaration(&attribute).map(|declared| declared.prefix().is_some());
+            match named {
+                None => semantic_attributes.push(AttributeData {
                     name: attribute.name,
                     namespace: attribute.namespace,
                     prefix: attribute.prefix,
                     value: attribute.value,
                     is_id: false,
                     xml_id_error: None,
-                })?;
+                })?,
+                Some(named) => self.tree.declare_namespace(
+                    parent,
+                    &mut scope,
+                    named.then_some(attribute.name),
+                    storage.share(attribute.value)?,
+                )?,
             }
         }
+        let namespaces = self.tree.namespace_set(parent, scope);
         let element = self.tree.push_with_actionability(
             Some(parent),
             NodeKind::Element {
@@ -231,43 +240,6 @@ impl<'input, S: NameStorage> Semantic<'input, S> {
             range_actionable,
         )?;
         Ok((element, attributes))
-    }
-
-    /// The element's in-scope set: its parent's, unless it declares bindings.
-    fn namespaces(
-        &mut self,
-        parent: NodeId,
-        attributes: &[xmloxide::tree::Attribute<S>],
-    ) -> Result<NamespaceSet, ParseError> {
-        let storage = self.tree.storage();
-        let inherited = self.tree.namespace_set_of(Some(parent));
-        storage.charge(attributes.len())?;
-        if attributes
-            .iter()
-            .all(|attribute| namespace_declaration(attribute).is_none())
-        {
-            return Ok(inherited);
-        }
-        let inherited = self.tree.namespace_bindings(inherited);
-        let mut namespaces = storage.values(inherited.len())?;
-        for namespace in inherited {
-            storage.charge(1)?;
-            namespaces.push(NamespaceData {
-                prefix: storage.optional_text(namespace.prefix.as_deref())?,
-                uri: storage.text(namespace.uri.as_ref())?,
-            })?;
-        }
-        for attribute in attributes {
-            if let Some(declared) = namespace_declaration(attribute) {
-                set_namespace(
-                    &mut namespaces,
-                    declared.prefix(),
-                    &attribute.value,
-                    storage,
-                )?;
-            }
-        }
-        self.tree.add_namespace_set(namespaces)
     }
 
     fn text(
@@ -417,27 +389,6 @@ pub(crate) fn namespace_declaration<S: NameStorage>(
     } else {
         None
     }
-}
-
-fn set_namespace<S: Storage>(
-    namespaces: &mut S::Values<NamespaceData<S>>,
-    prefix: Option<&str>,
-    uri: &str,
-    storage: S,
-) -> Result<(), ParseError> {
-    for existing in namespaces.iter_mut() {
-        storage.charge(1)?;
-        storage.charge(prefix.map_or(0, str::len))?;
-        if existing.prefix.as_deref() == prefix {
-            existing.uri = storage.text(uri)?;
-            return Ok(());
-        }
-    }
-    namespaces.push(NamespaceData {
-        prefix: storage.optional_text(prefix)?,
-        uri: storage.text(uri)?,
-    })?;
-    Ok(())
 }
 
 #[cfg(test)]

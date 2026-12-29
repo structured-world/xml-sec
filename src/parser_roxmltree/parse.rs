@@ -494,16 +494,42 @@ pub(crate) trait Tree<'input, S: Storage> {
 pub(crate) struct Element<'a, 'input, S: Storage = Native> {
     prefix: &'input str,
     tag_name: ExpandedNameIndexed<'input>,
-    namespaces: ShortRange,
+    namespaces: InScope,
     attributes: &'a mut S::Values<ResolvedAttribute<'input, S>>,
     table: &'a Namespaces<'input, S>,
+}
+
+/// The namespaces in scope of an element, its `declared` own ones first.
+#[derive(Clone, Copy)]
+struct InScope {
+    range: ShortRange,
+    declared: usize,
+}
+
+/// A namespace of the document, by its place in the parser's table of
+/// distinct ones.
+pub(crate) struct ParsedNamespace<'a, 'input> {
+    pub(crate) place: usize,
+    pub(crate) prefix: Option<&'input str>,
+    pub(crate) uri: &'a str,
+}
+
+impl<'input, S: Storage> Namespaces<'input, S> {
+    fn parsed(&self, idx: NamespaceIdx) -> ParsedNamespace<'_, 'input> {
+        let namespace = self.get(idx);
+        ParsedNamespace {
+            place: usize::from(idx.0),
+            prefix: namespace.name(),
+            uri: namespace.uri(),
+        }
+    }
 }
 
 /// An attribute of an [`Element`], its value moved out of the parser.
 pub(crate) struct ParsedAttribute<'a, 'input, S: Storage = Native> {
     pub(crate) prefix: Option<&'input str>,
     pub(crate) local: &'input str,
-    pub(crate) namespace: Option<&'a str>,
+    pub(crate) namespace: Option<ParsedNamespace<'a, 'input>>,
     pub(crate) value: StringStorage<'input, S>,
 }
 
@@ -516,19 +542,19 @@ impl<'a, 'input, S: Storage> Element<'a, 'input, S> {
         self.tag_name.local_name
     }
 
-    pub(crate) fn namespace(&self) -> Option<&'a str> {
+    pub(crate) fn namespace(&self) -> Option<ParsedNamespace<'a, 'input>> {
         let table = self.table;
-        self.tag_name.namespace_idx.map(|idx| table.get(idx).uri())
+        self.tag_name.namespace_idx.map(|idx| table.parsed(idx))
     }
 
-    /// The namespaces in scope, the element's own declarations first.
-    pub(crate) fn namespaces(
+    /// The namespaces the element itself declares.
+    pub(crate) fn declarations(
         &self,
-    ) -> impl ExactSizeIterator<Item = &'a Namespace<'input, S>> + use<'a, 'input, S> {
+    ) -> impl Iterator<Item = ParsedNamespace<'a, 'input>> + use<'a, 'input, S> {
         let table = self.table;
-        table.tree_order[self.namespaces.to_urange()]
+        table.tree_order[self.namespaces.range.to_urange()][..self.namespaces.declared]
             .iter()
-            .map(move |idx| table.get(*idx))
+            .map(move |idx| table.parsed(*idx))
     }
 
     pub(crate) fn attribute_count(&self) -> usize {
@@ -554,7 +580,7 @@ impl<'a, 'input, S: Storage> Element<'a, 'input, S> {
                     .data
                     .name
                     .namespace_idx
-                    .map(|idx| table.get(idx).uri()),
+                    .map(|idx| table.parsed(idx)),
                 value: attribute.data.value,
             }))
     }
@@ -673,7 +699,7 @@ impl<'input, S: Storage> Tree<'input, S> for DocumentTree<'input, S> {
             NodeKind::Element {
                 tag_name: element.tag_name,
                 attributes,
-                namespaces: element.namespaces,
+                namespaces: element.namespaces.range,
             },
             range,
         )
@@ -1213,10 +1239,7 @@ fn process_attribute<'input, S: Storage, T: Tree<'input, S>>(
         }
 
         // Check for duplicated namespaces.
-        if ctx
-            .namespaces
-            .exists(ctx.namespace_start_idx, Some(local))?
-        {
+        if ctx.namespaces.exists(ctx.own_declarations(), Some(local))? {
             let pos = ctx.text_pos_at(range.start);
             return Err(Error::DuplicatedNamespace(ctx.storage.text(local)?, pos));
         }
@@ -1279,7 +1302,7 @@ fn process_element<'input, S: Storage, T: Tree<'input, S>>(
     let namespaces = ctx.resolve_namespaces()?;
     ctx.namespace_start_idx = ctx.namespaces.tree_order.len();
 
-    resolve_attributes(namespaces, ctx)?;
+    resolve_attributes(namespaces.range, ctx)?;
 
     match end_token {
         tokenizer::ElementEnd::Empty => {
@@ -1317,7 +1340,7 @@ fn process_element<'input, S: Storage, T: Tree<'input, S>>(
                 node: element,
                 prefix: ctx.tag_name.prefix,
                 local: ctx.tag_name.name,
-                namespaces: Some(namespaces),
+                namespaces: Some(namespaces.range),
             })?;
         }
     }
@@ -1326,20 +1349,33 @@ fn process_element<'input, S: Storage, T: Tree<'input, S>>(
 }
 
 impl<'input, S: Storage, T: Tree<'input, S>> Context<'input, '_, S, T> {
-    fn resolve_namespaces(&mut self) -> ScopedResult<ShortRange, S> {
+    /// The declarations read so far in the current start tag, as places in
+    /// the table's tree order.
+    fn own_declarations(&self) -> Range<usize> {
+        self.namespace_start_idx..self.namespaces.tree_order.len()
+    }
+
+    fn resolve_namespaces(&mut self) -> ScopedResult<InScope, S> {
+        let own = self.own_declarations();
+        let declared = own.len();
         let parent = self
             .open
             .last()
             .expect("the document root is never closed")
             .namespaces;
         if let Some(parent_ns) = parent {
-            if self.namespace_start_idx == self.namespaces.tree_order.len() {
-                return Ok(parent_ns);
+            if declared == 0 {
+                return Ok(InScope {
+                    range: parent_ns,
+                    declared,
+                });
             }
 
+            // The inherited ones are distinct: only an own declaration may
+            // hide one, so the list is not searched for those added here.
             for i in parent_ns.to_urange() {
                 if !self.namespaces.exists(
-                    self.namespace_start_idx,
+                    own.clone(),
                     self.namespaces.get(self.namespaces.tree_order[i]).name,
                 )? {
                     self.namespaces.push_ref(i)?;
@@ -1347,13 +1383,16 @@ impl<'input, S: Storage, T: Tree<'input, S>> Context<'input, '_, S, T> {
             }
         }
 
-        Ok((self.namespace_start_idx..self.namespaces.tree_order.len()).into())
+        Ok(InScope {
+            range: self.own_declarations().into(),
+            declared,
+        })
     }
 
     /// Hands the current start tag, which ends at `end`, to the tree.
-    fn push_element(&mut self, namespaces: ShortRange, end: usize) -> ScopedResult<T::Node, S> {
+    fn push_element(&mut self, namespaces: InScope, end: usize) -> ScopedResult<T::Node, S> {
         let tag_ns_idx = get_ns_idx_by_prefix(
-            namespaces,
+            namespaces.range,
             self.tag_name.prefix_pos,
             self.tag_name.prefix,
             &self.namespaces,

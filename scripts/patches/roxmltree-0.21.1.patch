@@ -659,8 +659,8 @@
 -        self.tree_order[start..]
 -            .iter()
 -            .any(|idx| self.values[idx.0 as usize].name == prefix)
-+    fn exists(&self, start: usize, prefix: Option<&str>) -> Result<bool, Error<S::Text>> {
-+        for idx in &self.tree_order[start..] {
++    fn exists(&self, range: Range<usize>, prefix: Option<&str>) -> Result<bool, Error<S::Text>> {
++        for idx in &self.tree_order[range] {
 +            self.storage.charge(1 + prefix.map_or(0, str::len))?;
 +            if self.values[idx.0 as usize].name == prefix {
 +                return Ok(true);
@@ -1883,7 +1883,7 @@
      pub nodes_limit: u32,
  
      /// Function to resolve external entities
-@@ -394,17 +433,299 @@
+@@ -394,17 +433,325 @@
      }
  }
  
@@ -1952,16 +1952,42 @@
 +pub(crate) struct Element<'a, 'input, S: Storage = Native> {
 +    prefix: &'input str,
 +    tag_name: ExpandedNameIndexed<'input>,
-+    namespaces: ShortRange,
++    namespaces: InScope,
 +    attributes: &'a mut S::Values<ResolvedAttribute<'input, S>>,
 +    table: &'a Namespaces<'input, S>,
++}
++
++/// The namespaces in scope of an element, its `declared` own ones first.
++#[derive(Clone, Copy)]
++struct InScope {
++    range: ShortRange,
++    declared: usize,
++}
++
++/// A namespace of the document, by its place in the parser's table of
++/// distinct ones.
++pub(crate) struct ParsedNamespace<'a, 'input> {
++    pub(crate) place: usize,
++    pub(crate) prefix: Option<&'input str>,
++    pub(crate) uri: &'a str,
++}
++
++impl<'input, S: Storage> Namespaces<'input, S> {
++    fn parsed(&self, idx: NamespaceIdx) -> ParsedNamespace<'_, 'input> {
++        let namespace = self.get(idx);
++        ParsedNamespace {
++            place: usize::from(idx.0),
++            prefix: namespace.name(),
++            uri: namespace.uri(),
++        }
++    }
 +}
 +
 +/// An attribute of an [`Element`], its value moved out of the parser.
 +pub(crate) struct ParsedAttribute<'a, 'input, S: Storage = Native> {
 +    pub(crate) prefix: Option<&'input str>,
 +    pub(crate) local: &'input str,
-+    pub(crate) namespace: Option<&'a str>,
++    pub(crate) namespace: Option<ParsedNamespace<'a, 'input>>,
 +    pub(crate) value: StringStorage<'input, S>,
 +}
 +
@@ -1974,19 +2000,19 @@
 +        self.tag_name.local_name
 +    }
 +
-+    pub(crate) fn namespace(&self) -> Option<&'a str> {
++    pub(crate) fn namespace(&self) -> Option<ParsedNamespace<'a, 'input>> {
 +        let table = self.table;
-+        self.tag_name.namespace_idx.map(|idx| table.get(idx).uri())
++        self.tag_name.namespace_idx.map(|idx| table.parsed(idx))
 +    }
 +
-+    /// The namespaces in scope, the element's own declarations first.
-+    pub(crate) fn namespaces(
++    /// The namespaces the element itself declares.
++    pub(crate) fn declarations(
 +        &self,
-+    ) -> impl ExactSizeIterator<Item = &'a Namespace<'input, S>> + use<'a, 'input, S> {
++    ) -> impl Iterator<Item = ParsedNamespace<'a, 'input>> + use<'a, 'input, S> {
 +        let table = self.table;
-+        table.tree_order[self.namespaces.to_urange()]
++        table.tree_order[self.namespaces.range.to_urange()][..self.namespaces.declared]
 +            .iter()
-+            .map(move |idx| table.get(*idx))
++            .map(move |idx| table.parsed(*idx))
 +    }
 +
 +    pub(crate) fn attribute_count(&self) -> usize {
@@ -2012,7 +2038,7 @@
 +                    .data
 +                    .name
 +                    .namespace_idx
-+                    .map(|idx| table.get(idx).uri()),
++                    .map(|idx| table.parsed(idx)),
 +                value: attribute.data.value,
 +            }))
 +    }
@@ -2131,7 +2157,7 @@
 +            NodeKind::Element {
 +                tag_name: element.tag_name,
 +                attributes,
-+                namespaces: element.namespaces,
++                namespaces: element.namespaces.range,
 +            },
 +            range,
 +        )
@@ -2187,7 +2213,7 @@
  impl<'input> Document<'input> {
      /// Parses the input XML string.
      ///
-@@ -415,7 +736,7 @@
+@@ -415,7 +762,7 @@
      ///
      /// # Examples
      ///
@@ -2196,7 +2222,7 @@
      /// let doc = roxmltree::Document::parse("<e/>").unwrap();
      /// assert_eq!(doc.descendants().count(), 2); // root node + `e` element node
      /// ```
-@@ -431,17 +752,37 @@
+@@ -431,17 +778,37 @@
      ///
      /// # Examples
      ///
@@ -2236,7 +2262,7 @@
  struct Entity<'input> {
      name: &'input str,
      value: StrSpan<'input>,
-@@ -455,7 +796,7 @@
+@@ -455,7 +822,7 @@
      prefix_pos: usize,
  }
  
@@ -2245,7 +2271,7 @@
      #[inline]
      fn new_null() -> Self {
          Self {
-@@ -506,7 +847,7 @@
+@@ -506,7 +873,7 @@
  
  impl LoopDetector {
      #[inline]
@@ -2254,7 +2280,7 @@
          if self.depth < 10 {
              self.depth += 1;
              Ok(())
-@@ -528,7 +869,7 @@
+@@ -528,7 +895,7 @@
      }
  
      #[inline]
@@ -2263,7 +2289,7 @@
          if self.depth == 0 {
              // Allow infinite amount of references at zero depth.
              Ok(())
-@@ -543,189 +884,261 @@
+@@ -543,189 +910,261 @@
      }
  }
  
@@ -2649,7 +2675,7 @@
                      return Err(Error::InvalidElementNamePrefix(pos));
                  }
  
-@@ -740,7 +1153,7 @@
+@@ -740,7 +1179,7 @@
                  process_attribute(range, qname_len, eq_len, prefix, local, value, self)?;
              }
              tokenizer::Token::ElementEnd(end, range) => {
@@ -2658,7 +2684,7 @@
                  process_element(end, range, self)?;
              }
              tokenizer::Token::Text(text, range) => {
-@@ -753,32 +1166,31 @@
+@@ -753,32 +1192,31 @@
  
          Ok(())
      }
@@ -2702,7 +2728,7 @@
              return Err(Error::UnexpectedXmlnsUri(pos));
          }
  
-@@ -789,47 +1201,46 @@
+@@ -789,47 +1227,43 @@
          // It MUST NOT be bound to any other namespace name.
          if local == NS_XML_PREFIX {
              if !is_xml_ns_uri {
@@ -2720,14 +2746,14 @@
          }
  
          // Check for duplicated namespaces.
-         if ctx
+-        if ctx
 -            .doc
-             .namespaces
+-            .namespaces
 -            .exists(ctx.namespace_start_idx, Some(local))
-+            .exists(ctx.namespace_start_idx, Some(local))?
-         {
+-        {
 -            let pos = ctx.doc.text_pos_at(range.start);
 -            return Err(Error::DuplicatedNamespace(local.to_string(), pos));
++        if ctx.namespaces.exists(ctx.own_declarations(), Some(local))? {
 +            let pos = ctx.text_pos_at(range.start);
 +            return Err(Error::DuplicatedNamespace(ctx.storage.text(local)?, pos));
          }
@@ -2760,7 +2786,7 @@
          let _ = (qname_len, eq_len);
  
          ctx.current_attributes.push(TempAttributeData {
-@@ -837,21 +1248,21 @@
+@@ -837,21 +1271,21 @@
              local,
              value,
              range,
@@ -2788,7 +2814,7 @@
      if ctx.tag_name.name.is_empty() {
          // May occur in XML like this:
          // <!DOCTYPE test [ <!ENTITY p '</p>'> ]>
-@@ -859,139 +1270,130 @@
+@@ -859,139 +1293,146 @@
  
          if let tokenizer::ElementEnd::Close(..) = end_token {
              return Err(Error::UnexpectedEntityCloseTag(
@@ -2807,7 +2833,7 @@
 +    ctx.namespace_start_idx = ctx.namespaces.tree_order.len();
  
 -    let attributes = resolve_attributes(namespaces, ctx)?;
-+    resolve_attributes(namespaces, ctx)?;
++    resolve_attributes(namespaces.range, ctx)?;
  
      match end_token {
          tokenizer::ElementEnd::Empty => {
@@ -2867,8 +2893,8 @@
                  return Err(Error::UnexpectedEntityCloseTag(
 -                    ctx.doc.text_pos_at(token_range.start),
 +                    ctx.text_pos_at(token_range.start),
-+                ));
-+            }
+                 ));
+             }
 +            let open = ctx
 +                .open
 +                .last()
@@ -2878,8 +2904,8 @@
 +                    gen_qname_string(open.prefix, open.local, ctx.storage)?,
 +                    gen_qname_string(prefix, local, ctx.storage)?,
 +                    ctx.text_pos_at(token_range.start),
-                 ));
-             }
++                ));
++            }
 +            let element = open.node;
 +            ctx.tree.end_element(element, Some(token_range.end))?;
 +            ctx.open.pop();
@@ -2908,7 +2934,7 @@
 +                node: element,
 +                prefix: ctx.tag_name.prefix,
 +                local: ctx.tag_name.name,
-+                namespaces: Some(namespaces),
++                namespaces: Some(namespaces.range),
 +            })?;
          }
      }
@@ -2925,27 +2951,41 @@
 -            if self.namespace_start_idx == self.doc.namespaces.tree_order.len() {
 -                return parent_ns;
 +impl<'input, S: Storage, T: Tree<'input, S>> Context<'input, '_, S, T> {
-+    fn resolve_namespaces(&mut self) -> ScopedResult<ShortRange, S> {
++    /// The declarations read so far in the current start tag, as places in
++    /// the table's tree order.
++    fn own_declarations(&self) -> Range<usize> {
++        self.namespace_start_idx..self.namespaces.tree_order.len()
++    }
++
++    fn resolve_namespaces(&mut self) -> ScopedResult<InScope, S> {
++        let own = self.own_declarations();
++        let declared = own.len();
 +        let parent = self
 +            .open
 +            .last()
 +            .expect("the document root is never closed")
 +            .namespaces;
 +        if let Some(parent_ns) = parent {
-+            if self.namespace_start_idx == self.namespaces.tree_order.len() {
-+                return Ok(parent_ns);
++            if declared == 0 {
++                return Ok(InScope {
++                    range: parent_ns,
++                    declared,
++                });
              }
  
++            // The inherited ones are distinct: only an own declaration may
++            // hide one, so the list is not searched for those added here.
              for i in parent_ns.to_urange() {
 -                if !self.doc.namespaces.exists(
-+                if !self.namespaces.exists(
-                     self.namespace_start_idx,
+-                    self.namespace_start_idx,
 -                    self.doc
 -                        .namespaces
 -                        .get(self.doc.namespaces.tree_order[i])
 -                        .name,
 -                ) {
 -                    self.doc.namespaces.push_ref(i);
++                if !self.namespaces.exists(
++                    own.clone(),
 +                    self.namespaces.get(self.namespaces.tree_order[i]).name,
 +                )? {
 +                    self.namespaces.push_ref(i)?;
@@ -2954,13 +2994,16 @@
          }
  
 -        (self.namespace_start_idx..self.doc.namespaces.tree_order.len()).into()
-+        Ok((self.namespace_start_idx..self.namespaces.tree_order.len()).into())
++        Ok(InScope {
++            range: self.own_declarations().into(),
++            declared,
++        })
 +    }
 +
 +    /// Hands the current start tag, which ends at `end`, to the tree.
-+    fn push_element(&mut self, namespaces: ShortRange, end: usize) -> ScopedResult<T::Node, S> {
++    fn push_element(&mut self, namespaces: InScope, end: usize) -> ScopedResult<T::Node, S> {
 +        let tag_ns_idx = get_ns_idx_by_prefix(
-+            namespaces,
++            namespaces.range,
 +            self.tag_name.prefix_pos,
 +            self.tag_name.prefix,
 +            &self.namespaces,
@@ -3010,7 +3053,7 @@
          let namespace_idx = if attr.prefix == NS_XML_PREFIX {
              // The prefix 'xml' is by definition bound to the namespace name
              // http://www.w3.org/XML/1998/namespace. This namespace is added
-@@ -1002,7 +1404,13 @@
+@@ -1002,7 +1443,13 @@
              // always has no value.'
              None
          } else {
@@ -3025,7 +3068,7 @@
          };
  
          let attr_name = ExpandedNameIndexed {
-@@ -1011,69 +1419,72 @@
+@@ -1011,69 +1458,72 @@
          };
  
          // Check for duplicated attributes.
@@ -3141,7 +3184,7 @@
                  }
  
                  ctx.loop_detector.inc_references(&stream)?;
-@@ -1082,13 +1493,15 @@
+@@ -1082,13 +1532,15 @@
                  let text = if fragment.range().start == 0 {
                      fragment.as_str()
                  } else {
@@ -3159,7 +3202,7 @@
                  ctx.tag_name = prev_tag_name;
                  text_buffer.clear();
  
-@@ -1098,47 +1511,65 @@
+@@ -1098,47 +1550,65 @@
      }
  
      if !text_buffer.is_empty() {
@@ -3259,7 +3302,7 @@
      Ok(())
  }
  
-@@ -1148,7 +1579,33 @@
+@@ -1148,7 +1618,33 @@
      Text(StrSpan<'a>),
  }
  
@@ -3294,7 +3337,7 @@
      debug_assert!(!stream.at_end());
  
      // Safe, because we already checked that stream is not at the end.
-@@ -1160,13 +1617,14 @@
+@@ -1160,13 +1656,14 @@
          let start = stream.pos();
          match stream.consume_reference() {
              Some(Reference::Char(ch)) => Ok(NextChunk::Char(ch)),
@@ -3314,7 +3357,7 @@
                  }),
              None => {
                  let pos = stream.gen_text_pos_from(start);
-@@ -1180,30 +1638,39 @@
+@@ -1180,30 +1677,39 @@
  }
  
  // https://www.w3.org/TR/REC-xml/#AVNormalize
@@ -3364,7 +3407,7 @@
              continue;
          }
  
-@@ -1221,26 +1688,26 @@
+@@ -1221,26 +1727,26 @@
                              ));
                          }
  
@@ -3402,7 +3445,7 @@
              None => {
                  let pos = stream.gen_text_pos_from(start);
                  return Err(Error::MalformedEntityReference(pos));
-@@ -1251,12 +1718,13 @@
+@@ -1251,12 +1757,13 @@
      Ok(())
  }
  
@@ -3419,7 +3462,7 @@
      // Prefix CAN be empty when the default namespace was defined.
      //
      // Example:
-@@ -1267,38 +1735,45 @@
+@@ -1267,38 +1774,45 @@
          Some(prefix)
      };
  
@@ -3482,7 +3525,7 @@
      }
  }
  
-@@ -1326,11 +1801,11 @@
+@@ -1326,11 +1840,11 @@
          if self.idx < 4 {
              let b = self.buf[self.idx as usize];
  
@@ -3497,7 +3540,7 @@
              }
          }
  
-@@ -1338,27 +1813,47 @@
+@@ -1338,27 +1852,47 @@
      }
  }
  
@@ -3556,7 +3599,7 @@
          }
  
          // \n, \r and \t should be converted into spaces.
-@@ -1367,32 +1862,13 @@
+@@ -1367,32 +1901,13 @@
              _ => current,
          };
  
@@ -3591,7 +3634,7 @@
      }
  
      #[inline]
-@@ -1401,8 +1877,9 @@
+@@ -1401,8 +1916,9 @@
      }
  
      #[inline]

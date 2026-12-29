@@ -798,8 +798,8 @@ impl<'input, S: crate::xml::dom::storage::Storage> Namespaces<'input, S> {
     }
 
     #[inline]
-    fn exists(&self, start: usize, prefix: Option<&str>) -> Result<bool, Error<S::Text>> {
-        for idx in &self.tree_order[start..] {
+    fn exists(&self, range: Range<usize>, prefix: Option<&str>) -> Result<bool, Error<S::Text>> {
+        for idx in &self.tree_order[range] {
             self.storage.charge(1 + prefix.map_or(0, str::len))?;
             if self.values[idx.0 as usize].name == prefix {
                 return Ok(true);

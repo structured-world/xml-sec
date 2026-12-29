@@ -70,8 +70,7 @@ by [XMLDSig 1.1 §4.5.10](https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/
 original `CipherValue` targets, so a frontend can update a referenced mechanism
 without inserting an inline duplicate or replacing the surrounding reference.
 
-The serialized mechanism follows libxmlsec1 1.3.13's experimental extension:
-the consuming cipher takes the first 16, 24, or 32 secret octets directly,
+The content key is derived as in libxmlsec1 1.3.14: the consuming cipher takes the first 16, 24, or 32 secret octets directly,
 without a KDF. This is not a W3C standardized ML-KEM binding. Ciphertext framing,
 algorithm permission, provider ownership, candidate counts, and cumulative
 key-establishment limits are enforced before cryptographic dispatch.
@@ -138,7 +137,7 @@ content key through `CryptoProvider::fill_random` and wraps it once per recipien
 together with the cryptographic primitives. The crate's secure RSA-OAEP default is
 SHA-256/MGF1-SHA-256 and generated recipients serialize those choices explicitly. When consuming
 templates or encrypted input, both RSA-OAEP URIs default an omitted `ds:DigestMethod` and
-`xenc11:MGF` to SHA-1/MGF1-SHA-1. libxmlsec1 1.3.13 also accepts an explicit `XMLEnc` 1.1
+`xenc11:MGF` to SHA-1/MGF1-SHA-1. libxmlsec1 1.3.14 also accepts an explicit `XMLEnc` 1.1
 `xenc11:MGF` child under the legacy `rsa-oaep-mgf1p` URI; `xml-sec` parses, executes, and preserves
 that interoperable form. Serializing the legacy URI omits only a default MGF1-SHA1 choice and emits
 the child for every non-default MGF.
@@ -264,6 +263,55 @@ recipient counts, and the complete serialized `EncryptedData` fragment are bound
 applies the same aggregate recipient ceiling while parsing, bounds each retained identifier,
 algorithm URI, key name, OAEP label, and reference URI, and rechecks caller-constructed
 `EncryptedData` before decoding or key resolution.
+
+## Documents Read in One Pass
+
+`EncryptedDataBuilder::encrypt_streamed` and `DecryptContext::decrypt_streamed` change one part of a
+document without building its tree. The result is the one `encrypt_document` and `decrypt_document`
+give, and all other bytes of the document stay as they are. The backend and encoding they need, the
+ways to output the document and the second reading of a source are those of
+[signatures](xmldsig.md#documents-read-in-one-pass).
+
+- Encryption encrypts the element or its content while it is read. `StreamedOutput::Staged` takes
+  the ciphertext at once; `Observed` and `Edit` hold it, within `max_streamed_prefix_bytes`. The
+  provider has to support `ProviderCapability::IncrementalEncryption`, which the default one does for
+  every algorithm it encrypts with; another one is refused by name before the document is read.
+- Decryption reads the document to its end before it asks for a key, so an `EncryptedKey` may stand
+  anywhere in it. The ciphertext and what follows it in the document are held in memory, within the
+  same limit; the source is never read again, whatever the policy permits. No plaintext leaves the
+  operation, not even into a staged draft, before all of it was decrypted, authenticated where the
+  algorithm does that, and accepted as XML. `Observed` gets nothing at all before that. `Staged` takes
+  the unchanged bytes that precede the encrypted data while they are read, so a refused operation
+  leaves them in the draft, which the application discards.
+- `DecryptContext::decrypt_streamed_with_storage` keeps the ciphertext, the plaintext and what
+  follows them in three stores of the caller, such as temporary files, so none of them has to fit in
+  memory. The stores need no protection: what they get is encrypted and authenticated with keys that
+  exist for this operation only, and `max_decryption_storage_bytes` of the policy limits it. What
+  they held before is dropped first. The release of the plaintext stays all or nothing: none of it is
+  written to the output before the ciphertext was authenticated, the plaintext accepted as XML and the
+  limits of the policy found to suffice for writing it. A store that changes or fails after that ends the operation like a failing sink. The
+  provider has to support `ProviderCapability::IncrementalDecryption`, and an opaque
+  content key is refused, as its octets never leave the provider.
+- A `CipherReference` to a part of the document, or with other transforms than one Base64, and
+  `KeyInfo` that refers to parts of the document other than encrypted keys are refused with the
+  reason.
+
+The document that is made keeps the limits on the form of a streamed document as well: its length,
+its tags, its depth and its namespace bindings, and the encrypted data inside the tags around it
+together with the keys that stand elsewhere. So the form of a document that a policy lets be
+encrypted in one pass does not keep the same policy from decrypting it in one.
+
+All keep `max_encryption_plaintext_bytes`. Encryption, and decryption with storage, take more than
+the default 12 MiB minus 32 bytes when the policy raises the field; what is held whole, in any
+operation, stays below that. The plaintext of a `StreamedEdit` counts as the document encodes it.
+
+Raise the field for encryption only when the recipients can read the result. With this library a
+longer plaintext is decrypted by `decrypt_streamed_with_storage` alone, into a `Staged` or `Observed`
+output, under a policy that raises the field as well, by a provider that supports
+`ProviderCapability::IncrementalDecryption` and gives out the content key, and with room in the
+stores. An `Edit` output is refused, because a `StreamedEdit` holds the plaintext whole.
+`decrypt_document`, `decrypt_streamed` and earlier releases refuse a longer plaintext for any output.
+Lowering the field later does not change documents that were already made.
 
 ## Optional Compatibility Mechanisms
 

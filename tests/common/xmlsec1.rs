@@ -32,22 +32,10 @@ pub fn version_supports_interop(version: &str) -> bool {
     parse_version(version).is_some_and(|parsed| parsed >= REQUIRED_VERSION)
 }
 
-/// Whether the installed oracle runs and has behavior libxmlsec1 added in
-/// `since`: master carries the version of its next release, so a feature
-/// master added after the newest release is present in master's oracle and
-/// absent from the release's.
-pub fn has_since(since: (u16, u16, u16)) -> bool {
+pub fn is_available() -> bool {
     let Ok(output) = command().arg("--version").output() else {
         return false;
     };
-    let Ok(report) = std::str::from_utf8(&output.stdout) else {
-        return false;
-    };
     output.status.success()
-        && version_supports_interop(report)
-        && parse_version(report).is_some_and(|parsed| parsed >= since)
-}
-
-pub fn is_available() -> bool {
-    has_since(REQUIRED_VERSION)
+        && std::str::from_utf8(&output.stdout).is_ok_and(version_supports_interop)
 }
