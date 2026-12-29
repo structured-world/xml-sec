@@ -1554,16 +1554,8 @@
     },
     {
       "name": "xmlSecDSigReferenceCtxListGetKlass",
-      "only_in": "release",
       "returns": {
         "kind": "static"
-      }
-    },
-    {
-      "name": "xmlSecDSigReferenceCtxListGetKlass",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
       }
     },
     {
@@ -2650,16 +2642,8 @@
     },
     {
       "name": "xmlSecKeyDataIdListGetKlass",
-      "only_in": "release",
       "returns": {
         "kind": "static"
-      }
-    },
-    {
-      "name": "xmlSecKeyDataIdListGetKlass",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
       }
     },
     {
@@ -2768,16 +2752,8 @@
     },
     {
       "name": "xmlSecKeyDataListGetKlass",
-      "only_in": "release",
       "returns": {
         "kind": "static"
-      }
-    },
-    {
-      "name": "xmlSecKeyDataListGetKlass",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
       }
     },
     {
@@ -2869,16 +2845,8 @@
     },
     {
       "name": "xmlSecKeyDataStorePtrListGetKlass",
-      "only_in": "release",
       "returns": {
         "kind": "static"
-      }
-    },
-    {
-      "name": "xmlSecKeyDataStorePtrListGetKlass",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
       }
     },
     {
@@ -3381,16 +3349,8 @@
     },
     {
       "name": "xmlSecKeyPtrListGetKlass",
-      "only_in": "release",
       "returns": {
         "kind": "static"
-      }
-    },
-    {
-      "name": "xmlSecKeyPtrListGetKlass",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
       }
     },
     {
@@ -5943,16 +5903,8 @@
     },
     {
       "name": "xmlSecStringListGetKlass",
-      "only_in": "release",
       "returns": {
         "kind": "static"
-      }
-    },
-    {
-      "name": "xmlSecStringListGetKlass",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
       }
     },
     {
@@ -7320,16 +7272,8 @@
     },
     {
       "name": "xmlSecTransformIdListGetKlass",
-      "only_in": "release",
       "returns": {
         "kind": "static"
-      }
-    },
-    {
-      "name": "xmlSecTransformIdListGetKlass",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
       }
     },
     {
