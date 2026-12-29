@@ -230,11 +230,13 @@ be accepted even when every cryptographic signature is valid.
   the CRL is indirect (RFC 5280 section 5.3.3); master compares its names in any
   CRL.
 - A CRL signed by another certificate of the issuer, as after a CA key
-  rollover, is applied like in libxmlsec1 master, with one condition more: that
-  certificate is a trust anchor itself or its path ends in an anchor of the same
-  name as the signer's (RFC 5280 section 6.3.3 (f)). A CRL that no supplied
-  certificate signed is passed over; master fails when such a CRL comes from
-  `KeyInfo`.
+  rollover, is applied like in libxmlsec1 master. That certificate may chain to
+  any trusted certificate under the libxmlsec1-compatible profiles; the others
+  require the trust anchor of the signer's own path (RFC 5280 section
+  6.3.3 (f)). Under every profile it must not be revoked by a supplied CRL
+  itself (section 6.1.3 (a)(3)), which master does not check. A CRL that no
+  supplied certificate signed is passed over; master fails when such a CRL comes
+  from `KeyInfo`.
 - `xmlSecCheckVersion` and the ABI compatible mode of `xmlSecCheckVersionExt`
   accept a caller built against the same major and minor version and an equal or
   lower subminor, as libxmlsec1 master does; 1.3.14 accepts only the same

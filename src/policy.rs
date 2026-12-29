@@ -2030,6 +2030,20 @@ pub enum CertificateValidityModel {
     Chain,
 }
 
+/// The trust anchor in which the path of a CRL's issuer ends, when another
+/// certificate than the one in the validated path signed the CRL, as after a
+/// CA key rollover.
+#[cfg(feature = "xmldsig")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CrlIssuerAnchor {
+    /// The trust anchor of the validated path, by name and key (RFC 5280
+    /// 6.3.3(f)). A CRL signed under another anchor is no evidence.
+    #[default]
+    SameAsTarget,
+    /// Any trust anchor of the caller, as libxmlsec1 accepts it.
+    AnyTrusted,
+}
+
 /// X.509 and key-resolution decisions for verification.
 #[cfg(feature = "xmldsig")]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2074,6 +2088,8 @@ pub struct KeyTrustPolicy {
     pub trust_anchor_signer: TrustAnchorSigner,
     /// When the issuing certificates of a path must be valid.
     pub validity_model: CertificateValidityModel,
+    /// Which trust anchor the issuer of a CRL must chain to.
+    pub crl_issuer_anchor: CrlIssuerAnchor,
 }
 
 #[cfg(feature = "xmldsig")]
@@ -2095,6 +2111,7 @@ impl Default for KeyTrustPolicy {
             unknown_x509_certificate: UnknownX509CertificateSemantics::References,
             trust_anchor_signer: TrustAnchorSigner::Validated,
             validity_model: CertificateValidityModel::Shell,
+            crl_issuer_anchor: CrlIssuerAnchor::SameAsTarget,
         }
     }
 }

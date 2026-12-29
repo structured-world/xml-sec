@@ -26,6 +26,7 @@ fn options(anchors: &[Vec<u8>], at: SystemTime) -> X509ChainOptions<'_> {
         dsa_keys: DsaKeyPolicy::default(),
         certificate_signature_algorithms: None,
         validity_model: crate::policy::CertificateValidityModel::Shell,
+        crl_issuer_anchor: crate::policy::CrlIssuerAnchor::SameAsTarget,
     }
 }
 

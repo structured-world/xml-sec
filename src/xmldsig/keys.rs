@@ -1511,6 +1511,7 @@ impl DefaultKeyResolver {
             dsa_keys: trust.dsa_keys,
             certificate_signature_algorithms: trust.certificate_signature_algorithms.as_ref(),
             validity_model: trust.validity_model,
+            crl_issuer_anchor: trust.crl_issuer_anchor,
         })
     }
 

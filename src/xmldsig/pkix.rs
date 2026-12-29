@@ -562,8 +562,6 @@ pub(crate) fn verify_crls<'a>(
     provider: &dyn crate::provider::CryptoProvider,
     session: &'a CertificateSession,
 ) -> Result<(), X509ChainError> {
-    use structured_pkix::path::EffectiveKey;
-
     let &CrlEvidence {
         embedded,
         additional,
@@ -575,20 +573,42 @@ pub(crate) fn verify_crls<'a>(
     let Some(&anchor) = path.last() else {
         return Ok(());
     };
-    let execution = session.memory();
     let crls = read_crl_pool(embedded, additional, session)?;
     let verifier = ProviderVerifier {
         provider,
         allowed: options.certificate_signature_algorithms,
         edges: Some(session.edges()),
     };
-    let authority = CrlAuthority {
-        evidence,
+    check_path_revocation(
+        path,
+        &CrlAuthority {
+            evidence,
+            crls: &crls,
+            anchor,
+            options,
+            verifier: &verifier,
+            session,
+            vouched: None,
+        },
+    )
+}
+
+/// Whether the supplied lists revoke a certificate of the authenticated
+/// leaf-first `path`, which ends in the anchor of `authority`.
+fn check_path_revocation<'a>(
+    path: &[&'a Certificate<'a>],
+    authority: &CrlAuthority<'_, 'a>,
+) -> Result<(), X509ChainError> {
+    use structured_pkix::path::EffectiveKey;
+
+    let &CrlAuthority {
+        crls,
         anchor,
         options,
-        verifier: &verifier,
         session,
-    };
+        ..
+    } = authority;
+    let execution = session.memory();
     let now = options.verification_time.into();
     let mut issuer_key = EffectiveKey::standing(anchor.tbs().public_key());
     // RFC 5280 §6.1.4: project effective parameters once from the validated
@@ -598,7 +618,7 @@ pub(crate) fn verify_crls<'a>(
         let issuer = path[position + 1];
         let target = path[position];
         let mut reasons = structured_pkix::crl::Reasons::NONE;
-        let lists = authenticated_crls(&crls, issuer, issuer_key, position, &authority)?;
+        let lists = authenticated_crls(crls, issuer, issuer_key, position, authority)?;
         // An issuing certificate under the chain model answers for the
         // issuance of the certificate below it.
         let issuance = match (options.validity_model, position.checked_sub(1)) {
@@ -3534,6 +3554,7 @@ mod tests {
             dsa_keys: crate::policy::DsaKeyPolicy::default(),
             certificate_signature_algorithms: None,
             validity_model: crate::policy::CertificateValidityModel::Shell,
+            crl_issuer_anchor: crate::policy::CrlIssuerAnchor::SameAsTarget,
         };
         let validation = validate_supplied_path(
             &[&parsed],

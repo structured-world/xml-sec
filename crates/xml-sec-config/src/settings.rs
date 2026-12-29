@@ -12,17 +12,17 @@ use xml_sec::xmlenc::{
 use xml_sec::{
     policy::{
         AbsentPrefixList, CertificateSignatureAlgorithms, CertificateValidityModel,
-        CompiledPolicies, DetachedDigestAttestation, DhKeyValueGroup, DsaKeyPolicy,
-        EcdsaSignatureValueEncoding, EmptyDigestInput, EmptyX509Values, ExtendedKeyPurpose,
-        ExternalResourceFragments, GeneratedCanonicalization, HmacPolicy, Instant,
-        KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm, KeyDerivationAlgorithm,
-        KeyEstablishmentPolicy, KeyNameSemantics, KeySourceKind, KeySourcePolicy, KeyTrustPolicy,
-        ManifestProcessing, OpcRelationshipEdition, PolicySet, PolicyValidity,
-        RelationshipTargetModeSemantics, RequestSelections, ResourcePolicy, RsaKeyPolicy,
-        RsaPkcs1DigestInfo, RsaPssPermission, SameDocumentIdSemantics, SignatureConstraints,
-        SigningPolicy, StreamingSourceReplay, TimestampTokenEncoding, TransformPolicy,
-        TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy, VerificationPolicy,
-        VerificationTrustMode, X509NameSyntax, XadesSyntax, XmlInputPolicy,
+        CompiledPolicies, CrlIssuerAnchor, DetachedDigestAttestation, DhKeyValueGroup,
+        DsaKeyPolicy, EcdsaSignatureValueEncoding, EmptyDigestInput, EmptyX509Values,
+        ExtendedKeyPurpose, ExternalResourceFragments, GeneratedCanonicalization, HmacPolicy,
+        Instant, KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm,
+        KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeyNameSemantics, KeySourceKind,
+        KeySourcePolicy, KeyTrustPolicy, ManifestProcessing, OpcRelationshipEdition, PolicySet,
+        PolicyValidity, RelationshipTargetModeSemantics, RequestSelections, ResourcePolicy,
+        RsaKeyPolicy, RsaPkcs1DigestInfo, RsaPssPermission, SameDocumentIdSemantics,
+        SignatureConstraints, SigningPolicy, StreamingSourceReplay, TimestampTokenEncoding,
+        TransformPolicy, TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy,
+        VerificationPolicy, VerificationTrustMode, X509NameSyntax, XadesSyntax, XmlInputPolicy,
         XsltStylesheetSemantics,
     },
     provider::{KeyEncapsulationAlgorithm, X509SignatureAlgorithm},
@@ -607,6 +607,14 @@ fn key_trust(p: &mut KeyTrustPolicy, v: &Value) -> Result<(), Error> {
                     key,
                     CertificateValidityModel::Shell,
                     CertificateValidityModel::Chain
+                );
+            }
+            "crl_issuer_anchor" => {
+                p.crl_issuer_anchor = choice!(
+                    value,
+                    key,
+                    CrlIssuerAnchor::SameAsTarget,
+                    CrlIssuerAnchor::AnyTrusted
                 );
             }
             _ => return Err(invalid(key)),
@@ -1264,6 +1272,7 @@ fn trust_snapshot(p: &KeyTrustPolicy) -> Result<Value, Error> {
         unknown_x509_certificate: _,
         trust_anchor_signer: _,
         validity_model: _,
+        crl_issuer_anchor: _,
     } = p;
     let purpose = |v: &ExtendedKeyPurpose| match v {
         ExtendedKeyPurpose::Other(arcs) => {
@@ -1328,6 +1337,7 @@ fn trust_snapshot(p: &KeyTrustPolicy) -> Result<Value, Error> {
         ),
         ("trust_anchor_signer".into(), named(p.trust_anchor_signer)),
         ("validity_model".into(), named(p.validity_model)),
+        ("crl_issuer_anchor".into(), named(p.crl_issuer_anchor)),
     ])))
 }
 fn source_snapshot(p: KeySourcePolicy) -> Value {
@@ -2217,19 +2227,29 @@ mod tests {
     }
 
     #[test]
-    fn changing_the_certificate_validity_model_relaxes_either_way() {
-        // Each model accepts paths the other refuses, so neither change is a
+    fn changing_between_incomparable_path_rules_relaxes_either_way() {
+        // Each value accepts paths the other refuses, so neither change is a
         // narrowing a rollout report may call restrictive.
-        let field = "verification.key_trust.validity_model";
-        let shell = Value::String("Shell".into());
-        let chain = Value::String("Chain".into());
-        assert_eq!(
-            direction(field, Some(&shell), Some(&chain)),
-            Direction::Relaxing
-        );
-        assert_eq!(
-            direction(field, Some(&chain), Some(&shell)),
-            Direction::Relaxing
-        );
+        for (field, one, other) in [
+            ("verification.key_trust.validity_model", "Shell", "Chain"),
+            (
+                "verification.key_trust.crl_issuer_anchor",
+                "SameAsTarget",
+                "AnyTrusted",
+            ),
+        ] {
+            let one = Value::String(one.into());
+            let other = Value::String(other.into());
+            assert_eq!(
+                direction(field, Some(&one), Some(&other)),
+                Direction::Relaxing,
+                "{field}"
+            );
+            assert_eq!(
+                direction(field, Some(&other), Some(&one)),
+                Direction::Relaxing,
+                "{field}"
+            );
+        }
     }
 }

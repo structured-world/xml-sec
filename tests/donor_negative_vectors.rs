@@ -236,6 +236,7 @@ fn phaos_certificate_chain_is_expired_at_a_modern_verification_time() {
         dsa_keys: xml_sec::policy::DsaKeyPolicy::default(),
         certificate_signature_algorithms: None,
         validity_model: xml_sec::policy::CertificateValidityModel::Shell,
+        crl_issuer_anchor: xml_sec::policy::CrlIssuerAnchor::SameAsTarget,
     };
 
     assert_eq!(
@@ -291,6 +292,7 @@ fn x509_path_enforces_configured_issuer_rsa_minimum() {
         dsa_keys: xml_sec::policy::DsaKeyPolicy::default(),
         certificate_signature_algorithms: None,
         validity_model: xml_sec::policy::CertificateValidityModel::Shell,
+        crl_issuer_anchor: xml_sec::policy::CrlIssuerAnchor::SameAsTarget,
     };
 
     verify_x509_certificate_chain(&info, &options).expect("canonical chain meets default minimum");
@@ -331,6 +333,7 @@ fn phaos_non_der_key_usage_cannot_establish_certificate_trust() {
         dsa_keys: xml_sec::policy::DsaKeyPolicy::default(),
         certificate_signature_algorithms: None,
         validity_model: xml_sec::policy::CertificateValidityModel::Shell,
+        crl_issuer_anchor: xml_sec::policy::CrlIssuerAnchor::SameAsTarget,
     };
     assert_eq!(
         verify_x509_certificate_chain(&info, &options),

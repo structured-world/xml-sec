@@ -324,6 +324,7 @@ fn check(
             .certificate_signature_algorithms
             .as_ref(),
         validity_model: policy.key_trust.validity_model,
+        crl_issuer_anchor: policy.key_trust.crl_issuer_anchor,
     };
     let target = &certs[index];
     let parsed = parse_x509_certificate_with_resources(target, resources).map_err(|error| {

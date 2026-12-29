@@ -9,7 +9,7 @@
 
 use alloc::vec::Vec;
 
-use structured_asn1::memory::OwnedVec;
+use structured_asn1::memory::{MemoryError, OwnedVec};
 use structured_pkix::Certificate;
 use structured_pkix::crl::{Authenticated, Authentication, AuthenticationFailure, CertificateList};
 use structured_pkix::error::CallbackError;
@@ -17,8 +17,9 @@ use structured_pkix::path::{EffectiveKey, Verify};
 
 use super::{
     CertificateSession, KeyIdentifierMatch, ProviderVerifier, RevocationVerifier,
-    crl_key_identifier_match,
+    check_path_revocation, crl_key_identifier_match,
 };
+use crate::policy::CrlIssuerAnchor;
 use crate::xmldsig::parse::{
     X509ChainBuildError, X509PathBounds, build_x509_certificate_paths_to_trusted_prefix_in,
 };
@@ -102,13 +103,35 @@ impl<'a> CrlEvidence<'a> {
 }
 
 /// What authenticates the CRLs of one certificate path.
+#[derive(Clone, Copy)]
 pub(super) struct CrlAuthority<'e, 'a> {
     pub(super) evidence: &'e CrlEvidence<'a>,
+    /// The supplied lists, read once for the target's path and the paths of
+    /// CRL issuers.
+    pub(super) crls: &'e [CertificateList<'a>],
     /// The trust anchor of the validated path.
     pub(super) anchor: &'a Certificate<'a>,
     pub(super) options: &'e X509ChainOptions<'e>,
     pub(super) verifier: &'e ProviderVerifier<'e>,
     pub(super) session: &'a CertificateSession,
+    /// The CRL issuer whose path this is, `None` for the target's own path.
+    pub(super) vouched: Option<VouchedIssuer<'e>>,
+}
+
+/// A CRL issuer whose own revocation is being checked, and the one that check
+/// was started for. None of them is asked for a list meanwhile: it would vouch
+/// for the key that authenticates it, and the checks would not end.
+#[derive(Clone, Copy)]
+pub(super) struct VouchedIssuer<'e> {
+    /// Its place among [`CrlEvidence::certificates`].
+    candidate: usize,
+    outer: Option<&'e VouchedIssuer<'e>>,
+}
+
+impl VouchedIssuer<'_> {
+    fn chain(&self) -> impl Iterator<Item = usize> {
+        core::iter::successors(Some(self), |issuer| issuer.outer).map(|issuer| issuer.candidate)
+    }
 }
 
 /// The answer of the path's own issuer about one CRL.
@@ -203,6 +226,7 @@ impl<'a> CrlAuthority<'_, 'a> {
         let mut refusal = None;
         for (candidate_index, &candidate) in self.evidence.certificates.iter().enumerate() {
             if core::ptr::eq(candidate, path_issuer)
+                || self.vouches_for(candidate_index)
                 || !self
                     .session
                     .source_names_equal(crl.tbs().issuer(), candidate.tbs().subject())?
@@ -225,8 +249,14 @@ impl<'a> CrlAuthority<'_, 'a> {
             if !may_have_signed {
                 continue;
             }
-            let Some(key) = self.validated_key(candidate_index, index)? else {
-                continue;
+            let key = match self.validated_key(candidate_index, index) {
+                Ok(Some(key)) => key,
+                Ok(None) => continue,
+                Err(error) if error.is_execution_failure() => return Err(error),
+                Err(error) => {
+                    refusal.get_or_insert(error);
+                    continue;
+                }
             };
             match self.check_signature(crl, candidate, key, &strict) {
                 Ok(Authentication::Authenticated(proof)) => return Ok(Some(proof)),
@@ -243,12 +273,53 @@ impl<'a> CrlAuthority<'_, 'a> {
         refusal.map_or(Ok(None), Err)
     }
 
+    /// Whether this path is checked for the supplied certificate at
+    /// `candidate`, directly or through another CRL issuer.
+    fn vouches_for(&self, candidate: usize) -> bool {
+        self.vouched
+            .is_some_and(|issuer| issuer.chain().any(|vouched| vouched == candidate))
+    }
+
+    /// Whether a CRL issuer's path may end in `anchor`. RFC 5280 section
+    /// 6.3.3(f) requires the target's own trust anchor, so that one trusted CA
+    /// cannot revoke in the namespace of another. An anchor is a name with a
+    /// key (section 6.1.1(d)): unrelated CAs may share the name (section 8).
+    /// <https://www.rfc-editor.org/rfc/rfc5280#section-6.3.3>
+    fn admits_anchor(&self, anchor: &Certificate<'_>) -> Result<bool, X509ChainError> {
+        if self.options.crl_issuer_anchor == CrlIssuerAnchor::AnyTrusted
+            || core::ptr::eq(anchor, self.anchor)
+        {
+            return Ok(true);
+        }
+        let (key, own) = (
+            anchor.tbs().public_key().as_bytes(),
+            self.anchor.tbs().public_key().as_bytes(),
+        );
+        if key.len() != own.len() {
+            return Ok(false);
+        }
+        self.session
+            .memory()
+            .charge_work(key.len() as u64)
+            .map_err(|reason| self.storage(reason))?;
+        Ok(key == own
+            && self
+                .session
+                .source_names_equal(anchor.tbs().subject(), self.anchor.tbs().subject())?)
+    }
+
+    fn storage(&self, reason: MemoryError) -> X509ChainError {
+        self.session.error(structured_pkix::Error::resource(
+            reason,
+            "certificateList.issuers",
+            0,
+        ))
+    }
+
     /// The working key of the supplied certificate at `candidate` when its
-    /// path validates to a trust anchor of the target's: the anchor itself or
-    /// another of its name, which is that CA under another key. RFC 5280
-    /// section 6.3.3(f) asks for the target's anchor, so that one trusted CA
-    /// cannot revoke in the namespace of another. A certificate that is an
-    /// anchor carries the caller's own trust in that name.
+    /// path validates to an admitted trust anchor and no supplied CRL revokes
+    /// a certificate of that path. An error that is no execution failure says
+    /// its standing could not be established.
     fn validated_key(
         &self,
         candidate: usize,
@@ -289,38 +360,71 @@ impl<'a> CrlAuthority<'_, 'a> {
                 };
             }
         };
+        let mut unestablished = None;
         for indices in paths {
             let mut path = self.session.memory().vector();
             for &index in &indices {
-                path.try_push(certificates[index]).map_err(|reason| {
-                    self.session.error(structured_pkix::Error::resource(
-                        reason,
-                        "certificateList.issuers",
-                        0,
-                    ))
-                })?;
+                path.try_push(certificates[index])
+                    .map_err(|reason| self.storage(reason))?;
             }
             let Some(&anchor) = path.last() else {
                 continue;
             };
-            if path.len() > 1
-                && !self
-                    .session
-                    .source_names_equal(anchor.tbs().subject(), self.anchor.tbs().subject())?
-            {
+            if !self.admits_anchor(anchor)? {
                 continue;
             }
-            match validate_crl_issuer_path(
+            let key = match validate_crl_issuer_path(
                 &path,
                 self.options,
                 (self.verifier.provider, self.session),
             ) {
-                Ok(key) => return Ok(Some(key)),
+                Ok(key) => key,
                 Err(error) if error.is_execution_failure() => return Err(error),
-                Err(_) => {}
+                Err(_) => continue,
+            };
+            match self.check_issuer_revocation(candidate, &path, anchor) {
+                Ok(()) => return Ok(Some(key)),
+                Err(error) if error.is_execution_failure() => return Err(error),
+                Err(X509ChainError::Revoked(_)) => {}
+                Err(error @ X509ChainError::MissingUtcFacts) => {
+                    unestablished.get_or_insert(error);
+                }
+                // Positions and indices of other errors are of the CRL
+                // issuer's path, not of the target's.
+                Err(_) => {
+                    unestablished.get_or_insert(X509ChainError::InvalidCrl(crl_index));
+                }
             }
         }
-        Ok(None)
+        unestablished.map_or(Ok(None), Err)
+    }
+
+    /// RFC 5280 section 6.1.3(a)(3) for the `path` of the CRL issuer at
+    /// `candidate`: the supplied lists revoke none of its certificates.
+    /// <https://www.rfc-editor.org/rfc/rfc5280#section-6.1.3>
+    fn check_issuer_revocation(
+        &self,
+        candidate: usize,
+        path: &[&'a Certificate<'a>],
+        anchor: &'a Certificate<'a>,
+    ) -> Result<(), X509ChainError> {
+        let vouched = VouchedIssuer {
+            candidate,
+            outer: self.vouched.as_ref(),
+        };
+        // Each check may need the list of a further issuer. The path length
+        // the policy admits bounds how many stand behind one another.
+        if vouched.chain().count() > self.options.max_chain_depth {
+            return Err(X509ChainError::DepthExceeded(self.options.max_chain_depth));
+        }
+        check_path_revocation(
+            path,
+            &CrlAuthority {
+                anchor,
+                vouched: Some(vouched),
+                ..*self
+            },
+        )
     }
 
     fn check_signature<'r, V>(

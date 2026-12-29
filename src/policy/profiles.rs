@@ -3,11 +3,11 @@
 use super::PolicyIdentity;
 use super::clock::Instant;
 use super::{
-    AbsentPrefixList, DhKeyValueGroup, DigestAlgorithm, EmptyX509Values, ExternalResourceFragments,
-    KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm, KeyDerivationAlgorithm,
-    KeyEstablishmentPolicy, KeySourceKind, KeySourcePolicy, PolicyViolation,
-    RelationshipTargetModeSemantics, RequestSelections, RsaPssPermission, SameDocumentIdSemantics,
-    SignatureAlgorithm, SigningPolicy, TransformPolicy, TrustAnchorSigner,
+    AbsentPrefixList, CrlIssuerAnchor, DhKeyValueGroup, DigestAlgorithm, EmptyX509Values,
+    ExternalResourceFragments, KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm,
+    KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourceKind, KeySourcePolicy,
+    PolicyViolation, RelationshipTargetModeSemantics, RequestSelections, RsaPssPermission,
+    SameDocumentIdSemantics, SignatureAlgorithm, SigningPolicy, TransformPolicy, TrustAnchorSigner,
     UnknownX509CertificateSemantics, UriPolicy, UriTypeSet, VerificationPolicy, X509NameSyntax,
     XadesSyntax, XsltStylesheetSemantics,
 };
@@ -739,6 +739,7 @@ fn verification_profile(
             SameDocumentIdSemantics::XmlSecBarename;
         verification.key_trust.unknown_x509_certificate =
             UnknownX509CertificateSemantics::Libxmlsec1;
+        verification.key_trust.crl_issuer_anchor = CrlIssuerAnchor::AnyTrusted;
         verification.xml.x509_name_syntax = X509NameSyntax::XmlSec;
         verification.xml.dh_key_value_group = DhKeyValueGroup::Libxmlsec1;
         // libxmlsec1's context flags select these for one operation.

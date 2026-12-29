@@ -49,6 +49,9 @@ pub struct X509ChainOptions<'a> {
     /// When the issuing certificates of the path, the anchor included, must
     /// be valid.
     pub validity_model: crate::policy::CertificateValidityModel,
+    /// Which trust anchor the issuer of a CRL must chain to when another
+    /// certificate than the path's signed the CRL.
+    pub crl_issuer_anchor: crate::policy::CrlIssuerAnchor,
 }
 
 /// Certificate-chain validation failure.
@@ -2094,6 +2097,7 @@ mod tests {
             dsa_keys: DsaKeyPolicy::default(),
             certificate_signature_algorithms: None,
             validity_model: crate::policy::CertificateValidityModel::Shell,
+            crl_issuer_anchor: crate::policy::CrlIssuerAnchor::SameAsTarget,
         };
         let session = super::super::pkix::CertificateSession::new(&crate::policy::ResourcePolicy {
             max_x509_work: 0,
@@ -2252,6 +2256,7 @@ mod tests {
                 dsa_keys: DsaKeyPolicy::default(),
                 certificate_signature_algorithms: None,
                 validity_model: crate::policy::CertificateValidityModel::Shell,
+                crl_issuer_anchor: crate::policy::CrlIssuerAnchor::SameAsTarget,
             },
         )
     }
@@ -2301,6 +2306,7 @@ mod tests {
             dsa_keys: DsaKeyPolicy::default(),
             certificate_signature_algorithms: None,
             validity_model: crate::policy::CertificateValidityModel::Shell,
+            crl_issuer_anchor: crate::policy::CrlIssuerAnchor::SameAsTarget,
         };
         super::super::pkix::validate_supplied_path(
             &[&leaf],
@@ -2981,6 +2987,7 @@ mod tests {
             utc_facts: None,
             certificate_signature_algorithms: None,
             validity_model: crate::policy::CertificateValidityModel::Shell,
+            crl_issuer_anchor: crate::policy::CrlIssuerAnchor::SameAsTarget,
         };
 
         verify_x509_certificate_chain(&info, &options)
@@ -3013,6 +3020,7 @@ mod tests {
             utc_facts: None,
             certificate_signature_algorithms: None,
             validity_model: crate::policy::CertificateValidityModel::Shell,
+            crl_issuer_anchor: crate::policy::CrlIssuerAnchor::SameAsTarget,
         };
 
         assert!(matches!(

@@ -868,6 +868,18 @@ fn all_named_profiles_compile_and_legacy_requires_auditable_expiry() {
             unknown,
             "{profile:?}"
         );
+        // libxmlsec1 takes a CRL issuer under any anchor it trusts; RFC 5280
+        // 6.3.3(f) requires the target's.
+        let crl_issuer_anchor = if profile == PolicyProfile::XmlSecCompatible {
+            xml_sec::policy::CrlIssuerAnchor::AnyTrusted
+        } else {
+            xml_sec::policy::CrlIssuerAnchor::SameAsTarget
+        };
+        assert_eq!(
+            compiled.verification().unwrap().key_trust.crl_issuer_anchor,
+            crl_issuer_anchor,
+            "{profile:?}"
+        );
     }
     assert!(PolicyCompiler::new(PolicyProfile::LegacyVerify, &RustCryptoProvider, None).is_err());
     let compiled = PolicyCompiler::new(

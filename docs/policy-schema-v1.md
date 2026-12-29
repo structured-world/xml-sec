@@ -157,6 +157,7 @@ operation; layers skip only when every layer skips.
 | `unknown_x509_certificate` | `References`, `Libxmlsec1` |
 | `trust_anchor_signer` | `Validated`, `Accepted` |
 | `validity_model` | `Shell`, `Chain` |
+| `crl_issuer_anchor` | `SameAsTarget`, `AnyTrusted` |
 
 `validity_model` is the validity model ETSI EN 319 102-1 V1.4.1 5.2.6.4 step 4
 lets the X.509 validation constraints select. `Shell` (RFC 5280 6.1.3(a)(2))
@@ -168,6 +169,14 @@ after that issuance counts only when its reason is unstated, a compromise or a
 hold. The signing certificate is held to the validation time under both. The
 models are incomparable, so layers must select the same one, and a change of
 either kind is reported as relaxing. Every profile selects `Shell`.
+
+`crl_issuer_anchor` decides where the path of a CRL's issuer ends when another
+certificate than the one in the validated path signed the CRL, as after a CA
+key rollover. `SameAsTarget` (RFC 5280 6.3.3(f)) requires the trust anchor of
+the validated path, by name and key; `AnyTrusted` takes any configured anchor.
+Neither is narrower, so layers must select the same one, and a change of either
+kind is reported as relaxing. The libxmlsec1-compatible profiles select
+`AnyTrusted`, every other profile `SameAsTarget`.
 
 `trust_anchor_signer` decides a signing certificate that is itself a
 configured trust anchor (ETSI EN 319 102-1 V1.4.1 5.2.6.4 step 1):

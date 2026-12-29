@@ -9,7 +9,7 @@ use rcgen::{
     CertifiedIssuer, IsCa, Issuer, KeyIdMethod, KeyPair, KeyUsagePurpose, RevokedCertParams,
     SerialNumber, date_time_ymd,
 };
-use xml_sec::policy::{Instant, ResourcePolicy};
+use xml_sec::policy::{CrlIssuerAnchor, Instant, ResourcePolicy};
 use xml_sec::xmldsig::{
     X509ChainError, X509ChainOptions, X509DataInfo, verify_x509_certificate,
     verify_x509_certificate_chain,
@@ -67,18 +67,24 @@ fn leaf(issuer: &Issuer<'_, KeyPair>) -> Vec<u8> {
 
 /// A current CRL of `issuer`, listing the leaf when `revokes`.
 fn crl(issuer: &Issuer<'_, KeyPair>, revokes: bool) -> Vec<u8> {
-    let entry = RevokedCertParams {
-        serial_number: SerialNumber::from(LEAF_SERIAL),
-        revocation_time: date_time_ymd(2026, 3, 16),
+    crl_until(issuer, revokes.then_some(LEAF_SERIAL).as_slice(), 2027)
+}
+
+/// A CRL of `issuer` listing `serials`, issued in 2026 with its next update
+/// due at the start of `next_update`.
+fn crl_until(issuer: &Issuer<'_, KeyPair>, serials: &[u64], next_update: i32) -> Vec<u8> {
+    let revoked = |&serial: &u64| RevokedCertParams {
+        serial_number: SerialNumber::from(serial),
+        revocation_time: date_time_ymd(2026, 1, 2),
         reason_code: None,
         invalidity_date: None,
     };
     CertificateRevocationListParams {
-        this_update: date_time_ymd(2026, 3, 15),
-        next_update: date_time_ymd(2026, 4, 15),
+        this_update: date_time_ymd(next_update - 1, 1, 1),
+        next_update: date_time_ymd(next_update, 1, 1),
         crl_number: SerialNumber::from(1_u64),
         issuing_distribution_point: None,
-        revoked_certs: revokes.then_some(entry).into_iter().collect(),
+        revoked_certs: serials.iter().map(revoked).collect(),
         key_identifier_method: KeyIdMethod::Sha256,
     }
     .signed_by(issuer)
@@ -102,6 +108,15 @@ fn options(anchors: &[Vec<u8>]) -> X509ChainOptions<'_> {
         dsa_keys: xml_sec::policy::DsaKeyPolicy::default(),
         certificate_signature_algorithms: None,
         validity_model: xml_sec::policy::CertificateValidityModel::Shell,
+        crl_issuer_anchor: CrlIssuerAnchor::SameAsTarget,
+    }
+}
+
+/// [`options`] taking a CRL issuer under any of `anchors`, as libxmlsec1 does.
+fn any_trusted(anchors: &[Vec<u8>]) -> X509ChainOptions<'_> {
+    X509ChainOptions {
+        crl_issuer_anchor: CrlIssuerAnchor::AnyTrusted,
+        ..options(anchors)
     }
 }
 
@@ -113,18 +128,27 @@ fn verdict(
     crl: &[u8],
     anchors: &[Vec<u8>],
 ) -> Result<(), X509ChainError> {
+    verdict_under(path, others, &[crl], &options(anchors))
+}
+
+fn verdict_under(
+    path: &[Vec<u8>],
+    others: &[Vec<u8>],
+    crls: &[&[u8]],
+    options: &X509ChainOptions<'_>,
+) -> Result<(), X509ChainError> {
     let mut info = X509DataInfo::default();
     info.certificate_chain = (0..path.len()).collect();
     info.certificates = path.iter().chain(others).cloned().collect();
-    info.crls = vec![crl.to_vec()];
-    let assembled = verify_x509_certificate_chain(&info, &options(anchors));
+    info.crls = crls.iter().map(|crl| crl.to_vec()).collect();
+    let assembled = verify_x509_certificate_chain(&info, options);
 
     let intermediates: Vec<&[u8]> = path[1..].iter().chain(others).map(Vec::as_slice).collect();
     let searched = verify_x509_certificate(
         &path[0],
         &intermediates,
-        &[crl],
-        &options(anchors),
+        crls,
+        options,
         16,
         &ResourcePolicy::default(),
         xml_sec::provider::default_provider(),
@@ -167,6 +191,19 @@ fn a_list_signed_by_the_issuers_new_key_revokes() {
     let new = ca_key(ca_params(CA_NAME, CA_USAGES), &ca.root);
     assert_eq!(ca.under(&new, true), Err(X509ChainError::Revoked(0)));
     assert_eq!(ca.under(&new, false), Ok(()));
+    // The document's copy of the root is the same trust anchor.
+    let root = ca.root.der().to_vec();
+    let mut path = ca.path.clone();
+    path.push(root.clone());
+    assert_eq!(
+        verdict(
+            &path,
+            &[new.certificate.der().to_vec()],
+            &crl(&new.issuer, true),
+            &[root],
+        ),
+        Err(X509ChainError::Revoked(0))
+    );
 }
 
 #[test]
@@ -204,21 +241,169 @@ fn a_new_key_no_anchor_certifies_does_not_revoke() {
 }
 
 #[test]
-fn a_new_key_under_an_anchor_of_another_name_does_not_revoke() {
+fn a_new_key_under_another_anchor_revokes_only_where_the_policy_admits_it() {
     // RFC 5280 6.3.3(f): the CRL issuer's path ends at the target's trust
-    // anchor, so one trusted CA cannot revoke in the namespace of another.
+    // anchor, so one trusted CA cannot revoke in the namespace of another. An
+    // unrelated CA may share the anchor's name (section 8), which does not
+    // make it that anchor.
     let ca = Rollover::new(CA_USAGES);
-    let other = root("other root");
-    let new = ca_key(ca_params(CA_NAME, CA_USAGES), &other);
+    for name in ["other root", "root"] {
+        let other = root(name);
+        let new = ca_key(ca_params(CA_NAME, CA_USAGES), &other);
+        let supplied = [new.certificate.der().to_vec()];
+        let list = crl(&new.issuer, true);
+        let anchors = [ca.root.der().to_vec(), other.der().to_vec()];
+        let under = |options| verdict_under(&ca.path, &supplied, &[&list], &options);
+        assert_eq!(under(options(&anchors)), Ok(()), "{name}");
+        assert_eq!(
+            under(any_trusted(&anchors)),
+            Err(X509ChainError::Revoked(0)),
+            "{name}"
+        );
+        // The policy chooses among the caller's anchors, it adds none.
+        assert_eq!(under(any_trusted(&anchors[..1])), Ok(()), "{name}");
+    }
+}
+
+/// CA parameters with a serial number a CRL can list.
+fn numbered_ca_params(serial: u64) -> CertificateParams {
+    let mut params = ca_params(CA_NAME, CA_USAGES);
+    params.serial_number = Some(SerialNumber::from(serial));
+    params
+}
+
+#[test]
+fn a_revoked_new_key_does_not_revoke() {
+    // RFC 5280 6.1.3(a)(3) holds for the CRL issuer's path as well: the root
+    // revoked the new key, so its list no longer speaks for the CA.
+    let ca = Rollover::new(CA_USAGES);
+    let new = ca_key(numbered_ca_params(7), &ca.root);
+    let list = crl(&new.issuer, true);
+    let anchors = [ca.root.der().to_vec()];
+    let supplied = [new.certificate.der().to_vec()];
+    let under = |root_list: &[u8]| {
+        verdict_under(&ca.path, &supplied, &[&list, root_list], &options(&anchors))
+    };
+    assert_eq!(under(&crl_until(&ca.root, &[7], 2027)), Ok(()));
     assert_eq!(
-        verdict(
-            &ca.path,
-            &[new.certificate.der().to_vec()],
-            &crl(&new.issuer, true),
-            &[ca.root.der().to_vec(), other.der().to_vec()],
-        ),
-        Ok(())
+        under(&crl_until(&ca.root, &[8], 2027)),
+        Err(X509ChainError::Revoked(0)),
+        "a list of the root that spares the new key leaves its list in force"
     );
+}
+
+#[test]
+fn new_keys_vouching_for_each_other_end_the_check() {
+    // Both keys are certified by the CA's old key, so either's list speaks of
+    // the other's certificate. A key's own list, or one resting on it, is no
+    // evidence about that key.
+    let root = root("root");
+    let old = ca_key(ca_params(CA_NAME, CA_USAGES), &root);
+    let path = [leaf(&old.issuer), old.certificate.der().to_vec()];
+    let rolled_over = |serial| {
+        let key = KeyPair::generate().unwrap();
+        let params = numbered_ca_params(serial);
+        CaKey {
+            certificate: params.signed_by(&key, &old.issuer).unwrap(),
+            issuer: Issuer::new(params, key),
+        }
+    };
+    let (first, second) = (rolled_over(7), rolled_over(8));
+    let supplied = [
+        first.certificate.der().to_vec(),
+        second.certificate.der().to_vec(),
+    ];
+    let anchors = [root.der().to_vec()];
+    let under = |first_lists: &[u64], second_lists: &[u64]| {
+        verdict_under(
+            &path,
+            &supplied,
+            &[
+                &crl_until(&first.issuer, first_lists, 2027),
+                &crl_until(&second.issuer, second_lists, 2027),
+            ],
+            &options(&anchors),
+        )
+    };
+    assert_eq!(under(&[], &[]), Ok(()));
+    assert_eq!(under(&[LEAF_SERIAL], &[]), Err(X509ChainError::Revoked(0)));
+    assert_eq!(
+        under(&[LEAF_SERIAL], &[7]),
+        Ok(()),
+        "the second key revokes the first"
+    );
+    assert_eq!(
+        under(&[LEAF_SERIAL, 7], &[]),
+        Err(X509ChainError::Revoked(0)),
+        "a list naming its own signer does not annul itself"
+    );
+}
+
+#[test]
+fn a_new_key_of_unknown_standing_refuses_the_list() {
+    // The root's only list is out of date, so it cannot tell whether the new
+    // key was revoked. Ignoring the key's list could hide a revocation.
+    let root = root("root");
+    let path = [leaf(&root)];
+    let signer = CertifiedIssuer::signed_by(
+        ca_params("root", CA_USAGES),
+        KeyPair::generate().unwrap(),
+        &root,
+    )
+    .unwrap();
+    let anchors = [root.der().to_vec()];
+    let list = crl(&signer, true);
+    let stale = crl_until(&root, &[], 2026);
+    assert_eq!(
+        verdict_under(
+            &path,
+            &[signer.der().to_vec()],
+            &[&list, &stale],
+            &options(&anchors)
+        ),
+        Err(X509ChainError::InvalidCrl(0)),
+        "the list of the new key is refused, not the root's"
+    );
+}
+
+#[test]
+fn new_keys_standing_behind_one_another_beyond_the_path_limit_refuse_the_list() {
+    // Every new key's list lists nothing, but each is authenticated only once
+    // the key signing the list about it is: the policy bounds that chain.
+    let root = root("root");
+    let old = ca_key(ca_params(CA_NAME, CA_USAGES), &root);
+    let path = [leaf(&old.issuer), old.certificate.der().to_vec()];
+    let keys: Vec<CaKey> = (0..4)
+        .map(|_| {
+            let key = KeyPair::generate().unwrap();
+            let params = ca_params(CA_NAME, CA_USAGES);
+            CaKey {
+                certificate: params.signed_by(&key, &old.issuer).unwrap(),
+                issuer: Issuer::new(params, key),
+            }
+        })
+        .collect();
+    let supplied: Vec<Vec<u8>> = keys
+        .iter()
+        .map(|key| key.certificate.der().to_vec())
+        .collect();
+    let lists: Vec<Vec<u8>> = keys.iter().map(|key| crl(&key.issuer, false)).collect();
+    let anchors = [root.der().to_vec()];
+    let within = |keys: usize, max_chain_depth| {
+        let lists: Vec<&[u8]> = lists[..keys].iter().map(Vec::as_slice).collect();
+        verdict_under(
+            &path,
+            &supplied,
+            &lists,
+            &X509ChainOptions {
+                max_chain_depth,
+                ..options(&anchors)
+            },
+        )
+    };
+    assert_eq!(within(4, 4), Ok(()));
+    assert_eq!(within(3, 3), Ok(()));
+    assert_eq!(within(4, 3), Err(X509ChainError::InvalidCrl(0)));
 }
 
 #[test]
@@ -263,25 +448,103 @@ fn an_unsuitable_certificate_does_not_hide_a_suitable_one() {
 
 #[test]
 fn a_rolled_over_trust_anchor_authenticates_its_list() {
-    // The leaf's issuer is the old root itself; the caller trusts both keys.
+    // The leaf's issuer is the old root itself; the caller trusts both keys,
+    // which are two anchors.
     let old = root(CA_NAME);
     let new = root(CA_NAME);
     let path = [leaf(&old)];
     let trusted = [old.der().to_vec(), new.der().to_vec()];
+    let list = crl(&new, true);
+    assert_eq!(verdict(&path, &[], &list, &trusted), Ok(()));
     assert_eq!(
-        verdict(&path, &[], &crl(&new, true), &trusted),
+        verdict_under(&path, &[], &[&list], &any_trusted(&trusted)),
         Err(X509ChainError::Revoked(0))
     );
-    assert_eq!(verdict(&path, &[], &crl(&new, false), &trusted), Ok(()));
+    assert_eq!(
+        verdict_under(&path, &[], &[&crl(&new, false)], &any_trusted(&trusted)),
+        Ok(())
+    );
     // The same certificate from the document is no anchor.
     assert_eq!(
-        verdict(
+        verdict_under(
             &path,
             &[new.der().to_vec()],
-            &crl(&new, true),
-            &trusted[..1]
+            &[&list],
+            &any_trusted(&trusted[..1])
         ),
         Ok(())
+    );
+}
+
+#[test]
+fn the_profile_decides_which_anchor_a_list_may_rest_on() {
+    // One signature, one list signed under a second trusted root: the
+    // libxmlsec1-compatible profile refuses the revoked signer as libxmlsec1
+    // does, the strict default keeps to the anchor of the signer's own path.
+    use xml_sec::policy::{
+        PolicyCompileContext, PolicyCompiler, PolicyProfile, VerificationPolicy,
+    };
+    use xml_sec::xmldsig::{
+        DefaultKeyResolver, DsigError, DsigStatus, EcdsaP256SigningKey, KeyResolutionError,
+        KeyResolverConfig, SignContext, VerifyContext,
+    };
+    let pem = include_str!("fixtures/keys/ec/ec-prime256v1-key.pem");
+    let old = root(CA_NAME);
+    let new = root(CA_NAME);
+    let mut params = CertificateParams::new(Vec::new()).unwrap();
+    params.serial_number = Some(SerialNumber::from(LEAF_SERIAL));
+    let signer = params
+        .signed_by(&KeyPair::from_pem(pem).unwrap(), &old)
+        .unwrap();
+    let certificate = structured_base64::STANDARD.encode(signer.der()).unwrap();
+    let template = format!(
+        r#"<doc><Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo><CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256"/><Reference URI=""><Transforms><Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></Transforms><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue/></Reference></SignedInfo><SignatureValue/><KeyInfo><X509Data><X509Certificate>{certificate}</X509Certificate></X509Data></KeyInfo></Signature></doc>"#
+    );
+    let key = EcdsaP256SigningKey::from_pkcs8_pem(pem).unwrap();
+    let xml = SignContext::new(&key)
+        .sign_template(&template)
+        .unwrap()
+        .output;
+    let anchors = [old.der().to_vec(), new.der().to_vec()];
+    let resolver = DefaultKeyResolver::new(KeyResolverConfig {
+        trusted_certs: anchors.to_vec(),
+        crls: vec![crl(&new, true)],
+        ..KeyResolverConfig::default()
+    });
+    let verify = |mut policy: VerificationPolicy| {
+        policy.key_trust.verify_x509_chains = true;
+        policy.key_trust.check_crls = true;
+        policy.key_trust.verification_time = Some(Instant::new(VERIFICATION_TIME, 0).unwrap());
+        VerifyContext::new()
+            .key_resolver(&resolver)
+            .utc_facts(options(&anchors).utc_facts.unwrap())
+            .policy(policy)
+            .verify(&xml)
+    };
+    assert_eq!(
+        verify(VerificationPolicy::default()).unwrap().status,
+        DsigStatus::Valid
+    );
+    let compatible = PolicyCompiler::new(
+        PolicyProfile::XmlSecCompatible,
+        xml_sec::provider::default_provider(),
+        None,
+    )
+    .unwrap()
+    .compile(&PolicyCompileContext {
+        external_resources: false,
+        target_evidence: false,
+    })
+    .unwrap();
+    let refused = verify(compatible.verification().unwrap().clone());
+    assert!(
+        matches!(
+            refused,
+            Err(DsigError::KeyResolution(KeyResolutionError::Chain(
+                X509ChainError::Revoked(0)
+            )))
+        ),
+        "{refused:?}"
     );
 }
 
@@ -293,11 +556,11 @@ fn an_expired_trust_anchor_does_not_authenticate_a_list() {
     params.not_after = date_time_ymd(2025, 1, 1);
     let expired = CertifiedIssuer::self_signed(params, KeyPair::generate().unwrap()).unwrap();
     assert_eq!(
-        verdict(
+        verdict_under(
             &[leaf(&old)],
             &[],
-            &crl(&expired, true),
-            &[old.der().to_vec(), expired.der().to_vec()],
+            &[&crl(&expired, true)],
+            &any_trusted(&[old.der().to_vec(), expired.der().to_vec()]),
         ),
         Ok(())
     );
