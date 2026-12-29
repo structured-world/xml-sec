@@ -760,9 +760,9 @@ fn c_library_classifications_follow_its_exports() {
     }
     assert!(implemented > 0);
     // The functions that read or write files or need a libxml2 parser context
-    // (11 declarations), the GOST klasses (9) and the version macros of the
-    // release (4).
-    assert_eq!(missing, 24);
+    // (11 declarations), the GOST klasses (9), the version macros of the
+    // release (4) and master's numbering of the allocation modes (1).
+    assert_eq!(missing, 25);
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
