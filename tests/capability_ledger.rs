@@ -765,7 +765,6 @@ fn c_library_classifications_follow_its_exports() {
     assert_eq!(missing, 25);
 }
 
-#[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
 #[test]
 fn both_builds_record_the_returned_type_of_an_export_alike() {
     // A function both builds declare with the same result is a pointer in
@@ -804,6 +803,7 @@ fn both_builds_record_the_returned_type_of_an_export_alike() {
     assert!(differing.is_empty(), "{differing:?}");
 }
 
+#[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
 #[test]
 fn native_algorithm_claims_match_the_rust_api() {
     // The URI classifications follow what the core accepts: every URI the
