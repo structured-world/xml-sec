@@ -380,6 +380,11 @@ XMLSEC_EXPORT LPWSTR             xmlSecWin32ConvertUtf8ToTstr     (const xmlChar
 #endif /* defined(XMLSEC_WINDOWS) */
 
 
+/* Declared in this header since libxmlsec1 1.4; the 1.3 declarations above
+ * and in the other headers stay as they are. */
+XMLSEC_EXPORT int xmlSecAddIDsWithNodeName(xmlDocPtr doc, xmlNodePtr node, const xmlChar** ids, const xmlChar* nodeName, const xmlChar* nodeNsHref);
+XMLSEC_EXPORT const char* (xmlSecNodeGetName)(const xmlNodePtr node);
+
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */

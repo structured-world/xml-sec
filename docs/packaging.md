@@ -40,9 +40,9 @@ libxmlsec1 version it implements and reports through `xmlSecCheckVersion`
 `XMLSEC_*` defines upstream's `xmlsec1.pc` gives for the features this build
 has. The clean C API follows its crate version.
 
-The binary interface of `xmlsec1-rs` is not stable yet: it follows the struct
-layouts of libxmlsec1's development branch, and they change under the same
-SONAME and the same reported version. Compile a program with the headers
+The binary interface of `xmlsec1-rs` is not stable yet: its struct layouts are
+those of libxmlsec1's newest release, and they change under the same SONAME
+and the same reported version. Compile a program with the headers
 installed with the library it runs with, and recompile it whenever that library
 is replaced by another build, even one reporting the same version: a program
 allocates context structs and reads their fields itself, so with the headers of

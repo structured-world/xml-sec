@@ -115,12 +115,12 @@ static inline xmlChar *xsNsGetPrefix(const xmlNs *ns) {
 
 #endif /* XS_ORACLE */
 
-/* The library follows libxmlsec1 master. A scenario whose behavior master
- * changed since its newest release runs where master's behavior is the
- * expected one (the library, a master oracle) and is left out against a
- * release oracle (XS_ORACLE_RELEASE). What it prints is a line starting with
- * "master: ", or everything between XS_MASTER_BEGIN() and XS_MASTER_END(),
- * which the comparison with the release leaves out. */
+/* The library behaves as libxmlsec1 master and has both its API and the newest
+ * release's. A scenario only one of the two oracles can run, because master
+ * changed the behavior, added the function or removed it, is left out against
+ * the other. What it prints is a line starting with "master: " or "release: ",
+ * or everything between the BEGIN and END of the build, which the comparison
+ * with the other build leaves out. */
 #ifdef XS_ORACLE_RELEASE
 #define XS_MASTER_BEHAVIOR 0
 #else
@@ -128,6 +128,90 @@ static inline xmlChar *xsNsGetPrefix(const xmlNs *ns) {
 #endif
 #define XS_MASTER_BEGIN() printf("master: {\n")
 #define XS_MASTER_END() printf("master: }\n")
+#if defined(XS_ORACLE) && !defined(XS_ORACLE_RELEASE)
+#define XS_RELEASE_API 0
+#else
+#define XS_RELEASE_API 1
+#endif
+#define XS_RELEASE_BEGIN() printf("release: {\n")
+#define XS_RELEASE_END() printf("release: }\n")
+/* The debug dumps print the fields of the release's structures, some of which
+ * master's no longer have, so they are compared with the release's. */
+#if XS_RELEASE_API
+#define XS_RELEASE_DUMPS(...) \
+    do { \
+        XS_RELEASE_BEGIN(); \
+        __VA_ARGS__; \
+        XS_RELEASE_END(); \
+        fflush(stdout); \
+    } while (0)
+#else
+#define XS_RELEASE_DUMPS(...) ((void)0)
+#endif
+
+/* What 1.3 callers do on the lists of a context, whose type master changed. */
+#if XS_RELEASE_API
+#define xsTestEnableKeyData(ctx, id) \
+    ((void)xmlSecPtrListAdd(&(ctx)->enabledKeyData, (xmlSecPtr)(id)))
+#define xsTestEnableTransform(ctx, id) \
+    ((void)xmlSecPtrListAdd(&(ctx)->enabledTransforms, (xmlSecPtr)(id)))
+/* The function a report names as failed, by its name in the release. */
+#define xsTestReportSubject(subject) (subject)
+#else
+
+/* The 1.3 API the test programs are written in, over a libxmlsec1 master
+ * oracle: master keeps its structures in private headers and has given some
+ * functions and fields other names. The library has both names; what it prints
+ * through the 1.3 ones is compared with what master prints through its own. */
+#include <string.h>
+
+#include <xmlsec/xmlsec.h>
+#include <xmlsec/private/base64.h>
+#include <xmlsec/private/bn.h>
+#include <xmlsec/private/buffer.h>
+#include <xmlsec/private/dl.h>
+#include <xmlsec/private/errors.h>
+#include <xmlsec/private/io.h>
+#include <xmlsec/private/keydata.h>
+#include <xmlsec/private/keyinfo.h>
+#include <xmlsec/private/keymngr.h>
+#include <xmlsec/private/keys.h>
+#include <xmlsec/private/list.h>
+#include <xmlsec/private/nodeset.h>
+#include <xmlsec/private/transforms.h>
+#include <xmlsec/private/transforms_ctx.h>
+#include <xmlsec/private/x509.h>
+#include <xmlsec/private/xmldsig.h>
+#include <xmlsec/private/xmlenc.h>
+#include <xmlsec/private/xmltree.h>
+
+/* Master has one mode for buffers and lists and no initial size. */
+#define xmlSecBufferSetDefaultAllocMode(mode, size) xmlSecAllocModeSetDefault(mode)
+#define xmlSecTransformKlassGetName xmlSecTransformIdGetName
+
+#define xmlSecBufferEmpty xmlSecBufferClear
+#define xmlSecPtrListEmpty xmlSecPtrListClear
+#define xmlSecKeyEmpty xmlSecKeyClear
+#define xmlSecDSigCtxEnableReferenceTransform xmlSecDSigCtxEnabledReferenceTransformsAdd
+#define xmlSecDSigCtxEnableSignatureTransform xmlSecDSigCtxEnabledSignatureTransformsAdd
+#define xmlSecKeysMngrAdoptDataStore xmlSecKeysMngrDataStoresAdopt
+#define xmlSecKeysMngrGetDataStore xmlSecKeysMngrDataStoresGet
+
+/* The name the release gives the inner function a report of master names. */
+static inline const char *xsTestReportSubject(const char *subject) {
+    if (subject != NULL && strcmp(subject, "xmlSecTransformIdsFindByHref") == 0) {
+        return "xmlSecTransformIdListFindByHref";
+    }
+    if (subject != NULL && strcmp(subject, "xmlSecPtrListCopyAndReplace") == 0) {
+        return "xmlSecPtrListCopy";
+    }
+    return subject;
+}
+
+#define xsTestEnableKeyData(ctx, id) ((void)xmlSecKeyInfoCtxAddEnabledKeyData((ctx), (id)))
+#define xsTestEnableTransform(ctx, id) \
+    ((void)xmlSecTransformCtxEnabledTransformsAdd((ctx), (id)))
+#endif
 
 /* Registers the ID attributes `ids`, in no namespace, in `doc`. */
 #define xsTestAddIDs(doc, ids) ((void)xmlSecAddIDsWithNs((doc), NULL, (ids), NULL))

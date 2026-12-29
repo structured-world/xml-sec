@@ -234,6 +234,10 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxCreateEncCtx(ctx: *mut XmlSecKey
                     errors::internal(here, std::ptr::null(), c"xmlSecEncCtxCreate");
                     return -1;
                 }
+                // The flags of xmlSecKeyInfoCtxSetEncCtxTransformCtxFlags. A
+                // context that is reset keeps its own, which the caller may
+                // have changed there.
+                (*enc).transform_ctx.flags = context.flags2;
                 context.enc_ctx = enc.cast();
             } else {
                 xmlSecEncCtxReset(enc);

@@ -2192,7 +2192,7 @@ fn parse_encryption_method_with_limit(
                 name @ ("Nonce" | "Counter" | "AAD"),
             ) => {
                 // RFC 9231 §§2.6.7-2.6.8 uses unqualified parameters;
-                // libxmlsec1 1.3.14 uses the namespaced draft form. Both share
+                // libxmlsec1 1.3.13 uses the namespaced draft form. Both share
                 // validation, including duplicate detection across forms.
                 // https://www.rfc-editor.org/rfc/rfc9231.html#section-2.6.7
                 let parameters = chacha.get_or_insert_with(super::ChaChaParameters::default);

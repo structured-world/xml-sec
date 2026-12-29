@@ -200,7 +200,7 @@ fn release(
     newest_release(&listed, tags).ok_or_else(|| format!("{label}: no release tag listed"))
 }
 
-/// The libxmlsec1 oracle: its commit and what it is (`1.3.14` or `master`).
+/// The libxmlsec1 oracle: its commit and what it is (`1.3.13` or `master`).
 pub(crate) fn xmlsec1(run: &mut impl Run, build: Build) -> Result<(String, String), String> {
     match build {
         Build::Release => {

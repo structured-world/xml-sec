@@ -196,7 +196,7 @@ DSA imports inspect borrowed PKCS#8 integers before allocating large-number
 storage, including the optional RFC 5958 public component. When that component
 is present it must agree with the public key derived from the private exponent;
 otherwise import fails. Plain and password-encrypted PEM/DER use the same decoder,
-also used for key-manager identity matching. Reciprocal xmlsec1 1.3.14 tests cover
+also used for key-manager identity matching. Reciprocal xmlsec1 1.3.13 tests cover
 1024/160, 2048/256 and 3072/256 keys, raw signature widths, embedded `DSAKeyValue`,
 tampering, and explicit legacy-policy refusal.
 Unencrypted DSA PEM imports distinguish malformed PEM (`InvalidKeyPem`), an
@@ -941,8 +941,8 @@ element is refused with any method that takes no context, `eddsa-ed25519` includ
 and `eddsa-ed25519ctx` requires a nonempty one, as RFC 8032 section 5.1 does: signing and
 verification refuse it without one (`ParseError::SignatureContextRequired`, and
 `SignatureBuilderError::SignatureContextRequired` from the builder). The `EdDSAContextString`,
-`MLDSAContextString` and `SLHDSAContextString` elements of the experimental namespace libxmlsec1
-used before 1.3.14 are not read. Parsing enforces text and decoded-width bounds before allocating
+`MLDSAContextString` and `SLHDSAContextString` elements of libxmlsec1 1.3.13's experimental
+namespace are not read. Parsing enforces text and decoded-width bounds before allocating
 context storage and rejects malformed Base64, nested elements, and incompatible parameters.
 libxmlsec1 does not read the context element for pure Ed448; it does for Ed448ph. This library
 supports pure Ed448's RFC 8032 context through the same element and validates it against RFC
@@ -953,7 +953,7 @@ The optional `experimental-pq` feature compiles ML-DSA-44/65/87 and
 SLH-DSA-SHA2-128f/128s/192f/192s/256f/256s. Their XML signature identifiers are those of
 draft-eastlake-rfc9231bis-xmlsec-uris in the `http://www.w3.org/2026/08/xmldsig-more#` namespace,
 as upstream libxmlsec1 uses them; the draft is not yet an RFC and may still change them. The
-`http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#` identifiers libxmlsec1 used before 1.3.14 are not
+`http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#` identifiers of libxmlsec1 1.3.13 are not
 recognized. Compilation alone does not grant
 permission: signing and verification require an explicit algorithm allowlist in the immutable
 operation policy. The `XmlSecCompatible` profile verifies every one the provider supports, as

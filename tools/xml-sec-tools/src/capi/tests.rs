@@ -160,12 +160,21 @@ fn declarations_are_functions_before_their_parameter_lists() {
 /// the name still declares that name.
 #[test]
 fn a_parameter_list_on_the_next_line_declares_the_name() {
+    // A name in parentheses, which a macro of the same name leaves alone,
+    // declares it too; a parameter's type or a callback does not.
     let header = "XMLSEC_EXPORT void              xmlSecOneEnableOutput\n\
                   \x20                                                (int enabled);\n\
-                  XMLSEC_EXPORT int xmlSecTwo (void);\n";
+                  XMLSEC_EXPORT int xmlSecTwo (void);\n\
+                  XMLSEC_EXPORT const char* (xmlSecThree)(const xmlNodePtr node);\n\
+                  XMLSEC_EXPORT int xmlSecFour(xmlSecFive);\n";
     assert_eq!(
         declared_with(header, "xmlSec"),
-        names(&["xmlSecOneEnableOutput", "xmlSecTwo"])
+        names(&[
+            "xmlSecFour",
+            "xmlSecOneEnableOutput",
+            "xmlSecThree",
+            "xmlSecTwo"
+        ])
     );
 }
 
@@ -243,7 +252,7 @@ fn the_layout_program_prints_every_baseline_record() {
     // compile rather than being skipped.
     let baseline = r#"{"structs":[{"name":"_S","fields":[{"name":"a"},{"name":"b"}]}],
         "enums":[{"name":"E","values":[{"name":"eOne"}]}]}"#;
-    let program = layout_program(baseline, "release").unwrap();
+    let program = layout_program(baseline).unwrap();
     assert!(program.starts_with("#define XMLSEC_PRIVATE 1\n"));
     // A deprecated member is measured like any other: the program builds
     // with `-Werror`, so the warning on its use is switched off.
@@ -252,20 +261,16 @@ fn the_layout_program_prints_every_baseline_record() {
     assert!(program.contains("offsetof(struct _S, a)"));
     assert!(program.contains("offsetof(struct _S, b)"));
     assert!(program.contains("(int)eOne"));
-    assert!(layout_program("{}", "release").is_err());
-    let real = layout_program(
-        &read("compatibility/libxmlsec1-abi-linux-x86_64.json"),
-        "master",
-    )
-    .unwrap();
+    assert!(layout_program("{}").is_err());
+    let real = layout_program(&read("compatibility/libxmlsec1-abi-linux-x86_64.json")).unwrap();
     assert!(real.contains("offsetof(struct _xmlSecTransformCtx, enabledTransforms)"));
 }
 
 #[test]
-fn against_the_release_the_lines_of_behavior_master_changed_are_left_out() {
+fn the_lines_only_the_other_build_prints_are_left_out() {
     // A program built against the library prints master's behavior; a
     // release oracle skips those scenarios, so their tagged lines leave the
-    // comparison. Against master every line is compared.
+    // comparison. Against master they are compared.
     let output = "same\nmaster: grown 3008\nalso same\n";
     assert_eq!(
         super::shared_output(output, "release").unwrap(),
@@ -284,30 +289,45 @@ fn against_the_release_the_lines_of_behavior_master_changed_are_left_out() {
     // An unbalanced block is a broken program, not output to compare.
     assert!(super::shared_output("master: }\n", "release").is_err());
     assert!(super::shared_output("master: {\nx\n", "release").is_err());
+    // An API of the release's that master removed: the other way round.
+    let removed = "a\nrelease: {\n  use with\nrelease: }\nrelease: max=9\nb\n";
+    assert_eq!(super::shared_output(removed, "master").unwrap(), "a\nb\n");
+    assert_eq!(super::shared_output(removed, "release").unwrap(), removed);
 }
 
 #[test]
-fn the_layout_program_compares_only_records_the_library_shares_with_the_oracle() {
-    // The library follows master: against the release it prints the records
-    // both builds share and, of a structure master changed, only the fields
-    // both builds record alike (not its size); against master it adds
-    // master's own. A field of the release only is never printed.
+fn a_header_master_removed_stands_for_its_private_ones() {
+    // The programs include the release's headers on both sides; a master
+    // oracle gets only those it no longer installs, so its own are not hidden.
+    let prefix = tempfile::tempdir().unwrap();
+    let installed = crate::xmlsec1_headers::source(prefix.path());
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("keys.h"), "/* master */\n").unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let removed = super::removed_headers(prefix.path(), scratch.path()).unwrap();
+    assert!(!removed.join("xmlsec/keys.h").exists());
+    assert_eq!(
+        std::fs::read_to_string(removed.join("xmlsec/list.h")).unwrap(),
+        "#include \"tree.h\"\n"
+    );
+}
+
+#[test]
+fn the_layout_program_measures_the_structures_of_the_release() {
+    // The library has the release's structures and enumerations: a form only
+    // master gave a record is not the library's and would not compile.
     let baseline = r#"{"structs":[
         {"name":"_Shared","fields":[{"name":"a"}]},
-        {"name":"_Changed","fields":[{"name":"kept","offset":0,"size":8},{"name":"old","offset":8,"size":8}],"only_in":"release"},
-        {"name":"_Changed","fields":[{"name":"kept","offset":0,"size":8},{"name":"new","offset":8,"size":8}],"only_in":"master"}],
-        "enums":[{"name":"E","values":[{"name":"eAdded"}],"only_in":"master"}]}"#;
-    let release = layout_program(baseline, "release").unwrap();
-    assert!(release.contains("offsetof(struct _Shared, a)"));
-    assert!(release.contains("offsetof(struct _Changed, kept)"));
-    assert!(!release.contains("offsetof(struct _Changed, old)"));
-    assert!(!release.contains("offsetof(struct _Changed, new)"));
-    assert!(!release.contains("sizeof(struct _Changed)"));
-    assert!(!release.contains("eAdded"));
-    let master = layout_program(baseline, "master").unwrap();
-    assert!(master.contains("offsetof(struct _Changed, new)"));
-    assert!(!master.contains("offsetof(struct _Changed, old)"));
-    assert!(master.contains("(int)eAdded"));
+        {"name":"_Changed","fields":[{"name":"old"}],"only_in":"release"},
+        {"name":"_Changed","fields":[{"name":"new"}],"only_in":"master"}],
+        "enums":[{"name":"E","values":[{"name":"eKept"}],"only_in":"release"},
+        {"name":"E","values":[{"name":"eAdded"}],"only_in":"master"}]}"#;
+    let program = layout_program(baseline).unwrap();
+    assert!(program.contains("offsetof(struct _Shared, a)"));
+    assert!(program.contains("offsetof(struct _Changed, old)"));
+    assert!(!program.contains("offsetof(struct _Changed, new)"));
+    assert!(program.contains("(int)eKept"));
+    assert!(!program.contains("eAdded"));
 }
 
 #[test]

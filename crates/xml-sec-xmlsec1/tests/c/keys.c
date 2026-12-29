@@ -26,7 +26,8 @@ static void record(const char *file, int line, const char *func, const char *obj
                    const char *subject, int reason, const char *msg) {
     (void)file;
     (void)line;
-    printf("  report: func=%s obj=%s subj=%s reason=%d msg=[%s]\n", func,
+    subject = xsTestReportSubject(subject);
+    printf("  report:func=%s obj=%s subj=%s reason=%d msg=[%s]\n", func,
            object != NULL ? object : "(null)", subject != NULL ? subject : "(null)", reason,
            msg != NULL ? msg : "(null)");
 }
@@ -140,8 +141,10 @@ static xmlSecKeyDataKlass extraKlass = {
     binary_dump, binary_xml_dump, NULL, NULL,
 };
 
+#if XS_RELEASE_API
+/* Master has no use-with records. */
 static void use_with(void) {
-    xmlSecKeyUseWithPtr a = xmlSecKeyUseWithCreate(BAD_CAST "app", BAD_CAST "id<1>");
+    xmlSecKeyUseWithPtr a= xmlSecKeyUseWithCreate(BAD_CAST "app", BAD_CAST "id<1>");
     xmlSecKeyUseWithPtr b;
     xmlSecKeyUseWith c;
     xmlSecPtrList list;
@@ -177,6 +180,32 @@ static void use_with(void) {
     printf("  null: %d\n", xmlSecKeyUseWithSet(NULL, NULL, NULL));
 }
 
+/* The deprecated use-with list of the requirements is still initialized: it
+ * takes the record, which the requirements release; a copy duplicates it, and
+ * the dumps print it. */
+static void requirements_use_with(void) {
+    xmlSecKeyReq req;
+    xmlSecKeyReq copy;
+    xmlSecKeyUseWithPtr use = xmlSecKeyUseWithCreate(BAD_CAST "a", BAD_CAST "b");
+    int ret;
+
+    printf("requirements use with\n");
+    xmlSecKeyReqInitialize(&req);
+    if (xmlSecPtrListAdd(&req.keyUseWithList, use) < 0) {
+        xmlSecKeyUseWithDestroy(use);
+    }
+    xmlSecKeyReqInitialize(&copy);
+    ret = xmlSecKeyReqCopy(&copy, &req);
+    printf("  copy: %d uses=%d\n", ret, (int)xmlSecPtrListGetSize(&copy.keyUseWithList));
+    fflush(stdout);
+    xmlSecKeyReqDebugDump(&copy, stdout);
+    xmlSecKeyReqDebugXmlDump(&copy, stdout);
+    fflush(stdout);
+    xmlSecKeyReqFinalize(&copy);
+    xmlSecKeyReqFinalize(&req);
+}
+#endif
+
 static void requirements(void) {
     xmlSecKeyReq req;
     xmlSecKeyReq copy;
@@ -203,26 +232,13 @@ static void requirements(void) {
     req.keyUsage = xmlSecKeyUsageVerify;
     printf("  match: %d\n", xmlSecKeyReqMatchKey(&req, key));
     printf("  value: %d\n", xmlSecKeyReqMatchKeyValue(&req, key->value));
-    /* The deprecated use-with list is still initialized: it takes the
-     * record, which the requirements release; a copy duplicates it. */
-    {
-        xmlSecKeyUseWithPtr use = xmlSecKeyUseWithCreate(BAD_CAST "a", BAD_CAST "b");
-        if (xmlSecPtrListAdd(&req.keyUseWithList, use) < 0) {
-            xmlSecKeyUseWithDestroy(use);
-        }
-    }
     xmlSecKeyReqInitialize(&copy);
     ret = xmlSecKeyReqCopy(&copy, &req);
-    printf("  copy: %d uses=%d\n", ret, (int)xmlSecPtrListGetSize(&copy.keyUseWithList));
-    /* The dumps of the requirements print the use-with list. */
-    fflush(stdout);
-    xmlSecKeyReqDebugDump(&copy, stdout);
-    xmlSecKeyReqDebugXmlDump(&copy, stdout);
-    fflush(stdout);
+    printf("  copy: %d usage=0x%08x size=%d\n", ret, copy.keyUsage, (int)copy.keyBitsSize);
+    XS_RELEASE_DUMPS(xmlSecKeyReqDebugDump(&copy, stdout), xmlSecKeyReqDebugXmlDump(&copy, stdout));
     xmlSecKeyReqReset(&copy);
-    fflush(stdout);
-    xmlSecKeyReqDebugDump(&copy, stdout);
-    fflush(stdout);
+    printf("  reset: usage=0x%08x size=%d\n", copy.keyUsage, (int)copy.keyBitsSize);
+    XS_RELEASE_DUMPS(xmlSecKeyReqDebugDump(&copy, stdout));
     printf("  invalid key: %d\n", xmlSecKeyReqMatchKey(&req, NULL));
     xmlSecKeyReqFinalize(&copy);
     xmlSecKeyReqFinalize(&req);
@@ -326,7 +342,12 @@ static void keys(void) {
 int main(void) {
     xmlSecErrorsSetCallback(record);
     xmlSecKeyDataIdsInit();
+#if XS_RELEASE_API
+    XS_RELEASE_BEGIN();
     use_with();
+    requirements_use_with();
+    XS_RELEASE_END();
+#endif
     requirements();
     keys();
     reading();

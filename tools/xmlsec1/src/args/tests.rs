@@ -300,7 +300,7 @@ fn recognizes_all_aliases_for_native_donor_options() {
 
 #[test]
 fn rejects_commands_absent_from_the_pinned_donor_surface() {
-    // libxmlsec1 1.3.14 has no sign-tmpl command. Advertising it as an alias
+    // libxmlsec1 1.3.13 has no sign-tmpl command. Advertising it as an alias
     // for sign would claim template generation while requiring a template.
     assert!(matches!(
         parse(&["xmlsec1", "sign-tmpl"]),

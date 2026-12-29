@@ -326,11 +326,23 @@
       "donor_anchors": [
         {
           "source": "src/transforms.c",
-          "needle": "transform = xmlSecTransformCtxCreateAndPrepend(ctx, xmlSecTransformXPointerId);"
+          "needle": "transform = xmlSecTransformCtxCreateAndPrepend(ctx, xmlSecTransformXPointerId);",
+          "only_in": "release"
         },
         {
           "source": "src/transforms.c",
-          "needle": "transform = xmlSecTransformCtxCreateAndPrepend(ctx, xmlSecTransformVisa3DHackId);"
+          "needle": "transform = xmlSecTransformCtxCreateAndPrepend(ctx, xmlSecTransformVisa3DHackId);",
+          "only_in": "release"
+        },
+        {
+          "source": "src/transforms_ctx.c",
+          "needle": "transform = xmlSecTransformCtxCreateAndPrepend(ctx, xmlSecTransformXPointerId);",
+          "only_in": "master"
+        },
+        {
+          "source": "src/transforms_ctx.c",
+          "needle": "transform = xmlSecTransformCtxCreateAndPrepend(ctx, xmlSecTransformVisa3DHackId);",
+          "only_in": "master"
         }
       ]
     },

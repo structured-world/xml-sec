@@ -173,7 +173,7 @@ unsafe fn fresh<'a>(ctx: *mut XmlSecDSigCtx, here: errors::Here) -> Option<&'a m
 ///
 /// # Safety
 /// `ctx` is null or an initialized context.
-unsafe fn not_run<'a>(
+pub(super) unsafe fn not_run<'a>(
     ctx: *mut XmlSecDSigCtx,
     here: errors::Here,
 ) -> Option<&'a mut XmlSecDSigCtx> {

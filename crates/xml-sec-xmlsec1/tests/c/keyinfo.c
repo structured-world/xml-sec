@@ -151,27 +151,25 @@ static void context(void) {
            ctx->base64LineSize, ctx->maxRetrievalMethodLevel, ctx->maxKeyInfoReferenceLevel, ctx->maxEncryptedKeyLevel,
            ctx->certsVerificationDepth, ctx->keyReq.keyUsage);
     ctx->flags = 3;
-    ctx->flags2 = 4;
     ctx->base64LineSize = 33;
     ctx->maxRetrievalMethodLevel = 5;
-    xmlSecPtrListAdd(&ctx->enabledKeyData, (xmlSecPtr)&secretKlass);
+    xsTestEnableKeyData(ctx, &secretKlass);
     /* The text dump of the requirements lists the use-with records. */
-    fflush(stdout);
-    xmlSecKeyInfoCtxDebugDump(ctx, stdout);
-    fflush(stdout);
+    XS_RELEASE_DUMPS(xmlSecKeyInfoCtxDebugDump(ctx, stdout));
     xmlSecKeyInfoCtxInitialize(&copy, NULL);
     copy.mode = xmlSecKeyInfoModeWrite;
     /* C leaves the order of argument evaluation unspecified, so a call and
      * the fields it sets are never printed in one statement. */
     ret = xmlSecKeyInfoCtxCopyUserPref(&copy, ctx);
-    printf("  copy: %d flags=%u base64=%d retrieval=%d enabled=%d\n", ret, copy.flags, copy.base64LineSize,
-           copy.maxRetrievalMethodLevel, (int)xmlSecPtrListGetSize(&copy.enabledKeyData));
+    printf("  copy: %d flags=%u base64=%d retrieval=%d\n", ret, copy.flags, copy.base64LineSize,
+           copy.maxRetrievalMethodLevel);
     /* The dumps list the limits on X509Data and Transforms children. */
-    printf("  copy: x509data=%d transforms=%d\n", (int)copy.maxX509DataChildren,
+    printf("  copy: x509data=%d\n", (int)copy.maxX509DataChildren);
+#if XS_RELEASE_API
+    printf("release: copy: enabled=%d transforms=%d\n", (int)xmlSecPtrListGetSize(&copy.enabledKeyData),
            (int)copy.retrievalMethodCtx.maxTransforms);
-    fflush(stdout);
-    xmlSecKeyInfoCtxDebugXmlDump(&copy, stdout);
-    fflush(stdout);
+#endif
+    XS_RELEASE_DUMPS(xmlSecKeyInfoCtxDebugXmlDump(&copy, stdout));
     ctx->curRetrievalMethodLevel = 2;
     ctx->keyReq.keyType = 4;
     xmlSecKeyInfoCtxReset(ctx);
@@ -200,9 +198,9 @@ static xmlDocPtr parse(const char *text) {
 }
 
 static void enable_values(xmlSecKeyInfoCtxPtr ctx) {
-    xmlSecPtrListAdd(&ctx->enabledKeyData, (xmlSecPtr)xmlSecKeyDataNameId);
-    xmlSecPtrListAdd(&ctx->enabledKeyData, (xmlSecPtr)xmlSecKeyDataValueId);
-    xmlSecPtrListAdd(&ctx->enabledKeyData, (xmlSecPtr)&secretKlass);
+    xsTestEnableKeyData(ctx, xmlSecKeyDataNameId);
+    xsTestEnableKeyData(ctx, xmlSecKeyDataValueId);
+    xsTestEnableKeyData(ctx, &secretKlass);
 }
 
 static void reading(void) {

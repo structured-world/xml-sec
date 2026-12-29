@@ -224,9 +224,7 @@ static void empty_result_dump(void) {
     printf("empty result dump\n");
     ctx->result = empty;
     /* An encryption context starts its key info contexts with flags 0x20. */
-    fflush(stdout);
-    xmlSecEncCtxDebugXmlDump(ctx, stdout);
-    fflush(stdout);
+    XS_RELEASE_DUMPS(xmlSecEncCtxDebugXmlDump(ctx, stdout));
     /* the result buffer is the caller's here, not the context's */
     ctx->result = NULL;
     xmlSecBufferDestroy(empty);
@@ -670,15 +668,15 @@ static void agreement_round_trip(const char *label, const char *name, int wrong)
 
 #define DHX_KEYS "tests/fixtures/xmlenc/keys/dhx/"
 
-/* Enables in `list` the klasses the donor's DH-ES recipe names
+/* Enables in `ctx` the klasses the donor's DH-ES recipe names
  * (agreement-method,enc-key,key-value,key-name,dh): KeyValue is registered
  * disabled. */
-static void enable_dh_recipe(xmlSecPtrListPtr list) {
-    xmlSecPtrListAdd(list, (void *)xmlSecKeyDataAgreementMethodId);
-    xmlSecPtrListAdd(list, (void *)xmlSecKeyDataEncryptedKeyId);
-    xmlSecPtrListAdd(list, (void *)xmlSecKeyDataValueId);
-    xmlSecPtrListAdd(list, (void *)xmlSecKeyDataNameId);
-    xmlSecPtrListAdd(list, (void *)xmlSecKeyDataDhId);
+static void enable_dh_recipe(xmlSecKeyInfoCtxPtr ctx) {
+    xsTestEnableKeyData(ctx, xmlSecKeyDataAgreementMethodId);
+    xsTestEnableKeyData(ctx, xmlSecKeyDataEncryptedKeyId);
+    xsTestEnableKeyData(ctx, xmlSecKeyDataValueId);
+    xsTestEnableKeyData(ctx, xmlSecKeyDataNameId);
+    xsTestEnableKeyData(ctx, xmlSecKeyDataDhId);
 }
 
 /* Decrypts the DH-ES `doc` with the recipient's manager `mngr` under the
@@ -688,7 +686,7 @@ static void decrypt_dh(xmlDocPtr doc, xmlSecKeysMngrPtr mngr, const xmlSecByte *
     xmlSecEncCtxPtr ctx = xmlSecEncCtxCreate(mngr);
     xmlSecBufferPtr result;
     ctx->keyInfoReadCtx.maxEncryptedKeyLevel = 3;
-    enable_dh_recipe(&(ctx->keyInfoReadCtx.enabledKeyData));
+    enable_dh_recipe(&ctx->keyInfoReadCtx);
     result = xmlSecEncCtxDecryptToBuffer(ctx, xsDocGetRootElement(doc));
     printf("  decrypted: %d same=%d failure=%s\n",
            result != NULL ? (int)xmlSecBufferGetSize(result) : -1,
@@ -755,8 +753,8 @@ static void dh_agreement_round_trip(void) {
     ctx = xmlSecEncCtxCreate(originator);
     ctx->keyInfoReadCtx.maxEncryptedKeyLevel = 3;
     ctx->keyInfoWriteCtx.maxEncryptedKeyLevel = 3;
-    enable_dh_recipe(&(ctx->keyInfoReadCtx.enabledKeyData));
-    enable_dh_recipe(&(ctx->keyInfoWriteCtx.enabledKeyData));
+    enable_dh_recipe(&ctx->keyInfoReadCtx);
+    enable_dh_recipe(&ctx->keyInfoWriteCtx);
     ctx->encKey = xmlSecKeyGenerate(xmlSecKeyDataAesId, 128, xmlSecKeyDataTypeSession);
     printf("  encrypt: %d\n", xmlSecEncCtxBinaryEncrypt(ctx, xsDocGetRootElement(doc),
                                                         (const xmlSecByte *)bytes,

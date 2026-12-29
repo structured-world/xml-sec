@@ -120,10 +120,12 @@ static void references(xmlSecDSigCtxPtr ctx) {
                reference->digestMethod != NULL ? (const char *)reference->digestMethod->id->name
                                                : "(null)");
         /* The digest the operation left: its Base64 text after signing,
-         * the computed digest after verifying. */
+         * an empty buffer after verifying. */
         printf("    result:");
-        if (reference->result == NULL || xmlSecBufferGetData(reference->result) == NULL) {
+        if (reference->result == NULL) {
             printf(" none");
+        } else if (xmlSecBufferGetData(reference->result) == NULL) {
+            printf(" empty");
         } else {
             xmlSecSize j;
             for (j = 0; j < xmlSecBufferGetSize(reference->result); ++j) {
@@ -610,21 +612,27 @@ static int comparable(const char *line) {
  * that are not comparable. */
 static void debug_dumps(const char *label, xmlSecDSigCtxPtr ctx) {
     char line[1024];
-    FILE *file = tmpfile();
+    FILE *file;
+    if (!XS_RELEASE_API) {
+        return;
+    }
+    file = tmpfile();
+    XS_RELEASE_BEGIN();
     printf("%s\n", label);
     if (file == NULL) {
         printf("  no temporary file\n");
-        return;
-    }
-    xmlSecDSigCtxDebugDump(ctx, file);
-    xmlSecDSigCtxDebugXmlDump(ctx, file);
-    rewind(file);
-    while (fgets(line, sizeof(line), file) != NULL) {
-        if (comparable(line)) {
-            fputs(line, stdout);
+    } else {
+        xmlSecDSigCtxDebugDump(ctx, file);
+        xmlSecDSigCtxDebugXmlDump(ctx, file);
+        rewind(file);
+        while (fgets(line, sizeof(line), file) != NULL) {
+            if (comparable(line)) {
+                fputs(line, stdout);
+            }
         }
+        fclose(file);
     }
-    fclose(file);
+    XS_RELEASE_END();
 }
 
 /* The dumps of a transform without a URI and of a list of transforms. */
@@ -637,8 +645,8 @@ static void transform_dumps(void) {
     xmlSecTransformDestroy(transform);
     xmlSecDSigCtxEnableReferenceTransform(ctx, xmlSecTransformExclC14NId);
     xmlSecDSigCtxEnableReferenceTransform(ctx, xmlSecTransformSha256Id);
-    xmlSecTransformIdListDebugDump(ctx->enabledReferenceTransforms, stdout);
-    xmlSecTransformIdListDebugXmlDump(ctx->enabledReferenceTransforms, stdout);
+    XS_RELEASE_DUMPS(xmlSecTransformIdListDebugDump(ctx->enabledReferenceTransforms, stdout),
+                     xmlSecTransformIdListDebugXmlDump(ctx->enabledReferenceTransforms, stdout));
     xmlSecDSigCtxDestroy(ctx);
 }
 
@@ -651,8 +659,8 @@ static void dumps(void) {
     xmlSecDSigReferenceCtxPtr reference =
         xmlSecDSigReferenceCtxCreate(ctx, xmlSecDSigReferenceOriginSignedInfo);
     debug_dumps("dump of an unused context", ctx);
-    xmlSecDSigReferenceCtxDebugDump(reference, stdout);
-    xmlSecDSigReferenceCtxDebugXmlDump(reference, stdout);
+    XS_RELEASE_DUMPS(xmlSecDSigReferenceCtxDebugDump(reference, stdout),
+                     xmlSecDSigReferenceCtxDebugXmlDump(reference, stdout));
     xmlSecDSigReferenceCtxDestroy(reference);
     xmlSecDSigCtxDestroy(ctx);
 

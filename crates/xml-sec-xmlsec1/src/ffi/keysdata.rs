@@ -138,12 +138,22 @@ pub(crate) const BINARY_SIZE: usize = size_of::<XmlSecKeyDataBinary>();
 unsafe fn valid<'a>(data: *mut XmlSecKeyData) -> Option<&'a XmlSecKeyDataKlass> {
     // SAFETY: by the caller's contract.
     unsafe {
-        let klass = data.as_ref()?.id.as_ref()?;
-        (klass.klass_size >= size_of::<XmlSecKeyDataKlass>()
-            && klass.obj_size >= size_of::<XmlSecKeyData>()
-            && !klass.name.is_null())
-        .then_some(klass)
+        let id = data.as_ref()?.id;
+        if klass_valid(id) { id.as_ref() } else { None }
     }
+}
+
+/// `xmlSecKeyDataKlassIsValid`: a klass that is complete and named.
+///
+/// # Safety
+/// `id` is null or a klass.
+pub(crate) unsafe fn klass_valid(id: *const XmlSecKeyDataKlass) -> bool {
+    // SAFETY: by the caller's contract.
+    unsafe { id.as_ref() }.is_some_and(|klass| {
+        klass.klass_size >= size_of::<XmlSecKeyDataKlass>()
+            && klass.obj_size >= size_of::<XmlSecKeyData>()
+            && !klass.name.is_null()
+    })
 }
 
 /// libxmlsec1's `xmlSecKeyDataIsValid` for callers outside this module.

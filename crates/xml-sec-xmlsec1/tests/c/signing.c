@@ -184,9 +184,8 @@ static int verify(xmlDocPtr doc, const struct method *method) {
     int ret;
     int verified;
     if (method == NULL) {
-        xmlSecPtrListAdd(&(ctx->keyInfoReadCtx.enabledKeyData),
-                         (void *)xmlSecKeyDataDEREncodedKeyValueId);
-        xmlSecPtrListAdd(&(ctx->keyInfoReadCtx.enabledKeyData), (void *)xmlSecKeyDataEdDSAId);
+        xsTestEnableKeyData(&ctx->keyInfoReadCtx, xmlSecKeyDataDEREncodedKeyValueId);
+        xsTestEnableKeyData(&ctx->keyInfoReadCtx, xmlSecKeyDataEdDSAId);
     }
     ret = xmlSecDSigCtxVerify(ctx, signature_of(doc));
     printf("  verify: %d status=%s reason=%s\n", ret, xmlSecDSigCtxGetStatusString(ctx->status),

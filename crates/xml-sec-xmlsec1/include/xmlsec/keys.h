@@ -130,7 +130,6 @@ XMLSEC_EXPORT xmlSecPtrListId   xmlSecKeyUseWithPtrListGetKlass (void);
  * xmlSecKeyReq - what key are we looking for?
  *
  *****************************************************************************/
-typedef struct _xmlSecKeyReq                    xmlSecKeyReq, *xmlSecKeyReqPtr;
 
 /**
  * @brief The key requirements information.
@@ -261,6 +260,27 @@ XMLSEC_EXPORT xmlSecKeyPtr      xmlSecKeyReadMemory     (xmlSecKeyDataId dataId,
  */
 #define xmlSecKeyPtrListId      xmlSecKeyPtrListGetKlass()
 XMLSEC_EXPORT xmlSecPtrListId   xmlSecKeyPtrListGetKlass                (void);
+
+/* Declared in this header since libxmlsec1 1.4; the 1.3 declarations above
+ * and in the other headers stay as they are. */
+XMLSEC_EXPORT void xmlSecKeyClear(xmlSecKeyPtr key);
+XMLSEC_EXPORT xmlSecKeyDataPtr xmlSecKeyGetDataAt(xmlSecKeyPtr key, xmlSecSize pos);
+XMLSEC_EXPORT xmlSecSize xmlSecKeyGetDataSize(xmlSecKeyPtr key);
+XMLSEC_EXPORT time_t xmlSecKeyGetNotValidAfter(xmlSecKeyPtr key);
+XMLSEC_EXPORT time_t xmlSecKeyGetNotValidBefore(xmlSecKeyPtr key);
+XMLSEC_EXPORT xmlSecKeyUsage xmlSecKeyGetUsage(xmlSecKeyPtr key);
+XMLSEC_EXPORT xmlSecKeyReqPtr xmlSecKeyReqCreate(void);
+XMLSEC_EXPORT void xmlSecKeyReqDestroy(xmlSecKeyReqPtr keyReq);
+XMLSEC_EXPORT xmlSecSize xmlSecKeyReqGetKeyBitsSize(xmlSecKeyReqPtr keyReq);
+XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyReqGetKeyId(xmlSecKeyReqPtr keyReq);
+XMLSEC_EXPORT xmlSecKeyDataType xmlSecKeyReqGetKeyType(xmlSecKeyReqPtr keyReq);
+XMLSEC_EXPORT xmlSecKeyUsage xmlSecKeyReqGetKeyUsage(xmlSecKeyReqPtr keyReq);
+XMLSEC_EXPORT int xmlSecKeyReqSetKeyBitsSize(xmlSecKeyReqPtr keyReq, xmlSecSize keyBitsSize);
+XMLSEC_EXPORT int xmlSecKeyReqSetKeyId(xmlSecKeyReqPtr keyReq, xmlSecKeyDataId keyId);
+XMLSEC_EXPORT int xmlSecKeyReqSetKeyType(xmlSecKeyReqPtr keyReq, xmlSecKeyDataType keyType);
+XMLSEC_EXPORT int xmlSecKeyReqSetKeyUsage(xmlSecKeyReqPtr keyReq, xmlSecKeyUsage keyUsage);
+XMLSEC_EXPORT int xmlSecKeySetNotValidBeforeAfter(xmlSecKeyPtr key, time_t notValidBefore, time_t notValidAfter);
+XMLSEC_EXPORT int xmlSecKeySetUsage(xmlSecKeyPtr key, xmlSecKeyUsage usage);
 
 #ifdef __cplusplus
 }

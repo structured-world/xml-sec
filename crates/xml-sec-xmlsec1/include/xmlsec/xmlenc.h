@@ -176,6 +176,41 @@ XMLSEC_EXPORT int               xmlSecEncCtxAgreementMethodXmlWrite (xmlSecEncCt
                                                                      xmlSecKeyInfoCtxPtr keyInfoCtx);
 
 
+/* Declared in this header since libxmlsec1 1.4; the 1.3 declarations above
+ * and in the other headers stay as they are. */
+#ifndef XMLSEC_NO_XMLENC
+XMLSEC_EXPORT const xmlChar* xmlSecEncCtxGetCarriedKeyName(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlNodePtr xmlSecEncCtxGetCipherValueNode(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlSecTransformId xmlSecEncCtxGetDefEncMethodId(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlNodePtr xmlSecEncCtxGetEncDataNode(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlSecKeyPtr xmlSecEncCtxGetEncKey(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlSecTransformPtr xmlSecEncCtxGetEncMethod(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlNodePtr xmlSecEncCtxGetEncMethodNode(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT const xmlChar* xmlSecEncCtxGetEncoding(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlSecEncFailureReason xmlSecEncCtxGetFailureReason(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT unsigned int xmlSecEncCtxGetFlags(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT const xmlChar* xmlSecEncCtxGetId(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlNodePtr xmlSecEncCtxGetKeyInfoNode(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlSecKeyInfoCtxPtr xmlSecEncCtxGetKeyInfoReadCtx(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlSecKeyInfoCtxPtr xmlSecEncCtxGetKeyInfoWriteCtx(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT const xmlChar* xmlSecEncCtxGetMimeType(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlSecEncCtxMode xmlSecEncCtxGetMode(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlSecTransformOperation xmlSecEncCtxGetOperation(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT const xmlChar* xmlSecEncCtxGetRecipient(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlNodePtr xmlSecEncCtxGetReplacedNodeList(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlSecBufferPtr xmlSecEncCtxGetResult(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT int xmlSecEncCtxGetResultBase64Encoded(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT int xmlSecEncCtxGetResultReplaced(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT xmlSecTransformCtxPtr xmlSecEncCtxGetTransformCtx(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT const xmlChar* xmlSecEncCtxGetType(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT void* xmlSecEncCtxGetUserData(xmlSecEncCtxPtr encCtx);
+XMLSEC_EXPORT int xmlSecEncCtxSetDefEncMethodId(xmlSecEncCtxPtr encCtx, xmlSecTransformId defEncMethodId);
+XMLSEC_EXPORT int xmlSecEncCtxSetEncKey(xmlSecEncCtxPtr encCtx, xmlSecKeyPtr encKey);
+XMLSEC_EXPORT int xmlSecEncCtxSetFlags(xmlSecEncCtxPtr encCtx, unsigned int flags);
+XMLSEC_EXPORT int xmlSecEncCtxSetMode(xmlSecEncCtxPtr encCtx, xmlSecEncCtxMode mode);
+XMLSEC_EXPORT int xmlSecEncCtxSetUserData(xmlSecEncCtxPtr encCtx, void* userData);
+#endif /* ifndef XMLSEC_NO_XMLENC */
+
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */

@@ -71,8 +71,7 @@ fn a_failed_signature_is_attributed_to_its_reference_when_one_failed() {
 #[test]
 fn a_file_reference_libxmlsec1_is_not_allowed_to_read_is_no_signature_failure() {
     // libdigidocpp 4.5.2 leaves libxmlsec1's URI types at their default, and
-    // since 1.3.13 that allows only same-document ones: nothing was digested
-    // or verified.
+    // 1.3.13 no longer allows remote ones: nothing was digested or verified.
     assert_eq!(
         findings(&[
             "xmlSecTransformCtxSetUri:obj=unknown:subj=unknown:reason=26 - invalid URI type: uri=contract.txt",

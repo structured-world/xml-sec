@@ -215,7 +215,7 @@
       "id": "internal-crypto-export",
       "kinds": ["internal-export"],
       "outcome": "intentionally-unsupported",
-      "rationale": "libxmlsec1 exports this function from an uninstalled header for its own crypto libraries, which parse keys and verify certificates outside the core's trust transition; loading one over this library is not supported, and the built-in klasses use crate-private equivalents over the core key readers.",
+      "rationale": "libxmlsec1 declares this function in an uninstalled header, or in one of master's private headers, for its own libraries: the crypto libraries parse keys and verify certificates outside the core's trust transition, and loading one over this library is not supported. The built-in klasses use crate-private equivalents over the core key readers.",
       "evidence": "c-layer-exclusions"
     },
     {
@@ -227,17 +227,17 @@
       "evidence": "c-library-surface"
     },
     {
-      "id": "unfollowed-release-surface",
+      "id": "unfollowed-form",
       "kinds": ["header", "export-function", "export-variable", "wire-string", "macro", "build-define", "enum", "struct-layout", "callback", "typedef", "class-id", "registry", "deprecated-api"],
       "followed": false,
       "outcome": "intentionally-unsupported",
-      "rationale": "The release's form of this item, which master changed or removed; the library follows master, so its headers and exports carry master's form (or nothing, for an item master removed) and not this one.",
+      "rationale": "The form of this item in one build, where the forms of the two contradict each other; the library's headers carry the other build's form, as the item's divergence states.",
       "evidence": "c-library-surface"
     },
     {
       "id": "c-registry-functions",
       "kinds": ["registry"],
-      "name_regex": "^xmlSec(?:CryptoDLFunctionsRegisterKeyDataAndTransforms|IORegisterCallbacks|IORegisterDefaultCallbacks|KeyDataIds(?:Get|GetEnabled|Init|Register|RegisterDefault|RegisterDisabled|Shutdown)|TransformIds(?:Get|Init|Register|RegisterDefault|Shutdown))$",
+      "name_regex": "^xmlSec(?:CryptoDLFunctionsRegisterKeyDataAndTransforms|IORegisterCallbacks|IORegisterDefaultCallbacks|KeyDataIds(?:FindByName|Get|GetAllEnabled|GetAllRegistered|GetEnabled|Init|Register|RegisterDefault|RegisterDisabled|Shutdown)|TransformIds(?:FindByHref|FindByName|Get|GetRegistered|Init|Register|RegisterDefault|Shutdown))$",
       "outcome": "binary-abi-incompatible",
       "rationale": "The library exports this registry function with libxmlsec1's behavior over its emulated process-global registries (klass registries keeping libxmlsec1's order and enabled subset, input callbacks the caller registers); no C tier is claimed yet.",
       "evidence": "c-library-surface"
@@ -331,7 +331,7 @@
     {
       "id": "planned-cli-options",
       "kinds": ["cli-option"],
-      "name_regex": "^--(?:allow-empty-input|base64-line-size|camellia-key|chacha20-key|concatkdf-key|crl-der|crl-pem|depth|dtd-file|enabled-cipher-reference-uris|enabled-key-info-reference-uris|enabled-retrieval-method-uris|hkdf-key|hmac-min-out-len|keyinfo-flags|max-encrypted-key-level|node-xpath|pbkdf2-key|repeat|store-references|store-signatures|transform-binary-chunk-size|transform-max-depth|verification-gmt-time|verification-time|verify-keys|X509-skip-time-checks)$",
+      "name_regex": "^--(?:allow-empty-input|base64-line-size|camellia-key|chacha20-key|concatkdf-key|crl-der|crl-pem|depth|dtd-file|enabled-cipher-reference-uris|enabled-key-info-reference-uris|enabled-retrieval-method-uris|hkdf-key|hmac-min-out-len|keyinfo-flags|max-encrypted-key-level|node-xpath|optimize-for-memory|pbkdf2-key|repeat|store-references|store-signatures|transform-binary-chunk-size|transform-max-depth|verification-gmt-time|verification-time|verify-keys|X509-skip-time-checks)$",
       "outcome": "planned",
       "rationale": "No command implements this libxmlsec1 option yet; the command refuses it, as not applicable when it parses the name, as unsupported otherwise.",
       "evidence": "native-cli-tests"
@@ -364,8 +364,8 @@
     {
       "id": "release-backend-surface",
       "only_in": "release",
-      "kinds": ["macro"],
-      "source_regex": "^include/xmlsec/openssl/",
+      "kinds": ["backend-api", "class-id", "deprecated-api", "header", "macro"],
+      "source_regex": "^include/xmlsec/(?:gcrypt|gnutls|mscng|mscrypto|nss|openssl)/",
       "followed": false,
       "rationale": "A backend header of the release; no backend header is shipped for any build."
     },
@@ -375,7 +375,14 @@
       "kinds": ["macro"],
       "name_regex": "^XMLSEC_VERSION(?:_INFO|_MINOR|_SUBMINOR)?$",
       "followed": false,
-      "rationale": "The version the release reports; the library reports the version of master, whose headers and layouts it has."
+      "rationale": "The version the release reports; the library reports the version of master, whose public functions it has beside the release's."
+    },
+    {
+      "id": "release-public-surface",
+      "only_in": "release",
+      "kinds": ["callback", "class-id", "deprecated-api", "enum", "export-function", "export-variable", "header", "macro", "registry", "struct-layout", "typedef"],
+      "followed": true,
+      "rationale": "A public declaration of the release that master removed, renamed, made private or moved to another header. A program written for the release keeps working: the library's headers declare it where the release does, structures with their fields included."
     },
     {
       "id": "master-backend-surface",
@@ -386,12 +393,41 @@
       "rationale": "A backend header of master; no backend header is shipped for any build."
     },
     {
+      "id": "master-private-surface",
+      "only_in": "master",
+      "kinds": ["internal-export"],
+      "followed": false,
+      "rationale": "Declared by a header master keeps to its own libraries, whose layouts and lists are not the library's. What the release declares publicly under the same name the library offers in the release's form."
+    },
+    {
+      "id": "master-alloc-mode",
+      "only_in": "master",
+      "kinds": ["enum"],
+      "name_regex": "^xmlSecAllocMode$",
+      "followed": false,
+      "rationale": "Master renumbers the allocation modes. One enumeration cannot have both numberings: the library keeps the release's values, which its public structures carry, and adds master's xmlSecAllocModeOneAndHalf (2) and xmlSecAllocModeInvalid (-1) under values the release does not use."
+    },
+    {
       "id": "master-version",
       "only_in": "master",
       "kinds": ["macro"],
       "name_regex": "^XMLSEC_VERSION(?:_INFO|_MINOR|_SUBMINOR)?$",
       "followed": true,
       "rationale": "The version master reports, which the library's version.h and version checks carry."
+    },
+    {
+      "id": "master-public-surface",
+      "only_in": "master",
+      "kinds": ["class-id", "export-function", "macro", "registry", "typedef"],
+      "followed": true,
+      "rationale": "A public declaration master added, or declares in another header than the release; the library's headers declare it where master does, beside the release's."
+    },
+    {
+      "id": "master-command-options",
+      "only_in": "master",
+      "kinds": ["cli-option"],
+      "followed": false,
+      "rationale": "An option master added to its command; the xmlsec1 command of this project follows the newest release."
     }
   ]
 }

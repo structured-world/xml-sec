@@ -1,9 +1,21 @@
 # Migrating From libxmlsec1
 
-The comparison baseline is upstream libxmlsec1: its newest release, and master,
-whose form the library follows where the two differ. Consult the generated
+The comparison baseline is upstream libxmlsec1: its newest release (1.3.14),
+and master (1.4.0), whose behavior the library follows where the two differ.
+Consult the generated
 [declaration and behavior ledgers](compatibility-ledger.md) for exact outcomes
 and for each difference between the builds.
+
+The library offers the public C API of both. A program written for 1.3 keeps
+reading and setting the fields of the contexts, keys and stores, and keeps the
+names 1.4 removed; a program written for 1.4 uses the getters, setters and
+lookup functions 1.4 introduced. Both work on the same objects. The private
+headers of 1.4 (`xmlsec/private/*.h`) are not shipped: a program that defines
+`XMLSEC_ALLOW_PRIVATE_HEADERS` to reach a structure drops those includes, since
+the public headers declare it. The values of `xmlSecAllocMode` are the ones of
+1.3, with `xmlSecAllocModeInvalid` as -1, so a program compiled with the
+headers of upstream 1.4 must be recompiled with these.
+
 Native Rust, the process CLI, C source compatibility, libxml2 DOM compatibility
 and binary ABI are independent tiers. The `xml-sec-xmlsec1` library implements
 part of libxmlsec1's generic C headers over the core, but claims no C tier yet:

@@ -13,7 +13,7 @@ use std::ffi::{c_char, c_int, c_uint, c_void};
 use super::errors::{self, check, here};
 use super::keyinfo::{XmlSecKeyInfoCtx, read_policy, xmlSecKeyInfoNodeRead};
 use super::keys::{
-    XmlSecKey, xmlSecKeyCreate, xmlSecKeyDestroy, xmlSecKeyDuplicate, xmlSecKeyMatch,
+    XmlSecKey, key_valid, xmlSecKeyCreate, xmlSecKeyDestroy, xmlSecKeyDuplicate, xmlSecKeyMatch,
     xmlSecKeyPtrListGetKlass,
 };
 use super::keysdata::{XmlSecKeyDataStore, xmlSecKeyDataStorePtrListGetKlass};
@@ -23,7 +23,7 @@ use super::list::{
 };
 use super::policy;
 use super::transforms::zero_list;
-use super::tree::{XmlNode, nodes};
+use super::tree::{XmlNode, nodes, xmlStrEqual};
 use super::{contain, free, malloc};
 
 /// `XMLSEC_KEYINFO_FLAGS_LAX_KEY_SEARCH`.
@@ -815,7 +815,8 @@ pub(crate) extern "C" fn xmlSecSimpleKeysStoreGetKlass() -> *const XmlSecKeyStor
 }
 
 /// `xmlSecSimpleKeysStoreAdoptKey`: adds `key` to the store, which owns it
-/// on success.
+/// on success. A key whose name the store already holds is refused, so a name
+/// finds one key.
 ///
 /// # Safety
 /// `store` is null or a store; `key` null or a key the store may own.
@@ -836,18 +837,56 @@ pub(crate) unsafe extern "C" fn xmlSecSimpleKeysStoreAdoptKey(
             c"key != NULL",
             -1
         );
+        // SAFETY: a key.
+        let valid = unsafe { key_valid(key) };
+        check!(
+            valid,
+            "xmlSecSimpleKeysStoreAdoptKey",
+            c"xmlSecKeyIsValid(key)",
+            -1
+        );
         // SAFETY: a simple store's list of keys.
         unsafe {
             if !keys_list(list, here) {
                 return -1;
             }
+            let object = (*(*store).id).name.cast();
+            if holds_name(list, (*key).name) {
+                errors::invalid_data(
+                    here,
+                    object,
+                    "a key with the same name already exists in the keys store",
+                );
+                return -1;
+            }
             if xmlSecPtrListAdd(list, key.cast()) < 0 {
-                errors::internal(here, (*(*store).id).name.cast(), c"xmlSecPtrListAdd");
+                errors::internal(here, object, c"xmlSecPtrListAdd");
                 return -1;
             }
         }
         0
     })
+}
+
+/// Whether a key in `list` has the name `name`; a key without a name shares
+/// it with none. The list itself is asked, since the caller may change it
+/// (`xmlSecSimpleKeysStoreGetKeys`).
+///
+/// # Safety
+/// `list` is a list of keys; `name` is null or NUL-terminated.
+unsafe fn holds_name(list: *mut XmlSecPtrList, name: *const u8) -> bool {
+    if name.is_null() {
+        return false;
+    }
+    // SAFETY: by the caller's contract.
+    unsafe {
+        (0..xmlSecPtrListGetSize(list)).any(|pos| {
+            xmlSecPtrListGetItem(list, pos)
+                .cast::<XmlSecKey>()
+                .as_ref()
+                .is_some_and(|held| !held.name.is_null() && xmlStrEqual(held.name, name) != 0)
+        })
+    }
 }
 
 /// `xmlSecSimpleKeysStoreGetKeys`: the store's list of keys.

@@ -8,8 +8,9 @@
 //! calls renamed to the tree functions, libxslt's security preference calls
 //! to ours, tree node fields read through their accessors, each file read by
 //! the program and passed as bytes (`tests/examples/port.h`), and the library
-//! setup of libxml2 and libxslt, which the library has no state for, left
-//! out. An encryption's output is random, so the oracle's
+//! setup of libxml2 and libxslt, which the library has no state for, and
+//! master's private headers, whose structures the library declares publicly,
+//! left out. An encryption's output is random, so the oracle's
 //! decryption example recovers from it what it recovers from the donor's
 //! result.
 
@@ -85,6 +86,10 @@ const DROPPED: [&str; 4] = [
     "LIBXML_TEST_VERSION",
     "xsltCleanupGlobals();",
 ];
+
+/// The start of an include of master's private headers: the library declares
+/// the structures they hold in its public headers, as the release does.
+const PRIVATE_INCLUDE: &str = "#include <xmlsec/private/";
 
 /// The include that replaces libxslt's headers.
 const XSLT_INCLUDE: &str = "#include <xs_xslt.h>";
@@ -177,7 +182,7 @@ pub(crate) fn port(source: &str) -> Result<String, String> {
             }
             continue;
         }
-        if DROPPED.contains(&trimmed) {
+        if DROPPED.contains(&trimmed) || trimmed.starts_with(PRIVATE_INCLUDE) {
             continue;
         }
         lines.push(rename(line, &nodes));

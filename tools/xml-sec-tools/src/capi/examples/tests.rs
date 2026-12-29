@@ -55,6 +55,19 @@ fn libxslt_calls_take_the_librarys_and_its_cleanup_is_dropped() {
     );
 }
 
+/// Master's private headers hold structures the library declares publicly, so
+/// an include of one is left out; the public headers stay.
+#[test]
+fn private_headers_are_left_out() {
+    let source = "#include <libxml/tree.h>\n\
+                  #include <xmlsec/keysmngr.h>\n\
+                  #include <xmlsec/private/keymngr.h>\n";
+    assert_eq!(
+        port(source).expect("ported"),
+        "#include <port.h>\n#include <xmlsec/keysmngr.h>\n"
+    );
+}
+
 /// Only whole identifiers are renamed: a longer name that contains one is
 /// another function.
 #[test]

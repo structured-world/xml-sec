@@ -11,8 +11,12 @@ use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
 use super::tree::XmlNode;
 
+use super::accessors::{getters, setters};
 use super::errors::{self, check, here};
-use super::{ALLOC_MODE_EXACT, contain, free, grown, malloc, report_growth};
+use super::{
+    ALLOC_MODE_DOUBLE, ALLOC_MODE_EXACT, ALLOC_MODE_INVALID, ALLOC_MODE_ONE_AND_HALF, contain,
+    free, grown, list, malloc, report_growth,
+};
 
 #[cfg(test)]
 mod tests;
@@ -36,6 +40,92 @@ const FLAG_SECURE: c_int = 0x0001;
 static DEFAULT_ALLOC_MODE: AtomicI32 = AtomicI32::new(ALLOC_MODE_EXACT);
 /// The smallest allocation of a buffer.
 static DEFAULT_INITIAL_SIZE: AtomicUsize = AtomicUsize::new(1024);
+
+getters! { XmlSecBuffer, c"buf != NULL";
+    xmlSecBufferGetAllocMode -> c_int = ALLOC_MODE_INVALID, alloc_mode;
+}
+
+setters! { XmlSecBuffer, c"buf != NULL";
+    xmlSecBufferSetAllocMode(alloc_mode: c_int);
+}
+
+/// `xmlSecBufferClear`: the name 1.4 gives [`xmlSecBufferEmpty`].
+///
+/// # Safety
+/// `buf` is null or a valid buffer.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecBufferClear(buf: *mut XmlSecBuffer) {
+    contain((), || {
+        check!(!buf.is_null(), "xmlSecBufferClear", c"buf != NULL");
+        // SAFETY: a valid buffer.
+        unsafe { xmlSecBufferEmpty(buf) };
+    });
+}
+
+/// `xmlSecAllocModeGetDefault`: the mode buffers are created with. Lists have
+/// their own until [`xmlSecAllocModeSetDefault`] sets one mode for both.
+///
+/// # Safety
+/// Callable at any time.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecAllocModeGetDefault() -> c_int {
+    DEFAULT_ALLOC_MODE.load(Ordering::Relaxed)
+}
+
+/// `xmlSecAllocModeSetDefault`: the mode of the buffers and lists created from
+/// now on. It is checked when one of them grows.
+///
+/// # Safety
+/// Callable at any time.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecAllocModeSetDefault(alloc_mode: c_int) {
+    DEFAULT_ALLOC_MODE.store(alloc_mode, Ordering::Relaxed);
+    list::DEFAULT_ALLOC_MODE.store(alloc_mode, Ordering::Relaxed);
+}
+
+/// `xmlSecAllocModeGrowSize`: `size` grown under `alloc_mode` by at least
+/// `min_delta` and at most `max_delta`, zero for no maximum; 0 when a value is
+/// refused or the size overflows.
+///
+/// # Safety
+/// Callable at any time.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecAllocModeGrowSize(
+    alloc_mode: c_int,
+    size: usize,
+    min_delta: usize,
+    max_delta: usize,
+) -> usize {
+    contain(0, || {
+        let here = here!("xmlSecAllocModeGrowSize");
+        check!(min_delta > 0, "xmlSecAllocModeGrowSize", c"minDelta > 0", 0);
+        check!(
+            max_delta == 0 || min_delta <= max_delta,
+            "xmlSecAllocModeGrowSize",
+            c"(maxDelta == 0) || (minDelta <= maxDelta)",
+            0
+        );
+        let delta = match alloc_mode {
+            ALLOC_MODE_EXACT => min_delta,
+            ALLOC_MODE_ONE_AND_HALF => size / 2,
+            ALLOC_MODE_DOUBLE => size,
+            _ => {
+                errors::unsupported_enum(here, std::ptr::null(), "alloc mode", alloc_mode);
+                return 0;
+            }
+        };
+        let most = if max_delta == 0 {
+            usize::MAX
+        } else {
+            max_delta
+        };
+        let delta = delta.clamp(min_delta, most);
+        size.checked_add(delta).unwrap_or_else(|| {
+            errors::size_more_than(here, std::ptr::null(), "size", size, usize::MAX - delta);
+            0
+        })
+    })
+}
 
 /// Zeroes `buf`'s bytes from `size` up to `maxSize`.
 ///

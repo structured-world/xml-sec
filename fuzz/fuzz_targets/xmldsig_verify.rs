@@ -36,7 +36,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
 
-    // Match the upstream 1.3.14 verification harness: exercise parsing,
+    // Match the upstream 1.3.13 verification harness: exercise parsing,
     // transforms, digesting, signature verification, and X.509 lookup while
     // keeping every reference and key retrieval strictly in-document.
     let _ = VerifyContext::new()

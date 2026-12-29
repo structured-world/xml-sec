@@ -37,6 +37,7 @@ static void record(const char *file, int line, const char *func, const char *obj
     (void)file;
     (void)line;
     (void)func;
+    subject = xsTestReportSubject(subject);
     if (reports == 0) {
         first_reason = reason;
     }
@@ -217,7 +218,7 @@ static void transform_context(void) {
     begin("node read unknown algorithm");
     end(xmlSecTransformCtxNodeRead(&ctx, unknown, xmlSecTransformUsageAny) == NULL ? -1 : 0);
     begin("node read disabled algorithm");
-    xmlSecPtrListAdd(&ctx.enabledTransforms, (void *)xmlSecTransformBase64Id);
+    xsTestEnableTransform(&ctx, xmlSecTransformBase64Id);
     end(xmlSecTransformCtxNodeRead(&ctx, enveloped, xmlSecTransformUsageAny) == NULL ? -1 : 0);
     xmlSecTransformCtxFinalize(&ctx);
     /* The first node of the list is the Transform without Algorithm. */

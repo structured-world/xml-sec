@@ -335,7 +335,7 @@ int main(void) {
 
     /* a disabled transform cannot be read */
     ctx = xmlSecTransformCtxCreate();
-    xmlSecPtrListAdd(&(ctx->enabledTransforms), (void *)xmlSecTransformBase64Id);
+    xsTestEnableTransform(ctx, xmlSecTransformBase64Id);
     ret = xmlSecTransformCtxNodesListRead(ctx,
         xmlSecFindNode(root, BAD_CAST "Transforms", BAD_CAST "http://www.w3.org/2000/09/xmldsig#"),
         xmlSecTransformUsageDSigTransform);
