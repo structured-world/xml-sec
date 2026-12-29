@@ -2383,9 +2383,9 @@ fn normalize_c(value: &str) -> Result<String, String> {
             output.push(ch);
             quote = Some(ch);
         } else if ch == '\\' && chars.peek() == Some(&'\n') {
-            // A line splice only lays a definition out over lines.
+            // A line splice is deleted, not read as white space (C17
+            // 5.1.1.2, phase 2): it may stand inside a token.
             chars.next();
-            pending_space = true;
         } else if ch.is_whitespace() {
             pending_space = true;
         } else {

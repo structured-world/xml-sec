@@ -41,7 +41,8 @@ use super::transforms::{
 use super::tree::{XmlNode, nodes, xmlStrEqual};
 use super::xmlenc::key_source;
 use super::xmlenc::{
-    xmlSecEncCtxDebugDump, xmlSecEncCtxDebugXmlDump, xmlSecEncCtxDestroy, xmlSecEncCtxReset,
+    MODE_ENCRYPTED_KEY, XmlSecEncCtx, xmlSecEncCtxCopyUserPref, xmlSecEncCtxDebugDump,
+    xmlSecEncCtxDebugXmlDump, xmlSecEncCtxDestroy, xmlSecEncCtxReset,
 };
 use super::xmltree::{
     key_name_content, xmlSecAddChild, xmlSecGetNextElementNode, xmlSecGetNodeNsHref,
@@ -815,6 +816,19 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxCopyUserPref(
             to.certs_verification_time = from.certs_verification_time;
             to.certs_verification_depth = from.certs_verification_depth;
             to.max_x509_data_children = from.max_x509_data_children;
+            // As libxmlsec1 does, the settings of an encryption context go to
+            // the one the destination already has. A source without one has
+            // none to give: the destination's stay, which its owner may have
+            // set there directly.
+            let held = to.enc_ctx.cast::<XmlSecEncCtx>();
+            let given = from.enc_ctx.cast::<XmlSecEncCtx>();
+            if !held.is_null() && !given.is_null() {
+                if xmlSecEncCtxCopyUserPref(held, given) < 0 {
+                    errors::internal(here, std::ptr::null(), c"xmlSecEncCtxCopyUserPref");
+                    return -1;
+                }
+                (*held).mode = MODE_ENCRYPTED_KEY;
+            }
         }
         0
     })

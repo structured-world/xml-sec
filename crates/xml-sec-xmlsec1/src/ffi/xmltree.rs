@@ -1,6 +1,6 @@
 //! `xmlsec/xmltree.h`: helpers over the document tree.
 
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{c_int, c_void};
 
 use super::contain;
 use super::errors::{self, check, here};
@@ -93,20 +93,6 @@ pub(crate) unsafe extern "C" fn xmlSecGetNodeNsHref(cur: *mut XmlNode) -> *const
             _ => std::ptr::null(),
         }
     })
-}
-
-/// `xmlSecNodeGetName`: the name of `node`, null for none; the string lives as
-/// long as the document. The headers also offer it as the macro 1.3 has.
-///
-/// # Safety
-/// `node` is null or a node.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn xmlSecNodeGetName(node: *const XmlNode) -> *const c_char {
-    if node.is_null() {
-        return std::ptr::null();
-    }
-    // SAFETY: a node by the caller's contract.
-    unsafe { xml_sec_libxml2::ffi::tree::xsNodeName(node) }.cast()
 }
 
 /// The value of the unqualified attribute `name` of `node` that the schema

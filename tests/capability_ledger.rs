@@ -767,6 +767,44 @@ fn c_library_classifications_follow_its_exports() {
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
 #[test]
+fn both_builds_record_the_returned_type_of_an_export_alike() {
+    // A function both builds declare with the same result is a pointer in
+    // both or in neither, also where one declares the pointer type in a
+    // private header only (xmlSecPtrListId in master).
+    let ledger = full_ledger();
+    let result_types = |name: &str| -> BTreeSet<&str> {
+        ledger
+            .items
+            .iter()
+            .filter(|item| {
+                item.name == name
+                    && matches!(item.kind.as_str(), "export-function" | "internal-export")
+            })
+            .filter_map(|item| item.detail.split(name).next())
+            .map(str::trim)
+            .collect()
+    };
+    let baseline: serde_json::Value = serde_json::from_str(include_str!(
+        "../compatibility/libxmlsec1-abi-linux-x86_64.json"
+    ))
+    .expect("the binary baseline is JSON");
+    let mut returned: BTreeMap<&str, BTreeSet<bool>> = BTreeMap::new();
+    for function in baseline["functions"].as_array().expect("the functions") {
+        let name = function["name"].as_str().expect("a name");
+        returned
+            .entry(name)
+            .or_default()
+            .insert(function["returns"]["kind"] == "value");
+    }
+    let differing: Vec<&str> = returned
+        .iter()
+        .filter(|(name, kinds)| kinds.len() > 1 && result_types(name).len() == 1)
+        .map(|(name, _)| *name)
+        .collect();
+    assert!(differing.is_empty(), "{differing:?}");
+}
+
+#[test]
 fn native_algorithm_claims_match_the_rust_api() {
     // The URI classifications follow what the core accepts: every URI the
     // ledger classifies as offered passes through a production parser or

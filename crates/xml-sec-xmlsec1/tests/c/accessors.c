@@ -115,6 +115,16 @@ static void keys(void) {
 
     printf("keys\n");
     NUMBER(xmlSecKeyGetUsage(key));
+#if XS_RELEASE_API
+    /* The member and the accessors are one value in both directions; silent,
+     * since master has no public member to print. */
+    key->usage = xmlSecKeyUsageSign;
+    if (xmlSecKeyGetUsage(key) != xmlSecKeyUsageSign ||
+        xmlSecKeySetUsage(key, xmlSecKeyUsageVerify) != 0 ||
+        key->usage != xmlSecKeyUsageVerify) {
+        printf("key->usage and its accessors differ\n");
+    }
+#endif
     SET(xmlSecKeySetUsage(key, xmlSecKeyUsageEncrypt));
     NUMBER(xmlSecKeyGetUsage(key));
     SET(xmlSecKeySetNotValidBeforeAfter(key, 1000, 2000));
@@ -304,6 +314,8 @@ static void key_info_context(void) {
     static char data[] = "caller's";
     xmlSecKeysMngrPtr mngr = xmlSecKeysMngrCreate();
     xmlSecKeyInfoCtxPtr ctx = xmlSecKeyInfoCtxCreate(mngr);
+    xmlSecKeyInfoCtxPtr copy;
+    xmlSecKeyInfoCtxPtr bare;
     xmlSecKeyDataId *enabled;
 
     printf("key info context\n");
@@ -345,6 +357,21 @@ static void key_info_context(void) {
     NUMBER(xmlSecTransformCtxGetFlags(xmlSecEncCtxGetTransformCtx(xmlSecKeyInfoCtxGetEncCtx(ctx))));
     SET(xmlSecKeyInfoCtxSetEncCtxTransformCtxFlags(ctx, 0));
     NUMBER(xmlSecTransformCtxGetFlags(xmlSecEncCtxGetTransformCtx(xmlSecKeyInfoCtxGetEncCtx(ctx))));
+    /* Copied preferences reach the encryption context the copy already has,
+     * when the source has one to copy from. */
+    copy = xmlSecKeyInfoCtxCreate(NULL);
+    SET(xmlSecKeyInfoCtxCreateEncCtx(copy));
+    SET(xmlSecKeyInfoCtxSetEncCtxTransformCtxFlags(ctx, 0x20));
+    SET(xmlSecKeyInfoCtxCopyUserPref(copy, ctx));
+    NUMBER(xmlSecKeyInfoCtxGetEncCtxTransformCtxFlags(copy));
+    NUMBER(xmlSecTransformCtxGetFlags(xmlSecEncCtxGetTransformCtx(xmlSecKeyInfoCtxGetEncCtx(copy))));
+    SIGNED(xmlSecEncCtxGetMode(xmlSecKeyInfoCtxGetEncCtx(copy)));
+    bare = xmlSecKeyInfoCtxCreate(NULL);
+    SET(xmlSecKeyInfoCtxCopyUserPref(copy, bare));
+    NUMBER(xmlSecKeyInfoCtxGetEncCtxTransformCtxFlags(copy));
+    NUMBER(xmlSecTransformCtxGetFlags(xmlSecEncCtxGetTransformCtx(xmlSecKeyInfoCtxGetEncCtx(copy))));
+    xmlSecKeyInfoCtxDestroy(bare);
+    xmlSecKeyInfoCtxDestroy(copy);
     SIGNED(xmlSecKeyInfoCtxGetCertsVerificationTime(ctx));
     SET(xmlSecKeyInfoCtxSetCertsVerificationTime(ctx, 12345));
     SIGNED(xmlSecKeyInfoCtxGetCertsVerificationTime(ctx));

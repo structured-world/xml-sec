@@ -881,6 +881,15 @@ fn normalization_ignores_line_splices_and_the_space_before_parameters() {
         normalize_c("#define xmlSecThingId \\\n        xmlSecThingGetKlass()").unwrap(),
         "#define xmlSecThingId xmlSecThingGetKlass()"
     );
+    // The splice itself is no white space: it may stand inside a token.
+    assert_eq!(
+        normalize_c("#define xmlSecThing fo\\\no").unwrap(),
+        "#define xmlSecThing foo"
+    );
+    assert_eq!(
+        normalize_c("#define xmlSecThing a\\\n b").unwrap(),
+        "#define xmlSecThing a b"
+    );
     let detail = |declaration: &str| {
         let mut items = Vec::new();
         extract_export(

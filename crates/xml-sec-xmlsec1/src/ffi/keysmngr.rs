@@ -8,7 +8,9 @@
 //! finds a key by name and requirements.
 
 use std::cell::Cell;
-use std::ffi::{c_char, c_int, c_uint, c_void};
+use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+
+use xml_sec::key_manager::key_name_is_free;
 
 use super::errors::{self, check, here};
 use super::keyinfo::{XmlSecKeyInfoCtx, read_policy, xmlSecKeyInfoNodeRead};
@@ -23,7 +25,7 @@ use super::list::{
 };
 use super::policy;
 use super::transforms::zero_list;
-use super::tree::{XmlNode, nodes, xmlStrEqual};
+use super::tree::{XmlNode, nodes};
 use super::{contain, free, malloc};
 
 /// `XMLSEC_KEYINFO_FLAGS_LAX_KEY_SEARCH`.
@@ -851,7 +853,7 @@ pub(crate) unsafe extern "C" fn xmlSecSimpleKeysStoreAdoptKey(
                 return -1;
             }
             let object = (*(*store).id).name.cast();
-            if holds_name(list, (*key).name) {
+            if !name_is_free(list, key) {
                 errors::invalid_data(
                     here,
                     object,
@@ -868,24 +870,23 @@ pub(crate) unsafe extern "C" fn xmlSecSimpleKeysStoreAdoptKey(
     })
 }
 
-/// Whether a key in `list` has the name `name`; a key without a name shares
-/// it with none. The list itself is asked, since the caller may change it
-/// (`xmlSecSimpleKeysStoreGetKeys`).
+/// Whether the core admits `key` beside the keys of `list` by its name
+/// ([`key_name_is_free`]). The list itself gives the names, since the caller
+/// may change it (`xmlSecSimpleKeysStoreGetKeys`).
 ///
 /// # Safety
-/// `list` is a list of keys; `name` is null or NUL-terminated.
-unsafe fn holds_name(list: *mut XmlSecPtrList, name: *const u8) -> bool {
-    if name.is_null() {
-        return false;
-    }
-    // SAFETY: by the caller's contract.
+/// `list` is a list of keys; `key` is null or a key.
+unsafe fn name_is_free(list: *mut XmlSecPtrList, key: *const XmlSecKey) -> bool {
+    // SAFETY: by the caller's contract; a key's name is null or
+    // NUL-terminated.
     unsafe {
-        (0..xmlSecPtrListGetSize(list)).any(|pos| {
-            xmlSecPtrListGetItem(list, pos)
-                .cast::<XmlSecKey>()
-                .as_ref()
-                .is_some_and(|held| !held.name.is_null() && xmlStrEqual(held.name, name) != 0)
-        })
+        let name = |key: *const XmlSecKey| {
+            let name = key.as_ref()?.name;
+            (!name.is_null()).then(|| CStr::from_ptr(name.cast()))
+        };
+        let held = (0..xmlSecPtrListGetSize(list))
+            .map(|pos| name(xmlSecPtrListGetItem(list, pos).cast::<XmlSecKey>()));
+        key_name_is_free(held, name(key))
     }
 }
 

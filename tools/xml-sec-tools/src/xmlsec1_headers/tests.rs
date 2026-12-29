@@ -1,6 +1,6 @@
 use super::{
-    CALLER_NOTES, DOC_EDITS, HEADERS, Headers, LEDGER, TARGET, adapted, additions::complete,
-    declared_strings, differences, installed_build, render, write,
+    CALLER_NOTES, DOC_EDITS, HEADERS, Headers, LEDGER, TARGET, adapted, complete, declared_strings,
+    differences, installed_build, render, write,
 };
 use crate::test_support::read;
 use serde_json::{Value, json};
