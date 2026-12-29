@@ -182,7 +182,8 @@ be accepted even when every cryptographic signature is valid.
   historical output that `XMLSEC_DSIG_FLAGS_RELATIONSHIP_LEGACY`,
   `XMLSEC_TRANSFORMCTX_FLAGS_RELATIONSHIP_LEGACY` and `--relationship-legacy`
   select serializes the whole document here too, and takes only the whole
-  document, as libxmlsec1 master does.
+  document, as libxmlsec1 1.3.14 does. libxmlsec1 master removed that output
+  and its flags; this library keeps both.
 - A transform chain with the OPC Relationship transform must canonicalize its
   output next with inclusive C14N 1.0 (ISO/IEC 29500-2 sections 13.2.4.24 and
   13.2.4.4), in the C library as in a chain read from XML. libxmlsec1 accepts
@@ -228,6 +229,16 @@ be accepted even when every cryptographic signature is valid.
   `certificateIssuer` extension is rejected unless the extension is critical and
   the CRL is indirect (RFC 5280 section 5.3.3); master compares its names in any
   CRL.
+- A CRL signed by another certificate of the issuer, as after a CA key
+  rollover, is applied like in libxmlsec1 master, with one condition more: that
+  certificate is a trust anchor itself or its path ends in an anchor of the same
+  name as the signer's (RFC 5280 section 6.3.3 (f)). A CRL that no supplied
+  certificate signed is passed over; master fails when such a CRL comes from
+  `KeyInfo`.
+- `xmlSecCheckVersion` and the ABI compatible mode of `xmlSecCheckVersionExt`
+  accept a caller built against the same major and minor version and an equal or
+  lower subminor, as libxmlsec1 master does; 1.3.14 accepts only the same
+  version. They compare version numbers, not struct layouts.
 - SAML audience/recipient/replay and SOAP/XAdES application semantics remain
   caller responsibilities. The optional XAdES adapter currently delivers B-B,
   not complete timestamp or long-term validation levels.

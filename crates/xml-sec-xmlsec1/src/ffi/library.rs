@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::contain;
 use super::crypto::{xmlSecCryptoDLInit, xmlSecCryptoDLShutdown};
-use super::errors::{self, here, xmlSecErrorsInit, xmlSecErrorsShutdown};
+use super::errors::{self, check, here, xmlSecErrorsInit, xmlSecErrorsShutdown};
 use super::keysdata::{xmlSecKeyDataIdsInit, xmlSecKeyDataIdsShutdown};
 use super::transforms::io::{xmlSecIOInit, xmlSecIOShutdown};
 use super::transforms::{xmlSecTransformIdsInit, xmlSecTransformIdsShutdown};
@@ -262,7 +262,8 @@ pub(crate) unsafe extern "C" fn xmlSecPrintfOneString(tmpl: *const u8, text: *co
 
 /// `xmlSecCheckVersionExt`: 1 when the version `major.minor.subminor` a caller
 /// was built against is acceptable under `mode`, otherwise 0 with libxmlsec1's
-/// report.
+/// report: the same version, or for the ABI compatible mode the same major and
+/// minor version with a subminor not above the library's.
 ///
 /// As in libxmlsec1, only version numbers are compared. Two builds of one
 /// version can differ in struct layouts, which this does not detect: until the
@@ -279,6 +280,9 @@ pub(crate) unsafe extern "C" fn xmlSecCheckVersionExt(
     mode: c_int,
 ) -> c_int {
     contain(-1, || {
+        check!(major > 0, "xmlSecCheckVersionExt", c"major > 0", 0);
+        check!(minor >= 0, "xmlSecCheckVersionExt", c"minor >= 0", 0);
+        check!(subminor >= 0, "xmlSecCheckVersionExt", c"subminor >= 0", 0);
         let here = here!("xmlSecCheckVersionExt");
         let (our_major, our_minor, our_subminor) = VERSION;
         let refuse = |message: String| {
@@ -296,21 +300,19 @@ pub(crate) unsafe extern "C" fn xmlSecCheckVersionExt(
                 "library major version={our_major};required major version={major}"
             ));
         }
-        match mode {
-            // Struct layouts change between versions, so only the same version
-            // is ABI compatible; the report says `exact` for both modes.
-            VERSION_EXACT | VERSION_ABI_COMPATIBLE
-                if minor != our_minor || subminor != our_subminor =>
-            {
-                refuse(format!(
-                    "mode=exact;library minor version={our_minor};required minor version={minor};library subminor version={our_subminor};required subminor version={subminor}"
-                ))
-            }
-            VERSION_EXACT | VERSION_ABI_COMPATIBLE => 1,
+        let (name, accepted) = match mode {
+            VERSION_EXACT => ("exact", subminor == our_subminor),
+            VERSION_ABI_COMPATIBLE => ("abi compatible", subminor <= our_subminor),
             _ => {
                 errors::unsupported_enum(here, std::ptr::null(), "mode", mode);
-                0
+                return 0;
             }
+        };
+        if minor == our_minor && accepted {
+            return 1;
         }
+        refuse(format!(
+            "mode={name};library minor version={our_minor};required minor version={minor};library subminor version={our_subminor};required subminor version={subminor}"
+        ))
     })
 }

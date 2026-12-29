@@ -450,6 +450,9 @@ jobs:
           donors/xmlsec
           compatibility/libxmlsec1-behavior-rules.json
           compatibility/libxmlsec1-behavior.json
+      # The xmlsec1 command follows the release, so its runner scripts do.
+      - name: Check native CLI upstream fixture snapshot
+        run: cargo run --quiet -p xml-sec-tools -- donor-fixtures --cli --check
       - uses: ./.github/actions/xmlsec-oracle-cache
         with:
           profile: modern
@@ -510,8 +513,8 @@ jobs:
   # against the main heads of every oracle (libxmlsec1, libxslt, OpenSSL), so
   # an upstream change shows here before it reaches a release. The
   # libxmlsec1-compatible library follows master's behavior and offers the
-  # public functions master adds: its programs, the CLI fixture snapshot and
-  # the master side of the ledgers and the binary baseline are checked here.
+  # public functions master adds: its programs and the master side of the
+  # ledgers and the binary baseline are checked here.
   # Each check runs whatever an earlier one reported, so one drift does not
   # hide another.
   upstream-master:
@@ -556,9 +559,6 @@ jobs:
         uses: ./.github/actions/apt-packages
         with:
           packages: autoconf automake build-essential curl libltdl-dev libssl-dev libtool libxml2-dev libxslt1-dev perl pkg-config cmake zlib1g-dev liblzma-dev
-      - name: Check native CLI upstream fixture snapshot
-        if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
-        run: cargo run --quiet -p xml-sec-tools -- donor-fixtures --cli --check
       - name: Check the libxmlsec1 declaration ledger
         if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
         run: >-

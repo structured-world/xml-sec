@@ -126,45 +126,6 @@ extern "C" {
 #  endif /* defined(XMLSEC_WINDOWS) */
 #endif /* !defined(XMLSEC_EXPORT_VAR) */
 
-/* Declared in this header since libxmlsec1 1.4; the 1.3 declarations above
- * and in the other headers stay as they are. */
-#if !defined(XMLSEC_DEPRECATED)
-#if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)
-#if defined(__GNUC__) || defined(__clang__)
-# define XMLSEC_DEPRECATED __attribute__((deprecated))
-#elif defined(_MSC_VER)
-# define XMLSEC_DEPRECATED __declspec(deprecated)
-#else
-# define XMLSEC_DEPRECATED
-#endif /* if defined(__GNUC__) || defined(__clang__) */
-#else
-# define XMLSEC_DEPRECATED
-#endif /* if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO) */
-#endif /* if !defined(XMLSEC_DEPRECATED) */
-#ifndef XMLSEC_ATTRIBUTE_UNUSED
-#if defined(__GNUC__) || defined(__clang__)
-#define XMLSEC_ATTRIBUTE_UNUSED __attribute__((unused))
-#else
-#define XMLSEC_ATTRIBUTE_UNUSED
-#endif /* if defined(__GNUC__) || defined(__clang__) */
-#endif /* ifndef XMLSEC_ATTRIBUTE_UNUSED */
-#ifndef XMLSEC_DEPRECATED_MEMBER
-#if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)
-#if (__GNUC__ * 100 + __GNUC_MINOR__) >= 301
-# define XMLSEC_DEPRECATED_MEMBER __attribute__((deprecated))
-#elif defined(__clang__)
-# define XMLSEC_DEPRECATED_MEMBER __attribute__((deprecated))
-#else
-# define XMLSEC_DEPRECATED_MEMBER
-#endif /* if (__GNUC__ * 100 + __GNUC_MINOR__) >= 301 */
-#else
-# define XMLSEC_DEPRECATED_MEMBER
-#endif /* if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO) */
-#endif /* ifndef XMLSEC_DEPRECATED_MEMBER */
-#ifndef XMLSEC_UNREFERENCED
-#define XMLSEC_UNREFERENCED(param) ((void)(param))
-#endif /* ifndef XMLSEC_UNREFERENCED */
-
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */

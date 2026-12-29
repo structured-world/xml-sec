@@ -103,9 +103,55 @@ fn repeated_init_and_shutdown_change_nothing() {
     }
 }
 
-/// Both modes accept only this version: struct layouts change between
-/// versions, so a caller built against an older one is refused too. An unknown
-/// mode is refused.
+/// The messages of the reports received, in order.
+static MESSAGES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+unsafe extern "C" fn record_message(
+    _file: *const c_char,
+    _line: c_int,
+    _func: *const c_char,
+    _object: *const c_char,
+    _subject: *const c_char,
+    _reason: c_int,
+    message: *const c_char,
+) {
+    // SAFETY: the version check reports a NUL-terminated message.
+    let message = unsafe { CStr::from_ptr(message) }
+        .to_string_lossy()
+        .into_owned();
+    MESSAGES.lock().expect("messages").push(message);
+}
+
+/// A refusal names the mode that refused, as libxmlsec1's does: a caller that
+/// only needs a compatible library must not be told it needs an exact one.
+#[test]
+fn a_refused_version_names_its_mode() {
+    own_process();
+    let (major, minor, subminor) = crate::ffi::version::VERSION;
+    // SAFETY: the callback has the callback's signature; the version check
+    // takes any numbers.
+    unsafe {
+        xmlSecErrorsSetCallback(Some(record_message as ErrorsCallback));
+        for mode in [0, 1] {
+            assert_eq!(xmlSecCheckVersionExt(major, minor, subminor + 1, mode), 0);
+        }
+    }
+    let versions = format!(
+        "library minor version={minor};required minor version={minor};library subminor version={subminor};required subminor version={}",
+        subminor + 1
+    );
+    assert_eq!(
+        *MESSAGES.lock().expect("messages"),
+        [
+            format!("mode=exact;{versions}"),
+            format!("mode=abi compatible;{versions}"),
+        ]
+    );
+}
+
+/// Both modes refuse another major or minor version and a caller newer than
+/// the library; a caller built against an older subminor passes the ABI
+/// compatible mode alone. A negative number and an unknown mode are refused.
 #[test]
 fn version_check_follows_libxmlsec1() {
     let (major, minor, subminor) = crate::ffi::version::VERSION;
@@ -113,14 +159,21 @@ fn version_check_follows_libxmlsec1() {
     unsafe {
         for mode in [0, 1] {
             assert_eq!(xmlSecCheckVersionExt(major, minor, subminor, mode), 1);
+            for older in 0..subminor {
+                assert_eq!(
+                    xmlSecCheckVersionExt(major, minor, older, mode),
+                    mode,
+                    "{major}.{minor}.{older} in mode {mode}"
+                );
+            }
             for (major, minor, subminor) in [
-                (major, minor, subminor - 1),
                 (major, minor, subminor + 1),
                 (major, minor, -1),
                 (major, minor - 1, subminor),
                 (major, minor + 1, subminor),
                 (major, -1, subminor),
                 (major + 1, minor, subminor),
+                (0, minor, subminor),
             ] {
                 assert_eq!(
                     xmlSecCheckVersionExt(major, minor, subminor, mode),

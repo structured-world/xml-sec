@@ -10,6 +10,10 @@ use structured_pkix::Certificate;
 use super::x509::X509ChainError;
 use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
 
+mod crl_issuer;
+use crl_issuer::CrlAuthority;
+pub(crate) use crl_issuer::CrlEvidence;
+
 /// A certificate path's source bytes; display projections are not authority.
 /// Both parsed public data and private borrowed pools use this same view.
 pub(crate) trait X509DataSource {
@@ -553,15 +557,19 @@ pub(crate) fn test_utc_facts() -> structured_pkix::temporal::LeapTable<'static> 
 /// Consume only original sources and the already authenticated leaf-first path.
 pub(crate) fn verify_crls<'a>(
     path: &[&'a Certificate<'a>],
-    embedded: &'a [Vec<u8>],
-    additional: &'a [Vec<u8>],
+    evidence: &CrlEvidence<'a>,
     options: &super::x509::X509ChainOptions<'_>,
     provider: &dyn crate::provider::CryptoProvider,
     session: &'a CertificateSession,
 ) -> Result<(), X509ChainError> {
     use structured_pkix::path::EffectiveKey;
 
-    if embedded.is_empty() && additional.is_empty() {
+    let &CrlEvidence {
+        embedded,
+        additional,
+        ..
+    } = evidence;
+    if !CrlEvidence::applies(embedded, additional, options) {
         return Ok(());
     }
     let Some(&anchor) = path.last() else {
@@ -574,6 +582,13 @@ pub(crate) fn verify_crls<'a>(
         allowed: options.certificate_signature_algorithms,
         edges: Some(session.edges()),
     };
+    let authority = CrlAuthority {
+        evidence,
+        anchor,
+        options,
+        verifier: &verifier,
+        session,
+    };
     let now = options.verification_time.into();
     let mut issuer_key = EffectiveKey::standing(anchor.tbs().public_key());
     // RFC 5280 §6.1.4: project effective parameters once from the validated
@@ -583,7 +598,7 @@ pub(crate) fn verify_crls<'a>(
         let issuer = path[position + 1];
         let target = path[position];
         let mut reasons = structured_pkix::crl::Reasons::NONE;
-        let lists = authenticated_crls(&crls, issuer, issuer_key, position, &verifier, session)?;
+        let lists = authenticated_crls(&crls, issuer, issuer_key, position, &authority)?;
         // An issuing certificate under the chain model answers for the
         // issuance of the certificate below it.
         let issuance = match (options.validity_model, position.checked_sub(1)) {
@@ -646,18 +661,17 @@ struct AuthenticatedCrl<'r, 'a> {
     bound: Cell<bool>,
 }
 
-/// The supplied lists of `issuer` that its key authenticates. A same-name list
-/// of another key is skipped; a list naming this key must verify.
+/// The supplied lists of `issuer` that its key, or another certified key of the
+/// same issuer, authenticates. A same-name list of an unknown key is skipped; a
+/// list naming this key must verify.
 fn authenticated_crls<'r, 'a>(
     crls: &'r [structured_pkix::crl::CertificateList<'a>],
-    issuer: &'r Certificate<'a>,
+    issuer: &'a Certificate<'a>,
     issuer_key: structured_pkix::path::EffectiveKey<'a>,
     position: usize,
-    verifier: &ProviderVerifier<'_>,
-    session: &'r CertificateSession,
+    authority: &CrlAuthority<'_, 'a>,
 ) -> Result<OwnedVec<AuthenticatedCrl<'r, 'a>>, X509ChainError> {
-    use structured_pkix::crl::{Authentication, AuthenticationFailure};
-    use structured_pkix::error::CallbackError;
+    let session = authority.session;
     let execution = session.memory();
     let mut lists = execution.vector();
     for (index, crl) in crls.iter().enumerate() {
@@ -669,31 +683,9 @@ fn authenticated_crls<'r, 'a>(
         {
             continue;
         }
-        let identified = match crl_key_identifier_match(crl, issuer, session)? {
-            KeyIdentifierMatch::Mismatch => continue,
-            KeyIdentifierMatch::Identified => true,
-            KeyIdentifierMatch::Unidentified => false,
-        };
-        let proof = crl
-            .authenticate(issuer, issuer_key, verifier, execution)
-            .map_err(|error| match error {
-                CallbackError::Processing(error) => session.error(error),
-                CallbackError::Callback(error) => error,
-            })?;
-        let proof = match proof {
-            Authentication::Authenticated(proof) => proof,
-            Authentication::Rejected(AuthenticationFailure::KeyUsage) => {
-                return Err(X509ChainError::InvalidKeyUsage {
-                    position: position + 1,
-                    required: "cRLSign",
-                });
-            }
-            Authentication::Rejected(AuthenticationFailure::Signature) if !identified => {
-                continue;
-            }
-            Authentication::Rejected(_) | Authentication::Unsupported => {
-                return Err(X509ChainError::InvalidCrl(index));
-            }
+        let Some(proof) = authority.authenticate((index, crl), issuer, issuer_key, position)?
+        else {
+            continue;
         };
         validate_crl_serials(crl, session)?;
         let delta = crl

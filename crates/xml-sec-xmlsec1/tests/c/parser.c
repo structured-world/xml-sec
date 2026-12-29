@@ -47,6 +47,7 @@ static const char rels[] =
 /* A part whose historical output differs from the 2012 edition's: white
  * space, a comment, an instruction, a foreign element and a foreign first
  * declaration. */
+#if XS_RELEASE_API
 static const char historicalRels[] =
     "<?xml version='1.0'?>\n"
     "<Relationships xmlns:f='urn:f' xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>\n"
@@ -56,6 +57,7 @@ static const char historicalRels[] =
     "  <Relationship Id='rId3' Type='urn:t:c' Target='c.xml'/>\n"
     "  <Relationship Id='rId1' Type='urn:t:a' Target='a.xml' TargetMode='External'/>\n"
     "</Relationships>\n";
+#endif
 
 static const char transforms[] =
     "<t:Transforms xmlns:t='http://www.w3.org/2000/09/xmldsig#'>"
@@ -153,10 +155,12 @@ int main(void) {
     xmlSecTransformCtxDestroy(ctx);
 
     /* XMLSEC_TRANSFORMCTX_FLAGS_RELATIONSHIP_LEGACY: the historical output
-     * of the whole document, written from it as parsed. */
+     * of the whole document, written from it as parsed. Master removed it. */
+#if XS_RELEASE_API
     {
         xmlDocPtr historicalDoc =
             xsReadMemory(historicalRels, (int)strlen(historicalRels), "rels.xml", NULL, 0);
+        XS_RELEASE_BEGIN();
         ctx = xmlSecTransformCtxCreate();
         ctx->flags |= XMLSEC_TRANSFORMCTX_FLAGS_RELATIONSHIP_LEGACY;
         ret = xmlSecTransformCtxNodesListRead(ctx, xsDocGetRootElement(transformsDoc), xmlSecTransformUsageDSigTransform);
@@ -193,7 +197,9 @@ int main(void) {
         xmlSecNodeSetDestroy(nodes);
         xmlSecTransformCtxDestroy(ctx);
         xsFreeDoc(historicalDoc);
+        XS_RELEASE_END();
     }
+#endif
 
     printf("object sizes: %d %d\n",
            xmlSecTransformXmlParserId->objSize == sizeof(xmlSecTransform) + sizeof(void *),

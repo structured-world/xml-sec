@@ -2,17 +2,17 @@
 
 use xml_sec_libxml2::ffi::tree::{
     xsDocGetRootElement, xsFreeDoc, xsFreeNode, xsGetID, xsHasProp, xsNewDocNode, xsNewDocText,
-    xsUnlinkNode,
+    xsNodeGetChildren, xsUnlinkNode,
 };
 
-use super::super::xmlSecCheckNodeName;
+use super::super::{xmlSecCheckNodeName, xmlSecGetNodeNsHref};
 use super::{
     xmlSecAddChild, xmlSecAddChildNode, xmlSecAddNextSibling, xmlSecAddPrevSibling,
     xmlSecEnsureEmptyChild, xmlSecReplaceContent, xmlSecReplaceContentAndReturn,
     xmlSecReplaceNodeAndReturn, xmlSecReplaceNodeBufferAndReturn,
 };
 use crate::ffi::parser::xmlSecParseMemory;
-use crate::ffi::tree::{XmlNode, nodes};
+use crate::ffi::tree::{XmlNode, nodes, xmlStrEqual};
 
 #[test]
 fn ids_are_registered_from_the_document_node_as_from_null() {
@@ -29,6 +29,42 @@ fn ids_are_registered_from_the_document_node_as_from_null() {
             0
         );
         assert_eq!(xsGetID(doc, c"a".as_ptr().cast()), xsDocGetRootElement(doc));
+        xsFreeDoc(doc);
+    }
+}
+
+#[test]
+fn only_an_element_takes_the_default_namespace() {
+    // An unprefixed attribute, a comment or a text inside an element with a
+    // default namespace belongs to no namespace (Namespaces in XML 1.0
+    // section 6.2), so none of them matches a qualified name.
+    let xml = "<r xmlns=\"urn:d\" a=\"1\">t<!--c--></r>";
+    let namespace = c"urn:d".as_ptr().cast::<u8>();
+    // SAFETY: handles are validated by each call; the strings are
+    // NUL-terminated and the document is freed once.
+    unsafe {
+        let doc = xmlSecParseMemory(xml.as_ptr(), xml.len(), 1);
+        assert!(!doc.is_null(), "the document parses");
+        let root = xsDocGetRootElement(doc);
+        assert_eq!(xmlStrEqual(xmlSecGetNodeNsHref(root), namespace), 1);
+        let attribute = xsHasProp(root, c"a".as_ptr().cast());
+        assert!(!attribute.is_null());
+        let text = xsNodeGetChildren(root);
+        let comment = nodes::next(text);
+        for node in [attribute.cast(), text, comment, doc.cast()] {
+            assert!(!node.is_null());
+            assert!(
+                xmlSecGetNodeNsHref(node).is_null(),
+                "{:?}",
+                nodes::kind(node)
+            );
+        }
+        let name = nodes::name(comment).expect("a comment's name");
+        let name = std::ffi::CString::new(name).expect("a name without NUL");
+        assert_eq!(
+            xmlSecCheckNodeName(comment, name.as_ptr().cast(), namespace),
+            0
+        );
         xsFreeDoc(doc);
     }
 }

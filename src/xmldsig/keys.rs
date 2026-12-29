@@ -1484,6 +1484,7 @@ impl DefaultKeyResolver {
         Ok(verify_x509_certificate_chain_in_session(
             info,
             &options,
+            trust.max_x509_candidate_paths,
             provider,
             &self.config.crls,
             &budget.certificates,
@@ -1615,7 +1616,6 @@ impl DefaultKeyResolver {
             .read_sources(available.certificates.iter().copied())
             .map_err(|error| build_error(X509ChainBuildError::from(error)))?;
         let candidates = build_x509_certificate_paths_to_trusted_prefix_in(
-            available,
             &sources,
             signing_index,
             trusted_prefix_len,
@@ -1634,21 +1634,23 @@ impl DefaultKeyResolver {
         }
         let options = self.x509_chain_options(trust, budget)?;
         // The configured anchors lead the pool, already read with it.
-        let anchors = &sources[..trusted_prefix_len];
+        let (anchors, others) = sources.split_at(trusted_prefix_len);
+        let crls = super::pkix::CrlEvidence::new(
+            (available.crls, &self.config.crls),
+            anchors,
+            others.iter(),
+            trust.max_x509_candidate_paths,
+            &options,
+            certificates,
+        )?;
         let mut first_error = None;
         let mut valid_path_without_selector_match = false;
         for candidate in candidates {
             let path = read_path(&sources, &candidate, certificates)?;
             available.certificate_chain = candidate;
-            let validated = verify_read_x509_chain(
-                &path,
-                anchors,
-                available.crls(),
-                &options,
-                (provider, certificates),
-                &self.config.crls,
-            )
-            .map_err(KeyResolutionError::from);
+            let validated =
+                verify_read_x509_chain(&path, anchors, &crls, &options, (provider, certificates))
+                    .map_err(KeyResolutionError::from);
             match validated {
                 Ok(effective_key) => {
                     if match selectors {
@@ -4932,21 +4934,14 @@ mod tests {
         )
     }
 
-    #[test]
-    fn path_resource_failure_overrides_an_earlier_semantic_rejection() {
-        // An alternative failing application purpose must not mask later
-        // exhaustion of the one operation account as another semantic refusal.
-        let mut available = purpose_branch_certificates();
-        let resolver = DefaultKeyResolver::new(KeyResolverConfig {
-            trusted_certs: vec![available.certificates[0].clone()],
-            ..KeyResolverConfig::default()
-        });
-        let mut trust = chain_policy();
-        trust.allowed_extended_key_usages =
-            BTreeSet::from([crate::policy::ExtendedKeyPurpose::CodeSigning]);
-        // Measure the work the resolver spends up to the end of the first
-        // candidate, as it spends it: the pool and anchors read once,
-        // discovery, then the first path's validation.
+    /// The work the resolver spends on `available` up to the end of the first
+    /// candidate path, as it spends it: the pool and anchors read once,
+    /// discovery, then that path's validation, which refuses its purpose.
+    fn work_to_the_first_refused_path(
+        available: &X509DataInfo,
+        resolver: &DefaultKeyResolver,
+        trust: &crate::policy::KeyTrustPolicy,
+    ) -> usize {
         let measured =
             super::super::pkix::CertificateSession::new(&crate::policy::ResourcePolicy::default());
         let mut pool = BorrowedX509Pool::new(&available.crls, &measured);
@@ -4958,7 +4953,6 @@ mod tests {
             .read_sources(pool.certificates.iter().copied())
             .expect("read pool");
         let candidates = super::super::parse::build_x509_certificate_paths_to_trusted_prefix_in(
-            &pool,
             &sources,
             3,
             1,
@@ -4977,28 +4971,50 @@ mod tests {
             [3, 2, 0],
             "purpose-restricted path must be tried first"
         );
-        available.certificate_chain = candidates[0].to_vec();
         let measured_budget = InspectedKeyCandidateBudget::with_ingestion(
             &crate::policy::VerificationPolicy::default(),
             &measured,
             None,
         );
         let options = resolver
-            .x509_chain_options(&trust, &measured_budget)
+            .x509_chain_options(trust, &measured_budget)
             .expect("chain options");
         let path = read_path(&sources, &candidates[0], &measured).expect("first path");
+        let crls = super::super::pkix::CrlEvidence::new(
+            (pool.crls, &resolver.config.crls),
+            &sources[..1],
+            sources[1..].iter(),
+            trust.max_x509_candidate_paths,
+            &options,
+            &measured,
+        )
+        .expect("no list to apply");
         assert!(matches!(
             verify_read_x509_chain(
                 &path,
                 &sources[..1],
-                pool.crls(),
+                &crls,
                 &options,
                 (crate::provider::default_provider(), &measured),
-                &resolver.config.crls,
             ),
             Err(super::super::X509ChainError::InvalidKeyUsage { position: 1, .. })
         ));
-        let maximum = measured.memory().work_used() + 1;
+        measured.memory().work_used()
+    }
+
+    #[test]
+    fn path_resource_failure_overrides_an_earlier_semantic_rejection() {
+        // An alternative failing application purpose must not mask later
+        // exhaustion of the one operation account as another semantic refusal.
+        let available = purpose_branch_certificates();
+        let resolver = DefaultKeyResolver::new(KeyResolverConfig {
+            trusted_certs: vec![available.certificates[0].clone()],
+            ..KeyResolverConfig::default()
+        });
+        let mut trust = chain_policy();
+        trust.allowed_extended_key_usages =
+            BTreeSet::from([crate::policy::ExtendedKeyPurpose::CodeSigning]);
+        let maximum = work_to_the_first_refused_path(&available, &resolver, &trust) + 1;
         let resources = crate::policy::ResourcePolicy {
             max_x509_work: maximum,
             ..Default::default()

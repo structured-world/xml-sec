@@ -105,6 +105,38 @@ pub(crate) const NOT_OFFERED: [(&str, &str); 8] = [
     ),
 ];
 
+/// The header libxmlsec1 master renamed `exports.h` to. The library keeps the
+/// release's header, which this one includes, so that a source written for
+/// either finds the macros under its name; what master declares there and the
+/// release nowhere is added to it from the ledger ([`complete`]).
+pub(crate) const PLATFORMS_HEADER: (&str, &str) = (
+    "platforms.h",
+    "/* The platform macros under the name libxmlsec1 1.4 gives their header, and
+ * the ones it added. */
+#ifndef XMLSEC_PLATFORMS_H
+#define XMLSEC_PLATFORMS_H
+
+#include <xmlsec/exports.h>
+
+#ifdef __cplusplus
+extern \"C\" {
+#endif /* __cplusplus */
+
+#ifdef __cplusplus
+}
+#endif /* __cplusplus */
+
+#endif /* XMLSEC_PLATFORMS_H */
+",
+);
+
+/// The include of the release's `exports.h`, and the one `xmlsec.h` takes in
+/// its place, as master's does.
+const PLATFORMS_INCLUDE: (&str, &str) = (
+    "#include <xmlsec/exports.h>\n",
+    "#include <xmlsec/platforms.h>\n",
+);
+
 /// The include that replaces libxml2's headers.
 const TREE_INCLUDE: &str = "#include <xs_tree.h>";
 /// The include that replaces libxslt's headers: the security preferences
@@ -172,15 +204,15 @@ pub(crate) const DOC_EDITS: [(&str, &str); 32] = [
     ),
     (
         " * @brief Checks if the loaded library version is ABI compatible.",
-        " * @brief Checks if the loaded library version is the caller's.",
+        " * @brief Checks if the loaded library has the caller's minor version, at the same or a later subminor.",
     ),
     (
         " * @details Macro. Returns 1 if the loaded xmlsec library version is ABI compatible with",
-        " * @details Macro. Compares version numbers only, not struct layouts: rebuild the caller with the library it runs against. Returns 1 if the loaded xmlsec library version is the same as",
+        " * @details Macro. Compares version numbers only, not struct layouts: rebuild the caller with the library it runs against. Returns 1 if the loaded xmlsec library has the major and minor version, and at least the subminor version, of",
     ),
     (
         "    xmlSecCheckVersionABICompatible  /**< the version should be ABI compatible. */",
-        "    xmlSecCheckVersionABICompatible  /**< the version should match exactly; struct layouts are not compared. */",
+        "    xmlSecCheckVersionABICompatible  /**< the major and minor versions should match exactly and the library subminor version should be greater than or equal to the required one; struct layouts are not compared. */",
     ),
     (
         " * changed at compile time or at runtime by setting the flags field of the",
@@ -584,8 +616,14 @@ pub(crate) fn shipped(source: &Path, ledger: &Value) -> Result<Headers, Failure>
         let path = source.join(header);
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("read {}: {error}", path.display()))?;
-        headers.insert(header.to_owned(), adapted(&text));
+        let mut text = adapted(&text);
+        if header == "xmlsec.h" {
+            text = text.replacen(PLATFORMS_INCLUDE.0, PLATFORMS_INCLUDE.1, 1);
+        }
+        headers.insert(header.to_owned(), text);
     }
+    let (platforms, text) = PLATFORMS_HEADER;
+    headers.insert(platforms.to_owned(), text.to_owned());
     complete(&mut headers, ledger)?;
     Ok(headers)
 }
@@ -668,9 +706,12 @@ pub(crate) fn complete(headers: &mut Headers, ledger: &Value) -> Result<(), Stri
         }
     }
     for (item, header) in of_kind("macro").chain(of_kind("export-function")) {
+        let released = release_header(items, item);
         if header == "version.h"
             || !followed(ledger, item)
-            || release_header(items, item) == Some(header)
+            || released == Some(header)
+            || item["name"] == include_guard(header)
+            || (header == PLATFORMS_HEADER.0 && released == Some("exports.h"))
         {
             continue;
         }
@@ -739,12 +780,14 @@ fn followed(ledger: &Value, item: &Value) -> bool {
         .is_some_and(|name| ledger["divergences"][name]["followed"] == true)
 }
 
+/// The macro libxmlsec1 guards `header` against a second inclusion with.
+fn include_guard(header: &str) -> String {
+    format!("XMLSEC_{}", header.replace('.', "_").to_ascii_uppercase())
+}
+
 /// The branches `item` stands in, without the include guard of `header`.
 fn conditions<'a>(item: &'a Value, header: &str) -> Result<Vec<&'a str>, String> {
-    let guard = format!(
-        "#ifndef XMLSEC_{}",
-        header.replace('.', "_").to_ascii_uppercase()
-    );
+    let guard = format!("#ifndef {}", include_guard(header));
     item["conditions"]
         .as_array()
         .into_iter()
@@ -875,16 +918,20 @@ fn change_branch(block: &mut String, from: &[&str], to: &[&str]) {
 
 /// Orders branches so that each `#if` is written once: what stands outside a
 /// branch before what stands in it, and an `#if` nested in a branch before
-/// the `#elif` or `#else` that ends the branch.
+/// the `#elif` or `#else` that ends the branch. A branch that repeats the
+/// test of one around it is a fallback for what the others in there left
+/// undefined, so it stands after them.
 fn by_branch(a: &Addition<'_>, b: &Addition<'_>) -> Ordering {
-    let key = |condition: &&str| {
-        let directive = directive(condition);
-        (!directive.starts_with("if"), directive.to_owned())
-    };
-    a.conditions
-        .iter()
-        .map(key)
-        .cmp(b.conditions.iter().map(key))
+    fn keys<'k>(conditions: &'k [&str]) -> impl Iterator<Item = (bool, bool, &'k str)> {
+        conditions.iter().enumerate().map(|(index, condition)| {
+            let own = directive(condition);
+            let repeats = conditions[..index]
+                .iter()
+                .any(|outer| directive(outer) == own);
+            (!own.starts_with("if"), repeats, own)
+        })
+    }
+    keys(&a.conditions).cmp(keys(&b.conditions))
 }
 
 pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure> {

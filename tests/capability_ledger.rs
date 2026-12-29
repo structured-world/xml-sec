@@ -229,12 +229,12 @@ fn complete_surface_categories_are_stable() {
             ("cli-option", 85),
             ("deprecated-api", 28),
             ("enum", 15),
-            ("export-function", 858),
+            ("export-function", 859),
             ("export-variable", 422),
-            ("header", 58),
+            ("header", 59),
             ("internal-export", 69),
             ("key-format", 11),
-            ("macro", 1_694),
+            ("macro", 1_715),
             ("registry", 21),
             ("struct-layout", 25),
             ("test-family", 29),
@@ -351,10 +351,14 @@ fn header_declarations(headers: &str) -> Vec<String> {
 
 /// A declaration with its formatting, its parameter names (which change no
 /// prototype) and master's deprecation marker removed, for comparing what it
-/// declares. A name in parentheses, which keeps a macro of the same name from
+/// declares. The `printf` attribute of `xmlSecError` has one spelling, the
+/// release's, whose macro names the same two parameters as master's. A name in parentheses, which keeps a macro of the same name from
 /// expanding, is the plain name.
 fn normalized_declaration(text: &str) -> String {
-    let mut compact = compact_declaration(text);
+    let mut compact = compact_declaration(&text.replace(
+        "XMLSEC_PRINTF_ATTRIBUTE(7, 8)",
+        "XMLSEC_ERRORS_PRINTF_ATTRIBUTE",
+    ));
     if let Some((head, rest)) = compact.split_once('(')
         && let Some((name, tail)) = rest.split_once(")(")
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -1640,17 +1644,22 @@ fn conditional_macro_variants_and_class_ids_are_complete() {
         .iter()
         .filter(|item| item.kind == "macro" && item.name == "XMLSEC_EXPORT")
         .collect();
-    assert_eq!(export_variants.len(), 6);
-    assert!(
-        export_variants
+    // Each build defines them in its own header, master also without the
+    // visibility attribute.
+    for (build, count) in [("release", 6), ("master", 7)] {
+        let variants: Vec<_> = export_variants
             .iter()
-            .any(|item| item.detail.contains("dllexport"))
-    );
-    assert!(
-        export_variants
-            .iter()
-            .any(|item| item.detail.contains("dllimport"))
-    );
+            .filter(|item| item.only_in.as_deref() == Some(build))
+            .collect();
+        assert_eq!(variants.len(), count, "{build}");
+        for storage in ["dllexport", "dllimport"] {
+            assert!(
+                variants.iter().any(|item| item.detail.contains(storage)),
+                "{build}: {storage}"
+            );
+        }
+    }
+    assert_eq!(export_variants.len(), 13, "no variant belongs to both");
 
     for macro_item in ledger.items.iter().filter(|item| {
         item.kind == "macro"

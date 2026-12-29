@@ -46,8 +46,9 @@ static void check_version(const char *what, int major, int minor, int subminor,
                  "library major version=%d;required major version=%d", XMLSEC_VERSION_MAJOR, major);
     } else {
         snprintf(version_report, sizeof(version_report),
-                 "mode=exact;library minor version=%d;required minor version=%d;"
+                 "mode=%s;library minor version=%d;required minor version=%d;"
                  "library subminor version=%d;required subminor version=%d",
+                 mode == xmlSecCheckVersionExactMatch ? "exact" : "abi compatible",
                  XMLSEC_VERSION_MINOR, minor, XMLSEC_VERSION_SUBMINOR, subminor);
     }
     printf("%s: %d\n", what, xmlSecCheckVersionExt(major, minor, subminor, mode));
@@ -102,10 +103,20 @@ int main(void) {
     /* The reports of a failed check name the library's version. */
     check_version("other subminor exact", XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR,
                   XMLSEC_VERSION_SUBMINOR + 1, xmlSecCheckVersionExactMatch);
-    check_version("other subminor abi", XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR,
-                  XMLSEC_VERSION_SUBMINOR + 1, xmlSecCheckVersionABICompatible);
-    check_version("newer minor abi", XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR + 1, 0,
-                  xmlSecCheckVersionABICompatible);
+    /* The release reports the exact mode for both and takes a negative number
+     * for another version. */
+    if(XS_MASTER_BEHAVIOR) {
+        XS_MASTER_BEGIN();
+        check_version("other subminor abi", XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR,
+                      XMLSEC_VERSION_SUBMINOR + 1, xmlSecCheckVersionABICompatible);
+        check_version("newer minor abi", XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR + 1, 0,
+                      xmlSecCheckVersionABICompatible);
+        check_version("no major", 0, 0, 0, xmlSecCheckVersionExactMatch);
+        check_version("negative minor", XMLSEC_VERSION_MAJOR, -1, 0, xmlSecCheckVersionExactMatch);
+        check_version("negative subminor", XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR, -1,
+                      xmlSecCheckVersionABICompatible);
+        XS_MASTER_END();
+    }
     check_version("other major", XMLSEC_VERSION_MAJOR + 1, 0, 0, xmlSecCheckVersionABICompatible);
     printf("strlen: %d %d\n", (int)xmlSecStrlen(BAD_CAST "abc"), (int)xmlSecStrlen(NULL));
 

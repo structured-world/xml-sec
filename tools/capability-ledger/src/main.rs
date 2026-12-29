@@ -1532,7 +1532,6 @@ fn render_configured_header(template: &str, configure: &str) -> Result<String, S
         "XMLSEC_VERSION_SUBMINOR=$(echo $PACKAGE_VERSION | cut -d. -f3)",
         "XMLSEC_VERSION=\"$PACKAGE_VERSION\"",
         "XMLSEC_VERSION_CURRENT=$((10000 * XMLSEC_VERSION_MAJOR + 100 * XMLSEC_VERSION_MINOR + XMLSEC_VERSION_SUBMINOR))",
-        "XMLSEC_VERSION_INFO=\"${XMLSEC_VERSION_CURRENT}:0:0\"",
     ] {
         if !configure.contains(required) {
             return Err(format!(
@@ -1540,6 +1539,17 @@ fn render_configured_header(template: &str, configure: &str) -> Result<String, S
             ));
         }
     }
+
+    // The libtool age: the release has none, master counts its subminors.
+    let age = if configure.contains("XMLSEC_VERSION_INFO=\"${XMLSEC_VERSION_CURRENT}:0:0\"") {
+        0
+    } else if configure
+        .contains("XMLSEC_VERSION_INFO=\"${XMLSEC_VERSION_CURRENT}:0:${XMLSEC_VERSION_SUBMINOR}\"")
+    {
+        subminor
+    } else {
+        return Err("configure.ac has no known XMLSEC_VERSION_INFO rule".to_owned());
+    };
 
     let semantic_version = format!("{major}.{minor}.{subminor}");
     let version_current = major
@@ -1551,7 +1561,7 @@ fn render_configured_header(template: &str, configure: &str) -> Result<String, S
         })
         .and_then(|value| value.checked_add(subminor))
         .ok_or("configured version info exceeds u32")?;
-    let version_info = format!("{version_current}:0:0");
+    let version_info = format!("{version_current}:0:{age}");
     let substitutions = [
         ("@XMLSEC_VERSION@", semantic_version.as_str()),
         (
