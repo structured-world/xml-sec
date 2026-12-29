@@ -5,11 +5,16 @@ use core::{
     ops::Range,
 };
 
+use self::scopes::NamespaceScopes;
+pub(super) use self::scopes::{Bindings, NamespaceData, NamespaceSet, OpenScope};
 use super::storage::{Native, Storage, Values};
 use super::{ParseError, ParsingOptions, XmlBackend};
 
 #[cfg(all(feature = "xml-backend-roxmltree", feature = "xml-backend-xmloxide"))]
 pub(super) mod comparison;
+#[cfg(test)]
+mod namespace_tests;
+mod scopes;
 
 const XML_NAMESPACE_URI: &str = "http://www.w3.org/XML/1998/namespace";
 
@@ -65,25 +70,11 @@ pub(super) struct NodeData<S: Storage = Native> {
     pub(super) xpath_start: u32,
 }
 
-/// One in-scope binding list in the document's table. An element without its
-/// own declarations shares its parent's list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct NamespaceSet(u32);
-
-impl NamespaceSet {
-    /// No bindings; every document's first table entry.
-    pub(super) const EMPTY: Self = Self(0);
-
-    fn index(self) -> usize {
-        self.0 as usize
-    }
-}
-
 pub(super) enum NodeKind<S: Storage = Native> {
     Root,
     Element {
         name: S::Text,
-        namespace: Option<S::Text>,
+        namespace: Option<S::SharedText>,
         prefix: Option<S::Text>,
         attributes: S::Values<AttributeData<S>>,
         namespaces: NamespaceSet,
@@ -98,7 +89,7 @@ pub(super) enum NodeKind<S: Storage = Native> {
 
 pub(super) struct AttributeData<S: Storage = Native> {
     pub(super) name: S::Text,
-    pub(super) namespace: Option<S::Text>,
+    pub(super) namespace: Option<S::SharedText>,
     pub(super) prefix: Option<S::Text>,
     pub(super) value: S::Text,
     pub(super) is_id: bool,
@@ -114,11 +105,6 @@ pub enum XmlIdError {
     InvalidDeclaredType,
     /// Both the normalized value and a declared type violate the constraints.
     InvalidNcNameAndDeclaredType,
-}
-
-pub(super) struct NamespaceData<S: Storage = Native> {
-    pub(super) prefix: Option<S::Text>,
-    pub(super) uri: S::Text,
 }
 
 impl<S: Storage> core::fmt::Debug for AttributeData<S> {
@@ -144,37 +130,6 @@ impl<S: Storage> PartialEq for AttributeData<S> {
     }
 }
 impl<S: Storage> Eq for AttributeData<S> {}
-impl<S: Storage> core::fmt::Debug for NamespaceData<S> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("NamespaceData")
-            .field("prefix", &self.prefix)
-            .field("uri", &self.uri)
-            .finish()
-    }
-}
-impl<S: Storage> PartialEq for NamespaceData<S> {
-    fn eq(&self, other: &Self) -> bool {
-        self.prefix.as_deref() == other.prefix.as_deref() && self.uri.as_ref() == other.uri.as_ref()
-    }
-}
-impl<S: Storage> Eq for NamespaceData<S> {}
-impl<S: Storage> Hash for NamespaceData<S> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.prefix.as_deref().hash(state);
-        self.uri.as_ref().hash(state);
-    }
-}
-impl<S: Storage> Clone for NamespaceData<S>
-where
-    S::Text: Clone,
-{
-    fn clone(&self) -> Self {
-        Self {
-            prefix: self.prefix.clone(),
-            uri: self.uri.clone(),
-        }
-    }
-}
 impl<S: Storage> core::fmt::Debug for NodeKind<S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -220,7 +175,7 @@ impl<S: Storage> core::fmt::Debug for NodeData<S> {
 pub(super) struct TreeBuilder<'input, S: Storage = Native> {
     input: &'input str,
     nodes: S::Values<NodeData<S>>,
-    namespace_sets: S::Values<S::Values<NamespaceData<S>>>,
+    scopes: NamespaceScopes<S>,
     storage: S,
 }
 
@@ -229,38 +184,46 @@ impl<'input, S: Storage> TreeBuilder<'input, S> {
         self.storage
     }
     pub(super) fn new(input: &'input str, capacity: usize, storage: S) -> Result<Self, ParseError> {
-        let mut namespace_sets = storage.values(1)?;
-        namespace_sets.push(storage.values(0)?)?;
         Ok(Self {
             input,
             nodes: storage.values(capacity)?,
-            namespace_sets,
+            scopes: NamespaceScopes::new(storage)?,
             storage,
         })
     }
 
-    /// The set of `node`, or the empty one when it is not an element.
-    pub(super) fn namespace_set_of(&self, node: Option<NodeId>) -> NamespaceSet {
-        match node.map(|node| &self.nodes[node.index()].kind) {
-            Some(NodeKind::Element { namespaces, .. }) => *namespaces,
+    /// The scope of a child of `parent` that declares nothing.
+    fn inherited_scope(&self, parent: NodeId) -> NamespaceSet {
+        match &self.nodes[parent.index()].kind {
+            NodeKind::Element { namespaces, .. } => *namespaces,
             _ => NamespaceSet::EMPTY,
         }
     }
 
-    pub(super) fn namespace_bindings(&self, set: NamespaceSet) -> &[NamespaceData<S>] {
-        &self.namespace_sets[set.index()]
+    #[cfg(feature = "external-tree")]
+    pub(super) fn namespace_bindings(&self, set: NamespaceSet) -> Bindings<'_, S> {
+        self.scopes.bindings(set)
     }
 
-    pub(super) fn add_namespace_set(
+    /// Binds `prefix` for the child of `parent` whose start tag is read;
+    /// `scope` is `None` until its first declaration.
+    pub(super) fn declare_namespace(
         &mut self,
-        bindings: S::Values<NamespaceData<S>>,
-    ) -> Result<NamespaceSet, ParseError> {
-        let set = NamespaceSet(
-            u32::try_from(self.namespace_sets.len())
-                .expect("bounded XML node count must fit into u32"),
-        );
-        self.namespace_sets.push(bindings)?;
-        Ok(set)
+        parent: NodeId,
+        scope: &mut Option<OpenScope>,
+        prefix: Option<S::Text>,
+        uri: S::SharedText,
+    ) -> Result<(), ParseError> {
+        let scope = match scope {
+            Some(scope) => scope,
+            None => scope.insert(self.scopes.open(self.inherited_scope(parent))?),
+        };
+        self.scopes.declare(scope, prefix, uri)
+    }
+
+    /// The scope of the child of `parent` whose declarations `scope` took.
+    pub(super) fn namespace_set(&self, parent: NodeId, scope: Option<OpenScope>) -> NamespaceSet {
+        scope.map_or_else(|| self.inherited_scope(parent), OpenScope::set)
     }
 
     #[cfg(any(feature = "xml-backend-xmloxide", feature = "external-tree"))]
@@ -373,9 +336,7 @@ impl<'input, S: Storage> TreeBuilder<'input, S> {
                         attributes,
                         namespaces,
                         ..
-                    } => attributes
-                        .len()
-                        .checked_add(self.namespace_sets[namespaces.index()].len()),
+                    } => attributes.len().checked_add(namespaces.len()),
                     _ => Some(0),
                 };
                 xpath_nodes = axes
@@ -440,7 +401,7 @@ impl<'input, S: Storage> TreeBuilder<'input, S> {
         Ok(Document {
             input: self.input,
             nodes: self.nodes,
-            namespace_sets: self.namespace_sets,
+            scopes: self.scopes,
             #[cfg(feature = "xmldsig")]
             xpath_nodes,
             #[cfg(feature = "external-tree")]
@@ -458,7 +419,7 @@ impl<'input, S: Storage> TreeBuilder<'input, S> {
 pub struct Document<'input, S: Storage = Native> {
     input: &'input str,
     nodes: S::Values<NodeData<S>>,
-    namespace_sets: S::Values<S::Values<NamespaceData<S>>>,
+    scopes: NamespaceScopes<S>,
     #[cfg(feature = "xmldsig")]
     xpath_nodes: u32,
     /// For a projection of an external tree, the tree node each arena node
@@ -671,15 +632,13 @@ impl<'input, S: Storage> Document<'input, S> {
             .map(|_| Node { document: self, id })
     }
 
-    pub(super) fn namespace_bindings(&self, set: NamespaceSet) -> &[NamespaceData<S>] {
-        &self.namespace_sets[set.index()]
+    pub(super) fn namespace_bindings(&self, set: NamespaceSet) -> Bindings<'_, S> {
+        self.scopes.bindings(set)
     }
 
     /// Every namespace URI any element has in scope, repeats included.
     pub(crate) fn namespace_uris(&self) -> impl Iterator<Item = &str> {
-        self.namespace_sets
-            .iter()
-            .flat_map(|set| set.iter().map(|namespace| namespace.uri.as_ref()))
+        self.scopes.uris()
     }
 
     /// The child of `parent` whose subtree ends at `end`. That subtree's last
@@ -1013,13 +972,48 @@ impl<'a, 'input, S: Storage> Node<'a, 'input, S> {
     /// Iterates in-scope namespace bindings.
     #[must_use]
     pub fn namespaces(self) -> Namespaces<'a, S> {
-        let values: &[NamespaceData<S>] = match &self.data().kind {
-            NodeKind::Element { namespaces, .. } => self.document.namespace_bindings(*namespaces),
-            _ => &[],
-        };
         Namespaces {
-            values: values.iter(),
+            values: self.document.namespace_bindings(self.namespace_set()),
         }
+    }
+    fn namespace_set(self) -> NamespaceSet {
+        match &self.data().kind {
+            NodeKind::Element { namespaces, .. } => *namespaces,
+            _ => NamespaceSet::EMPTY,
+        }
+    }
+    /// The bindings this element declares itself, each with the URI its
+    /// parent element binds the prefix to.
+    #[cfg(feature = "external-tree")]
+    pub(crate) fn declared_namespaces(
+        self,
+    ) -> impl Iterator<Item = (Namespace<'a, S>, Option<&'a str>)> {
+        let own = self.namespace_set();
+        let above = self
+            .parent_element()
+            .map_or(NamespaceSet::EMPTY, Self::namespace_set);
+        let own = if own == above {
+            NamespaceSet::EMPTY
+        } else {
+            own
+        };
+        // A declaration takes the place of the binding it replaces, or a
+        // place after all inherited ones; every other binding is the parent's.
+        let mut above = self.document.namespace_bindings(above);
+        self.document
+            .namespace_bindings(own)
+            .filter_map(move |data| {
+                let inherited = above.next();
+                if inherited.is_some_and(|inherited| core::ptr::eq(inherited, data)) {
+                    return None;
+                }
+                let uri = match (inherited, data.prefix.as_deref()) {
+                    (Some(inherited), _) => Some(&*inherited.uri),
+                    (None, Some("xml")) => Some(XML_NAMESPACE_URI),
+                    (None, _) => None,
+                };
+                Some((Namespace { data }, uri))
+            })
     }
     /// Resolves a namespace prefix in this element's in-scope bindings.
     #[must_use]
@@ -1204,7 +1198,7 @@ impl<'a, S: Storage> Namespace<'a, S> {
 
 /// Iterator over in-scope namespace bindings.
 pub struct Namespaces<'a, S: Storage = Native> {
-    values: core::slice::Iter<'a, NamespaceData<S>>,
+    values: Bindings<'a, S>,
 }
 impl<'a, S: Storage> Iterator for Namespaces<'a, S> {
     type Item = Namespace<'a, S>;
@@ -1609,27 +1603,18 @@ mod tests {
         // backend projection repeats one binding and hides another.
         let binding = |prefix: &str, uri: &str| NamespaceData::<super::Native> {
             prefix: Some(prefix.to_owned()),
-            uri: uri.to_owned(),
+            uri: uri.into(),
         };
-        let a = binding("a", "urn:a");
-        let b = binding("b", "urn:b");
+        let (a, b) = (&binding("a", "urn:a"), &binding("b", "urn:b"));
 
         assert!(
-            !namespaces_equal(
-                &[a.clone(), a.clone()],
-                &[a.clone(), b.clone()],
-                super::Native,
-            )
-            .expect("duplicate axis comparison")
+            !namespaces_equal([a, a], [a, b], super::Native).expect("duplicate axis comparison")
         );
         assert!(
-            !namespaces_equal(&[a.clone(), b], &[a.clone(), a.clone()], super::Native,)
+            !namespaces_equal([a, b], [a, a], super::Native)
                 .expect("reversed duplicate axis comparison")
         );
-        assert!(
-            namespaces_equal(&[a.clone(), a.clone()], &[a.clone(), a], super::Native,)
-                .expect("equal multiplicities")
-        );
+        assert!(namespaces_equal([a, a], [a, a], super::Native).expect("equal multiplicities"));
     }
 
     #[test]

@@ -372,7 +372,7 @@ signature exists, so the document has to fit in the same limit. `Staged` writes 
 the document is read, which the application discards when the operation fails. `Edit` writes nothing
 and returns the bytes to replace. The example of
 [`sign_streamed`](https://docs.rs/xml-sec/latest/xml_sec/xmldsig/struct.SignContext.html#method.sign_streamed)
-signs a document this way.
+signs a document this way; encrypted documents are described in [XML Encryption](xmlenc.md#documents-read-in-one-pass).
 
 ## Detached Payloads
 

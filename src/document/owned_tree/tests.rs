@@ -1442,6 +1442,41 @@ fn an_inserted_xml_id_is_registered_in_the_trees_id_table() {
 }
 
 #[test]
+fn inserted_content_holds_each_namespace_name_once() {
+    // Decrypted content is inserted node by node, each naming its namespace;
+    // a copy for each would hold a long name as often as it is used.
+    let mut document = XmlDocument::from_external_tree(
+        Box::new(parsed("<r xmlns:p='urn:p'/>")),
+        &VerificationPolicy::default(),
+    )
+    .expect("the tree projects");
+    let root = document.with_view(|view| view.node_identity(view.document().root_element()));
+    document
+        .append_child(root, "<p:c p:a=''><p:d p:b='' xmlns:q='urn:q'/></p:c>")
+        .expect("the fragment is appended");
+    let tree = document.into_owned_tree().expect("the lent tree");
+    let root = tree.root_element().expect("a root element");
+    let c = children(&tree, root)[0];
+    let d = children(&tree, c)[0];
+    let names: Vec<_> = [c, d]
+        .into_iter()
+        .flat_map(|element| {
+            tree.attributes(element)
+                .expect("an element")
+                .filter_map(|attribute| attribute.namespace)
+                .chain(tree.namespace(element).expect("an element"))
+        })
+        .collect();
+    assert_eq!(names, ["urn:p"; 4]);
+    let stored: Vec<_> = names.iter().map(|name| name.as_ptr()).collect();
+    assert_eq!(stored, [stored[0]; 4]);
+    assert_eq!(
+        tree.serialize_node(root).expect("a live node"),
+        r#"<r xmlns:p="urn:p"><p:c p:a=""><p:d xmlns:q="urn:q" p:b=""/></p:c></r>"#
+    );
+}
+
+#[test]
 fn a_snapshot_refuses_every_edit_and_keeps_its_content() {
     // A snapshot keeps no tree and no serialization to edit: an edit is
     // refused rather than spliced into nothing.

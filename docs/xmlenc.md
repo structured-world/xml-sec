@@ -264,6 +264,55 @@ applies the same aggregate recipient ceiling while parsing, bounds each retained
 algorithm URI, key name, OAEP label, and reference URI, and rechecks caller-constructed
 `EncryptedData` before decoding or key resolution.
 
+## Documents Read in One Pass
+
+`EncryptedDataBuilder::encrypt_streamed` and `DecryptContext::decrypt_streamed` change one part of a
+document without building its tree. The result is the one `encrypt_document` and `decrypt_document`
+give, and all other bytes of the document stay as they are. The backend and encoding they need, the
+ways to output the document and the second reading of a source are those of
+[signatures](xmldsig.md#documents-read-in-one-pass).
+
+- Encryption encrypts the element or its content while it is read. `StreamedOutput::Staged` takes
+  the ciphertext at once; `Observed` and `Edit` hold it, within `max_streamed_prefix_bytes`. The
+  provider has to support `ProviderCapability::IncrementalEncryption`, which the default one does for
+  every algorithm it encrypts with; another one is refused by name before the document is read.
+- Decryption reads the document to its end before it asks for a key, so an `EncryptedKey` may stand
+  anywhere in it. The ciphertext and what follows it in the document are held in memory, within the
+  same limit; the source is never read again, whatever the policy permits. No plaintext leaves the
+  operation, not even into a staged draft, before all of it was decrypted, authenticated where the
+  algorithm does that, and accepted as XML. `Observed` gets nothing at all before that. `Staged` takes
+  the unchanged bytes that precede the encrypted data while they are read, so a refused operation
+  leaves them in the draft, which the application discards.
+- `DecryptContext::decrypt_streamed_with_storage` keeps the ciphertext, the plaintext and what
+  follows them in three stores of the caller, such as temporary files, so none of them has to fit in
+  memory. The stores need no protection: what they get is encrypted and authenticated with keys that
+  exist for this operation only, and `max_decryption_storage_bytes` of the policy limits it. What
+  they held before is dropped first. The release of the plaintext stays all or nothing: none of it is
+  written to the output before the ciphertext was authenticated, the plaintext accepted as XML and the
+  limits of the policy found to suffice for writing it. A store that changes or fails after that ends the operation like a failing sink. The
+  provider has to support `ProviderCapability::IncrementalDecryption`, and an opaque
+  content key is refused, as its octets never leave the provider.
+- A `CipherReference` to a part of the document, or with other transforms than one Base64, and
+  `KeyInfo` that refers to parts of the document other than encrypted keys are refused with the
+  reason.
+
+The document that is made keeps the limits on the form of a streamed document as well: its length,
+its tags, its depth and its namespace bindings, and the encrypted data inside the tags around it
+together with the keys that stand elsewhere. So the form of a document that a policy lets be
+encrypted in one pass does not keep the same policy from decrypting it in one.
+
+All keep `max_encryption_plaintext_bytes`. Encryption, and decryption with storage, take more than
+the default 12 MiB minus 32 bytes when the policy raises the field; what is held whole, in any
+operation, stays below that. The plaintext of a `StreamedEdit` counts as the document encodes it.
+
+Raise the field for encryption only when the recipients can read the result. With this library a
+longer plaintext is decrypted by `decrypt_streamed_with_storage` alone, into a `Staged` or `Observed`
+output, under a policy that raises the field as well, by a provider that supports
+`ProviderCapability::IncrementalDecryption` and gives out the content key, and with room in the
+stores. An `Edit` output is refused, because a `StreamedEdit` holds the plaintext whole.
+`decrypt_document`, `decrypt_streamed` and earlier releases refuse a longer plaintext for any output.
+Lowering the field later does not change documents that were already made.
+
 ## Optional Compatibility Mechanisms
 
 The `legacy-algorithms` feature compiles AES-192-CBC/GCM, TripleDES-CBC, AES-192-KW,

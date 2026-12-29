@@ -163,6 +163,30 @@ const DOCUMENTS: &[&str] = &[
     "<r xml:id=' a  b ' xml:lang=' en ' id=' a  b '/>",
 ];
 
+/// Elements and attributes read under one declaration hold its name once: a
+/// short tag may use a long name thousands of times.
+#[test]
+fn events_share_the_name_of_a_declaration() {
+    let (items, failure) = read(vec!["<p:r xmlns:p='u' p:a='' p:b=''><p:e p:c=''/></p:r>"]);
+    assert_eq!(failure, None);
+    let names: Vec<_> = items
+        .iter()
+        .filter_map(|(item, _)| match &item.event {
+            Event::Start(element) => Some(element),
+            _ => None,
+        })
+        .flat_map(|element| {
+            element
+                .attributes()
+                .map(|attribute| attribute.namespace.as_deref())
+                .chain([element.namespace.as_deref()])
+        })
+        .collect();
+    assert_eq!(names, [Some("u"); 5]);
+    let stored: Vec<_> = names.iter().flatten().map(|name| name.as_ptr()).collect();
+    assert_eq!(stored, [stored[0]; 5]);
+}
+
 /// The canonicalizer and the ID lookup see the values the tree gives,
 /// wherever the arriving pieces end.
 #[test]

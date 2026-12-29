@@ -213,12 +213,8 @@ fn walk_node<'a, E>(
             })?;
             // The parent's scope already holds what is not declared here,
             // the insertion context included.
-            let parent = node.parent_element();
-            for namespace in node.namespaces() {
-                let inherited = parent
-                    .and_then(|parent| parent.lookup_namespace_uri(namespace.name()))
-                    .unwrap_or_default();
-                if inherited != namespace.uri() {
+            for (namespace, inherited) in node.declared_namespaces() {
+                if inherited.unwrap_or_default() != namespace.uri() {
                     visit(FragmentEvent::Namespace {
                         prefix: namespace.name(),
                         uri: namespace.uri(),

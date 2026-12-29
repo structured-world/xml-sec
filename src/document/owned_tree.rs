@@ -15,7 +15,7 @@ use super::external::{
 use super::{DocumentParseSettings, XmlDocumentError, XmlDocumentPolicy};
 use crate::ParseError;
 use crate::parser_xmloxide as xmloxide;
-use crate::xml::dom::storage::{Native, Storage as _};
+use crate::xml::dom::storage::{Native, SharedText, SharedTexts, Storage as _};
 use ids::{IdSource, IdTable};
 
 mod ids;
@@ -1588,12 +1588,16 @@ impl OwnedTree {
         valid(local_name)?;
         prefix.map(valid).transpose()?;
         namespace.map(valid).transpose()?;
-        Ok(TreeNode::of(self.document.create_node(NodeKind::Element {
-            name: String::from(local_name),
-            prefix: prefix.map(String::from),
-            namespace: namespace.filter(|uri| !uri.is_empty()).map(String::from),
-            attributes: Vec::new(),
-        })))
+        Ok(TreeNode::of(
+            self.document.create_node(NodeKind::Element {
+                name: String::from(local_name),
+                prefix: prefix.map(String::from),
+                namespace: namespace
+                    .filter(|uri| !uri.is_empty())
+                    .map(SharedText::from),
+                attributes: Vec::new(),
+            }),
+        ))
     }
 
     /// A new unlinked text node.
@@ -1733,20 +1737,39 @@ impl OwnedTree {
                         attribute.namespace.as_deref() == namespace
                     }
             };
-            match attributes.iter_mut().find(same) {
-                Some(attribute) => {
-                    attribute.value = String::from(value);
-                    attribute.prefix = prefix.map(String::from);
-                    attribute.raw_value = None;
-                }
-                None => attributes.push(Attribute {
-                    name: String::from(local_name),
-                    value: String::from(value),
-                    prefix: prefix.map(String::from),
-                    namespace: namespace.map(String::from),
-                    raw_value: None,
-                }),
+            if let Some(attribute) = attributes.iter_mut().find(same) {
+                attribute.value = String::from(value);
+                attribute.prefix = prefix.map(String::from);
+                attribute.raw_value = None;
+                return;
             }
+        }
+        self.add_attribute(
+            id,
+            local_name,
+            prefix,
+            namespace.map(SharedText::from),
+            value,
+        );
+    }
+
+    /// Adds an attribute the element `id` does not have yet.
+    fn add_attribute(
+        &mut self,
+        id: NodeId,
+        local_name: &str,
+        prefix: Option<&str>,
+        namespace: Option<SharedText>,
+        value: &str,
+    ) {
+        if let NodeKind::Element { attributes, .. } = &mut self.document.node_mut(id).kind {
+            attributes.push(Attribute {
+                name: String::from(local_name),
+                value: String::from(value),
+                prefix: prefix.map(String::from),
+                namespace,
+                raw_value: None,
+            });
         }
     }
 
@@ -1773,7 +1796,9 @@ impl OwnedTree {
         } = &mut self.document.node_mut(id).kind
         {
             *current_prefix = prefix.map(String::from);
-            *current_namespace = namespace.filter(|uri| !uri.is_empty()).map(String::from);
+            *current_namespace = namespace
+                .filter(|uri| !uri.is_empty())
+                .map(SharedText::from);
         }
         Ok(())
     }
@@ -2148,6 +2173,12 @@ impl OwnedTree {
         let mut top = Vec::new();
         let mut open: Vec<NodeId> = Vec::new();
         let mut failure = None;
+        let mut uris = SharedTexts::default();
+        let mut shared = |uri: Option<&str>| {
+            uri.map(|uri| uris.shared(uri))
+                .transpose()
+                .map_err(|error| edit_error(&alloc::format!("{error}")))
+        };
         let result = fragment.walk(&mut |event| {
             let built = match event {
                 FragmentEvent::StartElement {
@@ -2158,7 +2189,7 @@ impl OwnedTree {
                     let element = self.document.create_node(NodeKind::Element {
                         name: String::from(local_name),
                         prefix: prefix.map(String::from),
-                        namespace: namespace.map(String::from),
+                        namespace: shared(namespace)?,
                         attributes: Vec::new(),
                     });
                     open.push(element);
@@ -2172,7 +2203,9 @@ impl OwnedTree {
                         Some(prefix) => (prefix, Some("xmlns")),
                         None => ("xmlns", None),
                     };
-                    self.put_attribute(element, name, attribute_prefix, None, uri);
+                    // The fragment was parsed: no start tag repeats a
+                    // declaration or an attribute.
+                    self.add_attribute(element, name, attribute_prefix, None, uri);
                     return Ok(());
                 }
                 FragmentEvent::Attribute {
@@ -2184,7 +2217,7 @@ impl OwnedTree {
                     let element = *open.last().ok_or_else(|| edit_error("a stray attribute"))?;
                     // An `xml:id` is registered once the edit is in place
                     // (`register_inserted_ids`).
-                    self.put_attribute(element, local_name, prefix, namespace, value);
+                    self.add_attribute(element, local_name, prefix, shared(namespace)?, value);
                     return Ok(());
                 }
                 FragmentEvent::OpenElement => return Ok(()),

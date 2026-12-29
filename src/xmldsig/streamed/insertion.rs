@@ -79,7 +79,7 @@ impl<'a> Insertion<'a> {
     }
 
     /// Takes the end of `open`, which `item` starts, as the place, and returns
-    /// where the bytes to replace start.
+    /// the bytes to replace.
     pub(super) fn at_end(
         &mut self,
         open: &OpenElement<'_>,
@@ -87,7 +87,7 @@ impl<'a> Insertion<'a> {
         end: &Range<u64>,
         units: Units,
         covered: bool,
-    ) -> u64 {
+    ) -> Range<u64> {
         const EMPTY: &str = "/>";
         let mut before = self.open.take_text();
         let (bytes, unclosed) = if end.is_empty() {
@@ -98,16 +98,15 @@ impl<'a> Insertion<'a> {
         } else {
             (end.start..end.start, None)
         };
-        let start = bytes.start;
         self.place = Some(InsertionPlace {
-            bytes,
+            bytes: bytes.clone(),
             unclosed,
             before,
             after: end_tags(open.outwards()),
             around: open.depth() + 1,
             covered,
         });
-        start
+        bytes
     }
 
     /// The place in a document that was read whole, or the ID that no element

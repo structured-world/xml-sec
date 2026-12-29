@@ -136,7 +136,7 @@ pub struct Attribute<S: Storage = Native> {
     /// Namespace prefix, if any (e.g., `"xml"` for `xml:lang`).
     pub prefix: Option<S::Text>,
     /// Namespace URI after resolution, if any.
-    pub namespace: Option<S::Text>,
+    pub namespace: Option<S::SharedText>,
     /// The original attribute value text before entity expansion, if it
     /// contained entity references. Used for serialization to preserve
     /// entity references in the output (matching libxml2 behavior).
@@ -1776,7 +1776,7 @@ mod tests {
         let elem = doc.create_node(NodeKind::Element {
             name: "rect".to_string(),
             prefix: Some("svg".to_string()),
-            namespace: Some("http://www.w3.org/2000/svg".to_string()),
+            namespace: Some("http://www.w3.org/2000/svg".into()),
             attributes: vec![],
         });
 

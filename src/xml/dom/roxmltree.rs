@@ -6,9 +6,7 @@ use alloc::string::ToString;
 
 use super::{
     Document, LexicalPreflight, ParseError, ParsingOptions, XmlBackendImplementation,
-    tree::{
-        AttributeData, NamespaceData, NamespaceSet, NodeId, NodeKind, TreeBuilder, range_contains,
-    },
+    tree::{AttributeData, NodeId, NodeKind, TreeBuilder, range_contains},
 };
 
 pub(super) struct RoxmltreeBackend;
@@ -91,12 +89,35 @@ fn parse_arena<'input, S: Storage, P: Storage>(
     tree.finish().map_err(Refusal::Semantic)
 }
 
+/// The arena's copy of each URI in the parser's table of namespaces, made at
+/// its first use.
+struct Uris<S: Storage>(S::Values<Option<S::SharedText>>);
+
+impl<S: Storage> Uris<S> {
+    fn shared(
+        &mut self,
+        namespace: &backend::ParsedNamespace<'_, '_>,
+        storage: S,
+    ) -> Result<S::SharedText, ParseError> {
+        while self.0.len() <= namespace.place {
+            storage.charge(1)?;
+            self.0.push(None)?;
+        }
+        let uri = &mut self.0[namespace.place];
+        match uri {
+            Some(uri) => Ok(uri.clone()),
+            None => Ok(uri.insert(storage.shared_text(namespace.uri)?).clone()),
+        }
+    }
+}
+
 /// The semantic arena as the tree the roxmltree parser builds, node by node,
 /// in the form the lexical scan's positions give each node.
 struct Semantic<'input, 'p, 'l, S: Storage, P: Storage> {
     tree: TreeBuilder<'input, S>,
     root: NodeId,
     preflight: &'p LexicalPreflight<'l, P>,
+    uris: Uris<S>,
     /// Elements open, the one being appended included.
     depth: usize,
     /// The arena's own failure, which the parser reports as stopped.
@@ -121,6 +142,7 @@ impl<'input, 'p, 'l, S: Storage, P: Storage> Semantic<'input, 'p, 'l, S, P> {
             tree,
             root,
             preflight,
+            uris: Uris(storage.values(0)?),
             depth: 0,
             failure: None,
         })
@@ -170,17 +192,32 @@ impl<'input, 'p, 'l, S: Storage, P: Storage> Semantic<'input, 'p, 'l, S, P> {
             storage.charge(1)?;
             attributes.push(AttributeData {
                 name: storage.text(attribute.local)?,
-                namespace: storage.optional_text(attribute.namespace)?,
+                namespace: attribute
+                    .namespace
+                    .map(|namespace| self.uris.shared(&namespace, storage))
+                    .transpose()?,
                 prefix: storage.optional_text(attribute.prefix)?,
                 value: owned_text(attribute.value, storage)?,
                 is_id: false,
                 xml_id_error: None,
             })?;
         }
-        let namespaces = self.namespaces(parent, &element)?;
+        let mut scope = None;
+        for declared in element.declarations() {
+            storage.charge(1)?;
+            let uri = self.uris.shared(&declared, storage)?;
+            let prefix = storage.optional_text(declared.prefix)?;
+            self.tree
+                .declare_namespace(parent, &mut scope, prefix, uri)?;
+        }
+        let namespaces = self.tree.namespace_set(parent, scope);
         let kind = NodeKind::Element {
             name: storage.text(element.local_name())?,
-            namespace: storage.optional_text(element.namespace().filter(|uri| !uri.is_empty()))?,
+            namespace: element
+                .namespace()
+                .filter(|namespace| !namespace.uri.is_empty())
+                .map(|namespace| self.uris.shared(&namespace, storage))
+                .transpose()?,
             prefix: storage.optional_text(element.prefix())?,
             attributes,
             namespaces,
@@ -188,41 +225,6 @@ impl<'input, 'p, 'l, S: Storage, P: Storage> Semantic<'input, 'p, 'l, S, P> {
         let actionable = !self.inside_doctype(&range);
         self.tree
             .push_with_actionability(Some(parent), kind, range, actionable)
-    }
-
-    /// The element's in-scope set, sharing its parent's when the bindings agree.
-    fn namespaces(
-        &mut self,
-        parent: NodeId,
-        element: &backend::Element<'_, 'input, S>,
-    ) -> Result<NamespaceSet, ParseError> {
-        let storage = self.tree.storage();
-        let inherited = self.tree.namespace_set_of(Some(parent));
-        let bindings = self.tree.namespace_bindings(inherited);
-        let mut same = bindings.len() == element.namespaces().len();
-        if same {
-            for (binding, namespace) in bindings.iter().zip(element.namespaces()) {
-                // A URI is a slice of the input, whose length is far below usize::MAX.
-                storage.charge(binding.uri.len() + 1)?;
-                if binding.prefix.as_deref() != namespace.name() || &*binding.uri != namespace.uri()
-                {
-                    same = false;
-                    break;
-                }
-            }
-        }
-        if same {
-            return Ok(inherited);
-        }
-        let mut namespaces = storage.values(element.namespaces().len())?;
-        for namespace in element.namespaces() {
-            storage.charge(1)?;
-            namespaces.push(NamespaceData {
-                prefix: storage.optional_text(namespace.name())?,
-                uri: storage.text(namespace.uri())?,
-            })?;
-        }
-        self.tree.add_namespace_set(namespaces)
     }
 
     fn text(

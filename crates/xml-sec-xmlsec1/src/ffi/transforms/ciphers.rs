@@ -417,7 +417,7 @@ fn admit(
             Method::Data(algorithm) => policy.check_data_algorithm(algorithm)?,
             Method::Wrap(algorithm) => policy.check_key_wrap_algorithm(algorithm)?,
         }
-        Ok(policy.resources.max_encryption_plaintext_bytes)
+        Ok(policy.resources.max_resident_plaintext_bytes())
     } else {
         let policy = &pinned.decryption;
         policy.validate()?;
@@ -425,7 +425,7 @@ fn admit(
             Method::Data(algorithm) => policy.check_data_algorithm(algorithm)?,
             Method::Wrap(algorithm) => policy.check_key_wrap_algorithm(algorithm)?,
         }
-        Ok(policy.resources.max_encryption_plaintext_bytes)
+        Ok(policy.resources.max_resident_plaintext_bytes())
     }
 }
 

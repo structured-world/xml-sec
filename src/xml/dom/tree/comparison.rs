@@ -328,11 +328,13 @@ fn attributes_equal<L: Storage, R: Storage, S: Storage>(
     Ok(true)
 }
 
-pub(super) fn namespaces_equal<'a, L: Storage, R: Storage, S: ComparisonStorage>(
-    left: &'a [NamespaceData<L>],
-    right: &'a [NamespaceData<R>],
+pub(super) fn namespaces_equal<'a, L: Storage + 'a, R: Storage + 'a, S: ComparisonStorage>(
+    left: impl IntoIterator<Item = &'a NamespaceData<L>, IntoIter: ExactSizeIterator>,
+    right: impl IntoIterator<Item = &'a NamespaceData<R>>,
     storage: S,
 ) -> Result<bool, ParseError> {
+    let left = left.into_iter();
+    let bindings = left.len();
     // Namespaces in XML 1.0 §3 predefines xml independently of an explicit
     // declaration; omit that redundant binding, but preserve all multiplicities.
     // https://www.w3.org/TR/2009/REC-xml-names-20091208/#ns-decl
@@ -345,7 +347,7 @@ pub(super) fn namespaces_equal<'a, L: Storage, R: Storage, S: ComparisonStorage>
         }
         let counts = match counts {
             Some(ref mut counts) => counts,
-            None => counts.insert(storage.counts(left.len())?),
+            None => counts.insert(storage.counts(bindings)?),
         };
         counts.increment(NamespaceKey(item.prefix.as_deref(), &item.uri), storage)?;
         remaining += 1;
@@ -405,7 +407,7 @@ mod tests {
         // and absent-versus-empty prefixes must not be silently erased.
         let namespace = |prefix: Option<&str>, uri: &str| NamespaceData::<Native> {
             prefix: prefix.map(str::to_owned),
-            uri: uri.to_owned(),
+            uri: uri.into(),
         };
         let left = [namespace(None, "default"), namespace(Some("p"), "named")];
         let reordered = [
