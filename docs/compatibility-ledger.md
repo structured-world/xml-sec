@@ -244,7 +244,9 @@ recorded, the release is compared in full, as master is; otherwise:
 
 - `xmlsec1-headers --check` against the release requires every string both
   builds export to be exported with the release's bytes, but for the URIs and
-  wire strings the ledger records as divergent;
+  wire strings the ledger records as divergent; compared in full, it also
+  requires the headers, the version and the package manifest to be the
+  oracle's;
 - `capi --xmlsec1` builds its programs against the release with
   `-DXS_ORACLE_RELEASE`, which leaves out the scenarios master changed
   (`XS_MASTER_BEHAVIOR` in the programs' `tree.h`); the library's lines of such
@@ -252,9 +254,8 @@ recorded, the release is compared in full, as master is; otherwise:
   donor examples are exported from `donors/xmlsec` at the commit the
   installation was built from (the checkout must have that commit; its
   working tree does not matter) and run as that commit's `make check` runs
-  them; an encryption, and against the release a signature master lays
-  out differently, is checked by the example that reads its result back, the
-  signature also compared as printed but for its line breaks.
+  them; an encryption, whose output is random, is checked by the example that
+  reads its result back.
 
 ## Regenerating
 

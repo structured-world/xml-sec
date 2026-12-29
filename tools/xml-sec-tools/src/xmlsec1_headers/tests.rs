@@ -273,6 +273,34 @@ fn a_release_without_divergences_is_compared_as_master() {
     assert!(super::compared_as("release", "{}").is_err());
 }
 
+/// A release without divergences from master has its headers compared, so a
+/// stale one is reported; with divergences only the strings of its library
+/// are read, which this installation lacks.
+#[test]
+fn a_stale_header_is_reported_against_a_release_without_divergences() {
+    let prefix = tempfile::tempdir().expect("prefix");
+    std::fs::write(
+        prefix.path().join(crate::install_xmlsec1::MARKER),
+        format!("{}\n1.3.14\n4.1.1\nrelease\n", "a".repeat(40)),
+    )
+    .expect("marker");
+    let headers = super::source(prefix.path());
+    std::fs::create_dir_all(&headers).expect("headers");
+    std::fs::write(headers.join("version.h"), "/* another version */\n").expect("version.h");
+    let message = |ledger| {
+        super::check_against(prefix.path(), ledger)
+            .expect_err("a difference")
+            .message
+    };
+    let compared = message(r#"{"divergences":{}}"#);
+    assert!(
+        compared.contains("differs from") && compared.contains("version.h"),
+        "{compared}"
+    );
+    let strings = message(r#"{"divergences":{"changed":{"only_in":"release"}},"items":[]}"#);
+    assert!(strings.starts_with("read "), "{strings}");
+}
+
 /// Against the release, a string both export must carry the same bytes; an
 /// identifier the ledger records as divergent, and one master no longer
 /// exports, are left out.

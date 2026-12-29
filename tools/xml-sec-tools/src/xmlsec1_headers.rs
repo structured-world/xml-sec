@@ -19,10 +19,11 @@
 //! generic tier.
 //!
 //! The headers follow libxmlsec1 master, so they are generated from and
-//! checked against a master build. Against the newest release `--check`
-//! compares the string constants both export: their bytes are the same,
-//! except the identifiers the ledger records as divergent; the rest of the
-//! release's surface is checked by the ledger.
+//! checked against a master build, or against a release the ledger records no
+//! divergence from master for. Against any other release `--check` compares
+//! the string constants both export: their bytes are the same, except the
+//! identifiers the ledger records as divergent; the rest of the release's
+//! surface is checked by the ledger.
 
 use crate::repo::{Failure, root};
 use object::{NameOrOrdinal, Object as _, ObjectSection as _};
@@ -612,31 +613,29 @@ pub(crate) fn render_version((major, minor, subminor): (u32, u32, u32)) -> Strin
 }
 
 /// The strings the `build` oracle under `prefix` exports, of those the
-/// ledger records for that build.
-fn oracle_strings(prefix: &Path, build: &str) -> Result<Vec<(String, Vec<u8>)>, Failure> {
-    let ledger = std::fs::read_to_string(root().join(LEDGER))
-        .map_err(|error| format!("read {LEDGER}: {error}"))?;
+/// `ledger` records for that build.
+fn oracle_strings(
+    prefix: &Path,
+    build: &str,
+    ledger: &str,
+) -> Result<Vec<(String, Vec<u8>)>, Failure> {
     let path = library(prefix);
     let bytes =
         std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
-    Ok(exported_strings(
-        &bytes,
-        &declared_strings(&ledger, build)?,
-    )?)
+    Ok(exported_strings(&bytes, &declared_strings(ledger, build)?)?)
 }
 
-/// `--check` against the release: the strings both export carry the same
-/// bytes, but for the identifiers the ledger records as divergent.
-fn check_release(prefix: &Path) -> Result<(), Failure> {
-    let ledger = std::fs::read_to_string(root().join(LEDGER))
-        .map_err(|error| format!("read {LEDGER}: {error}"))?;
+/// `--check` against a release the `ledger` records divergences for: the
+/// strings both export carry the same bytes, but for the identifiers it
+/// records as divergent.
+fn check_release(prefix: &Path, ledger: &str) -> Result<(), Failure> {
     let table = std::fs::read_to_string(root().join(STRINGS))
         .map_err(|error| format!("read {STRINGS}: {error}"))?;
     let changed = changed_strings(
         &table,
-        &oracle_strings(prefix, "release")?,
-        &declared_strings(&ledger, "master")?,
-        &divergent_identifiers(&ledger)?,
+        &oracle_strings(prefix, "release", ledger)?,
+        &declared_strings(ledger, "master")?,
+        &divergent_identifiers(ledger)?,
     );
     if changed.is_empty() {
         Ok(())
@@ -706,19 +705,55 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure>
     let prefix = std::env::var_os("XMLSEC1_PREFIX")
         .map(PathBuf::from)
         .ok_or("XMLSEC1_PREFIX must name the installed libxmlsec1 oracle")?;
-    match (installed_build(&prefix)?.as_str(), check) {
-        ("release", true) => return check_release(&prefix),
-        ("release", false) => {
-            return Err(
-                "the headers follow libxmlsec1 master: generate them from a master build".into(),
-            );
-        }
-        _ => {}
+    let ledger = std::fs::read_to_string(root().join(LEDGER))
+        .map_err(|error| format!("read {LEDGER}: {error}"))?;
+    if check {
+        return check_against(&prefix, &ledger);
     }
-    let source = source(&prefix);
-    let target = root().join(TARGET);
-    let strings = render(&oracle_strings(&prefix, "master")?);
-    let version_h = source.join("version.h");
+    if compared_as(&installed_build(&prefix)?, &ledger)? == "release" {
+        return Err(
+            "the headers follow libxmlsec1 master: generate them from a master build".into(),
+        );
+    }
+    copy(&source(&prefix), &root().join(TARGET))?;
+    for (path, text) in generated(&prefix, &ledger)? {
+        std::fs::write(&path, text)
+            .map_err(|error| format!("write {}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// `--check` against the oracle under `prefix`: the headers and every
+/// generated file, or only the shared strings of a release the `ledger`
+/// records divergences for.
+pub(crate) fn check_against(prefix: &Path, ledger: &str) -> Result<(), Failure> {
+    if compared_as(&installed_build(prefix)?, ledger)? == "release" {
+        return check_release(prefix, ledger);
+    }
+    let source = source(prefix);
+    let different = differences(&source, &root().join(TARGET))?;
+    if !different.is_empty() {
+        return Err(format!("{TARGET} differs from {}: {different:?}", source.display()).into());
+    }
+    for (path, expected) in &generated(prefix, ledger)? {
+        let current = std::fs::read_to_string(path).unwrap_or_default();
+        if current != *expected {
+            return Err(format!(
+                "{} differs from what {} generates",
+                path.display(),
+                prefix.display()
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Each file generated from the oracle under `prefix`, with its text: the
+/// string table, the version module and the package manifest.
+fn generated(prefix: &Path, ledger: &str) -> Result<[(PathBuf, String); 3], Failure> {
+    let strings = render(&oracle_strings(prefix, "master", ledger)?);
+    let version_h = source(prefix).join("version.h");
     let version = header_version(
         &std::fs::read_to_string(&version_h)
             .map_err(|error| format!("read {}: {error}", version_h.display()))?,
@@ -726,36 +761,9 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure>
     let module = render_version(version);
     let manifest =
         crate::c_package::versioned_manifest(&crate::c_package::xmlsec1_manifest()?, version)?;
-    let generated = [
+    Ok([
         (root().join(STRINGS), strings),
         (root().join(VERSION_MODULE), module),
         (root().join(crate::c_package::XMLSEC1_MANIFEST), manifest),
-    ];
-    if check {
-        let different = differences(&source, &target)?;
-        if !different.is_empty() {
-            return Err(
-                format!("{TARGET} differs from {}: {different:?}", source.display()).into(),
-            );
-        }
-        for (path, expected) in &generated {
-            let current = std::fs::read_to_string(path).unwrap_or_default();
-            if current != *expected {
-                return Err(format!(
-                    "{} differs from what {} generates",
-                    path.display(),
-                    prefix.display()
-                )
-                .into());
-            }
-        }
-        Ok(())
-    } else {
-        copy(&source, &target)?;
-        for (path, text) in generated {
-            std::fs::write(&path, text)
-                .map_err(|error| format!("write {}: {error}", path.display()))?;
-        }
-        Ok(())
-    }
+    ])
 }

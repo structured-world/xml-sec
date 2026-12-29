@@ -227,6 +227,14 @@
       "evidence": "c-library-surface"
     },
     {
+      "id": "unfollowed-release-surface",
+      "kinds": ["header", "export-function", "export-variable", "wire-string", "macro", "build-define", "enum", "struct-layout", "callback", "typedef", "class-id", "registry", "deprecated-api"],
+      "followed": false,
+      "outcome": "intentionally-unsupported",
+      "rationale": "The release's form of this item, which master changed or removed; the library follows master, so its headers and exports carry master's form (or nothing, for an item master removed) and not this one.",
+      "evidence": "c-library-surface"
+    },
+    {
       "id": "c-registry-functions",
       "kinds": ["registry"],
       "name_regex": "^xmlSec(?:CryptoDLFunctionsRegisterKeyDataAndTransforms|IORegisterCallbacks|IORegisterDefaultCallbacks|KeyDataIds(?:Get|GetEnabled|Init|Register|RegisterDefault|RegisterDisabled|Shutdown)|TransformIds(?:Get|Init|Register|RegisterDefault|Shutdown))$",
@@ -353,5 +361,37 @@
     }
   ],
   "divergences": [
+    {
+      "id": "release-backend-surface",
+      "only_in": "release",
+      "kinds": ["macro"],
+      "source_regex": "^include/xmlsec/openssl/",
+      "followed": false,
+      "rationale": "A backend header of the release; no backend header is shipped for any build."
+    },
+    {
+      "id": "release-version",
+      "only_in": "release",
+      "kinds": ["macro"],
+      "name_regex": "^XMLSEC_VERSION(?:_INFO|_MINOR|_SUBMINOR)?$",
+      "followed": false,
+      "rationale": "The version the release reports; the library reports the version of master, whose headers and layouts it has."
+    },
+    {
+      "id": "master-backend-surface",
+      "only_in": "master",
+      "kinds": ["macro"],
+      "source_regex": "^include/xmlsec/openssl/",
+      "followed": false,
+      "rationale": "A backend header of master; no backend header is shipped for any build."
+    },
+    {
+      "id": "master-version",
+      "only_in": "master",
+      "kinds": ["macro"],
+      "name_regex": "^XMLSEC_VERSION(?:_INFO|_MINOR|_SUBMINOR)?$",
+      "followed": true,
+      "rationale": "The version master reports, which the library's version.h and version checks carry."
+    }
   ]
 }

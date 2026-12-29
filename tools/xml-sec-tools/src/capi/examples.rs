@@ -254,39 +254,24 @@ pub(crate) enum Check<'c> {
     /// The output is checked by `reader`, the later case that reads this
     /// case's result file: the oracle's build of it, given the library's
     /// output in place of that file, prints what it prints given the
-    /// oracle's own output of the same run. When `printed`, the outputs
-    /// themselves also agree but for their line breaks: a reader that does
-    /// not check every element (a key name) cannot hide a wrong one.
-    Read { reader: &'c Case, printed: bool },
+    /// oracle's own output of the same run.
+    Read { reader: &'c Case },
 }
 
-/// The signing examples whose output carries the `KeyInfo` the template
-/// functions add, which master writes with other line breaks than the
-/// release. Against the release they are checked by their verification.
-const MASTER_LAYOUT: [&str; 3] = ["sign2", "sign3", "sign4"];
-
-/// How `case` of `cases` is compared against a `build` oracle. An
-/// encryption's output is random, and a signature master lays out
-/// differently from the release is valid all the same: both are read back
-/// by the case that reads their result file.
+/// How `case` of `cases` is compared with the oracle: an encryption's output
+/// is random, so it is read back by the case that reads its result file.
 ///
 /// # Errors
 /// Such a case that no later case reads.
-pub(crate) fn check<'c>(case: &Case, cases: &'c [Case], build: &str) -> Result<Check<'c>, String> {
-    let random = case.program.starts_with("encrypt");
-    let layout = build == "release" && MASTER_LAYOUT.contains(&case.program.as_str());
-    if !random && !layout {
+pub(crate) fn check<'c>(case: &Case, cases: &'c [Case]) -> Result<Check<'c>, String> {
+    if !case.program.starts_with("encrypt") {
         return Ok(Check::Oracle);
     }
     let result = case.result();
     cases
         .iter()
         .find(|other| other.args.first() == Some(&result))
-        .map(|reader| Check::Read {
-            reader,
-            // A random output has nothing to compare as printed.
-            printed: !random,
-        })
+        .map(|reader| Check::Read { reader })
         .ok_or_else(|| format!("no case reads {result}, which {} writes", case.program))
 }
 
@@ -304,15 +289,14 @@ pub(crate) struct Flags<'a> {
     pub(crate) oracle: &'a [String],
 }
 
-/// Builds every example of the donor's `make check` once against the
-/// `build` oracle as the donor wrote it and once ported against the library,
-/// then runs each case.
+/// Builds every example of the donor's `make check` once against the oracle
+/// as the donor wrote it and once ported against the library, then runs each
+/// case.
 pub(crate) fn qualify(
     host: &str,
     prefix: &Path,
     library: &Library,
     flags: &Flags<'_>,
-    build_name: &str,
     scratch: &Path,
     runner: &mut impl Run,
 ) -> Result<(), Failure> {
@@ -373,7 +357,7 @@ pub(crate) fn qualify(
     // Every case runs, so one pass names every difference.
     let mut differing = Vec::new();
     for (index, case) in cases.iter().enumerate() {
-        let outcome = check(case, &cases, build_name)
+        let outcome = check(case, &cases)
             .map_err(Failure::from)
             .and_then(|check| run.case(index, case, &check, runner));
         match outcome {
@@ -444,7 +428,7 @@ impl Runs<'_> {
                     &self.output(runner, &each.ours, &args, false)?,
                 )?;
             }
-            Check::Read { reader, printed } => {
+            Check::Read { reader } => {
                 // Kept where a failed comparison keeps its outputs: a random
                 // encryption cannot be produced again to inspect it.
                 let kept = root().join(KEPT);
@@ -458,13 +442,6 @@ impl Runs<'_> {
                 };
                 let ours = self.output(runner, &each.ours, &args, false)?;
                 let theirs = self.output(runner, &each.oracle, &args, true)?;
-                if *printed {
-                    compare(
-                        &format!("{label} but for line breaks between elements"),
-                        &line_breaks_between_elements(&theirs),
-                        &line_breaks_between_elements(&ours),
-                    )?;
-                }
                 let produced = write("ours", &ours)?;
                 let reference = write("oracle", &theirs)?;
                 let program = &self.find(&reader.program)?.oracle;
@@ -558,36 +535,6 @@ fn build(
         });
     }
     Ok(built)
-}
-
-/// `xml` without the runs of line breaks that stand between a `>` and a `<`:
-/// the layout master writes differently from the release. A line break
-/// inside an element's text (a key name, base64) is kept, so a changed value
-/// still differs.
-pub(crate) fn line_breaks_between_elements(xml: &str) -> String {
-    let bytes = xml.as_bytes();
-    let mut kept = String::with_capacity(xml.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'\n' {
-            let end = bytes[index..]
-                .iter()
-                .position(|&byte| byte != b'\n')
-                .map_or(bytes.len(), |offset| index + offset);
-            let between = index > 0 && bytes[index - 1] == b'>' && bytes.get(end) == Some(&b'<');
-            if !between {
-                kept.push_str(&xml[index..end]);
-            }
-            index = end;
-            continue;
-        }
-        let next = xml[index..]
-            .find('\n')
-            .map_or(xml.len(), |offset| index + offset);
-        kept.push_str(&xml[index..next]);
-        index = next;
-    }
-    kept
 }
 
 /// Fails with the first line where `actual` differs from `expected`.

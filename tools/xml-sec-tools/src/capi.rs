@@ -1193,22 +1193,14 @@ fn qualify_xmlsec1(
     if !differing.is_empty() {
         return Err(differing.join("\n").into());
     }
-    // The release's examples call functions master deprecated, which the
-    // library's headers mark as master does: the warning stays, it is not an
-    // error. An MSVC build passes on only the defines of these flags.
-    let mut ours_examples = ours.clone();
-    if compared == "release" {
-        ours_examples.push("-Wno-error=deprecated-declarations".to_owned());
-    }
     examples::qualify(
         host,
         prefix,
         &library,
         &examples::Flags {
-            ours: &ours_examples,
+            ours: &ours,
             oracle: &plain_oracle,
         },
-        compared,
         scratch,
         runner,
     )

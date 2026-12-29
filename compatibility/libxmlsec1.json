@@ -4,7 +4,7 @@
     "project": "libxmlsec1",
     "repository": "https://github.com/lsh123/xmlsec",
     "release": "1.3.14",
-    "master": "1.3.14"
+    "master": "1.4.0"
   },
   "generated_by": "xml-sec-capability-ledger/4",
   "evidence": {
@@ -247,6 +247,11 @@
       "rationale": "The native Rust API implements this mechanism, but the default policies refuse it. The cipher must be listed in the operation's algorithm allowlist, the agreement in the key establishment policy's agreement list (the defaults admit only ECDH-ES and X25519) and ML-KEM key transport in its encapsulation set, as the libxmlsec1-compatible profile lists them; ML-DSA and SLH-DSA signatures need a signature allowlist the caller writes, since no built-in profile lists them. SLH-DSA and ML-KEM also require the experimental-pq build feature.",
       "evidence": "modern-policy-tests"
     },
+    "unfollowed-release-surface": {
+      "outcome": "intentionally-unsupported",
+      "rationale": "The release's form of this item, which master changed or removed; the library follows master, so its headers and exports carry master's form (or nothing, for an item master removed) and not this one.",
+      "evidence": "c-library-surface"
+    },
     "unread-key-info-uri": {
       "outcome": "behavior-compatible",
       "rationale": "libxmlsec1 defines the identifier but no key-data klass reads it: a KeyInfo element of this type yields no key in libxmlsec1 or in the core, and no klass of the C library carries it.",
@@ -258,7 +263,28 @@
       "evidence": "xmldsig2ed-tests"
     }
   },
-  "divergences": {},
+  "divergences": {
+    "master-backend-surface": {
+      "only_in": "master",
+      "followed": false,
+      "rationale": "A backend header of master; no backend header is shipped for any build."
+    },
+    "master-version": {
+      "only_in": "master",
+      "followed": true,
+      "rationale": "The version master reports, which the library's version.h and version checks carry."
+    },
+    "release-backend-surface": {
+      "only_in": "release",
+      "followed": false,
+      "rationale": "A backend header of the release; no backend header is shipped for any build."
+    },
+    "release-version": {
+      "only_in": "release",
+      "followed": false,
+      "rationale": "The version the release reports; the library reports the version of master, whose headers and layouts it has."
+    }
+  },
   "items": [
     {
       "kind": "algorithm-uri",
@@ -40373,7 +40399,31 @@
         "#elif OPENSSL_VERSION_NUMBER >= 0x30000000L",
         "#elif OPENSSL_VERSION_NUMBER >= 0x10101000L"
       ],
-      "classification": "backend-specific-surface"
+      "only_in": "release",
+      "classification": "backend-specific-surface",
+      "divergence": "release-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_111",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_111 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x40000000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x30500000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x30300000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x30000000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x10101000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
     },
     {
       "kind": "macro",
@@ -40388,7 +40438,9 @@
         "#else",
         "#if OPENSSL_VERSION_NUMBER >= 0x40000000L"
       ],
-      "classification": "backend-specific-surface"
+      "only_in": "release",
+      "classification": "backend-specific-surface",
+      "divergence": "release-backend-surface"
     },
     {
       "kind": "macro",
@@ -40404,7 +40456,9 @@
         "#if OPENSSL_VERSION_NUMBER >= 0x40000000L",
         "#elif OPENSSL_VERSION_NUMBER >= 0x30500000L"
       ],
-      "classification": "backend-specific-surface"
+      "only_in": "release",
+      "classification": "backend-specific-surface",
+      "divergence": "release-backend-surface"
     },
     {
       "kind": "macro",
@@ -40421,7 +40475,9 @@
         "#elif OPENSSL_VERSION_NUMBER >= 0x30500000L",
         "#elif OPENSSL_VERSION_NUMBER >= 0x30300000L"
       ],
-      "classification": "backend-specific-surface"
+      "only_in": "release",
+      "classification": "backend-specific-surface",
+      "divergence": "release-backend-surface"
     },
     {
       "kind": "macro",
@@ -40439,7 +40495,104 @@
         "#elif OPENSSL_VERSION_NUMBER >= 0x30300000L",
         "#elif OPENSSL_VERSION_NUMBER >= 0x30000000L"
       ],
-      "classification": "backend-specific-surface"
+      "only_in": "release",
+      "classification": "backend-specific-surface",
+      "divergence": "release-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_300",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_300 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_300",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_300 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x40000000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_300",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_300 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x40000000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x30500000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_300",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_300 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x40000000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x30500000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x30300000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_300",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_300 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x40000000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x30500000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x30300000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x30000000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
     },
     {
       "kind": "macro",
@@ -40454,7 +40607,9 @@
         "#else",
         "#if OPENSSL_VERSION_NUMBER >= 0x40000000L"
       ],
-      "classification": "backend-specific-surface"
+      "only_in": "release",
+      "classification": "backend-specific-surface",
+      "divergence": "release-backend-surface"
     },
     {
       "kind": "macro",
@@ -40470,7 +40625,9 @@
         "#if OPENSSL_VERSION_NUMBER >= 0x40000000L",
         "#elif OPENSSL_VERSION_NUMBER >= 0x30500000L"
       ],
-      "classification": "backend-specific-surface"
+      "only_in": "release",
+      "classification": "backend-specific-surface",
+      "divergence": "release-backend-surface"
     },
     {
       "kind": "macro",
@@ -40487,7 +40644,83 @@
         "#elif OPENSSL_VERSION_NUMBER >= 0x30500000L",
         "#elif OPENSSL_VERSION_NUMBER >= 0x30300000L"
       ],
-      "classification": "backend-specific-surface"
+      "only_in": "release",
+      "classification": "backend-specific-surface",
+      "divergence": "release-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_330",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_330 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_330",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_330 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x40000000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_330",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_330 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x40000000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x30500000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_330",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_330 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x40000000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x30500000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x30300000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
     },
     {
       "kind": "macro",
@@ -40502,7 +40735,9 @@
         "#else",
         "#if OPENSSL_VERSION_NUMBER >= 0x40000000L"
       ],
-      "classification": "backend-specific-surface"
+      "only_in": "release",
+      "classification": "backend-specific-surface",
+      "divergence": "release-backend-surface"
     },
     {
       "kind": "macro",
@@ -40518,7 +40753,63 @@
         "#if OPENSSL_VERSION_NUMBER >= 0x40000000L",
         "#elif OPENSSL_VERSION_NUMBER >= 0x30500000L"
       ],
-      "classification": "backend-specific-surface"
+      "only_in": "release",
+      "classification": "backend-specific-surface",
+      "divergence": "release-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_350",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_350 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_350",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_350 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x40000000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_350",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_350 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x40000000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x30500000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
     },
     {
       "kind": "macro",
@@ -40533,7 +40824,61 @@
         "#else",
         "#if OPENSSL_VERSION_NUMBER >= 0x40000000L"
       ],
-      "classification": "backend-specific-surface"
+      "only_in": "release",
+      "classification": "backend-specific-surface",
+      "divergence": "release-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_400",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_400 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_400",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_400 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L",
+        "#elif OPENSSL_VERSION_NUMBER >= 0x40000000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_OPENSSL_API_410",
+      "source": "include/xmlsec/openssl/crypto.h",
+      "detail": "#define XMLSEC_OPENSSL_API_410 1",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
+        "#if defined(LIBRESSL_VERSION_NUMBER)",
+        "#elif defined(OPENSSL_IS_BORINGSSL)",
+        "#elif defined(OPENSSL_IS_AWSLC)",
+        "#else",
+        "#if OPENSSL_VERSION_NUMBER >= 0x40100000L"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
     },
     {
       "kind": "macro",
@@ -40948,7 +41293,21 @@
       "conditions": [
         "#ifndef XMLSEC_VERSION_H"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "unfollowed-release-surface",
+      "divergence": "release-version"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_VERSION",
+      "source": "include/xmlsec/version.h.in",
+      "detail": "#define XMLSEC_VERSION \"1.4.0\"",
+      "conditions": [
+        "#ifndef XMLSEC_VERSION_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-version"
     },
     {
       "kind": "macro",
@@ -40968,7 +41327,21 @@
       "conditions": [
         "#ifndef XMLSEC_VERSION_H"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "unfollowed-release-surface",
+      "divergence": "release-version"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_VERSION_INFO",
+      "source": "include/xmlsec/version.h.in",
+      "detail": "#define XMLSEC_VERSION_INFO \"10400:0:0\"",
+      "conditions": [
+        "#ifndef XMLSEC_VERSION_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-version"
     },
     {
       "kind": "macro",
@@ -40988,7 +41361,33 @@
       "conditions": [
         "#ifndef XMLSEC_VERSION_H"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "unfollowed-release-surface",
+      "divergence": "release-version"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_VERSION_MINOR",
+      "source": "include/xmlsec/version.h.in",
+      "detail": "#define XMLSEC_VERSION_MINOR 4",
+      "conditions": [
+        "#ifndef XMLSEC_VERSION_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-version"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_VERSION_SUBMINOR",
+      "source": "include/xmlsec/version.h.in",
+      "detail": "#define XMLSEC_VERSION_SUBMINOR 0",
+      "conditions": [
+        "#ifndef XMLSEC_VERSION_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-version"
     },
     {
       "kind": "macro",
@@ -40998,7 +41397,9 @@
       "conditions": [
         "#ifndef XMLSEC_VERSION_H"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "unfollowed-release-surface",
+      "divergence": "release-version"
     },
     {
       "kind": "macro",

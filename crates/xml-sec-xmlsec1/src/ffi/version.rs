@@ -3,4 +3,4 @@
 //! `xml-sec-tools xmlsec1-headers`; edits are overwritten.
 
 /// `XMLSEC_VERSION_MAJOR`, `XMLSEC_VERSION_MINOR`, `XMLSEC_VERSION_SUBMINOR`.
-pub(crate) const VERSION: (core::ffi::c_int, core::ffi::c_int, core::ffi::c_int) = (1, 3, 14);
+pub(crate) const VERSION: (core::ffi::c_int, core::ffi::c_int, core::ffi::c_int) = (1, 4, 0);

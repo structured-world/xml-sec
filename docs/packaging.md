@@ -34,7 +34,7 @@ the installed package through pkg-config and through CMake.
 
 `xmlsec1-rs` is named apart from upstream libxmlsec1. Its version is the
 libxmlsec1 version it implements and reports through `xmlSecCheckVersion`
-(1.3.14), and its SONAME carries the major version: `libxmlsec1-rs.so.1`,
+(1.4.0), and its SONAME carries the major version: `libxmlsec1-rs.so.1`,
 `libxmlsec1-rs.1.dylib`, `xmlsec1-rs.dll` with `xmlsec1-rs.dll.lib` (MSVC) or
 `xmlsec1-rs.dll.a` (MinGW). `pkg-config --cflags xmlsec1-rs` gives the same
 `XMLSEC_*` defines upstream's `xmlsec1.pc` gives for the features this build
