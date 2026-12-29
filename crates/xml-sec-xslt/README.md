@@ -119,8 +119,9 @@ argument need a clock, `FixedClock` for reproducible output or `SystemClock`.
 the limits, resources and extensions of a run from its operation policy. This
 crate depends on no part of it and knows no signature, key or encryption types.
 
-The crate needs the standard library: its `std` feature is on by default and
-required.
+The crate needs the standard library. Its `std` feature, on by default, looks up
+document content in randomly seeded hash tables; without it ordered trees take
+their place.
 
 ## Development
 

@@ -23,6 +23,9 @@ mod tests;
 const PACKAGE: &str = "xml-sec-xslt";
 const MANIFEST: &str = "crates/xml-sec-xslt/Cargo.toml";
 
+/// How `cargo metadata` names crates.io, whichever protocol reads its index.
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
 /// Repository files and directories of the package, and where they go.
 const CONTENTS: [(&str, &str); 13] = [
     ("src/xslt_crate.rs", "src/lib.rs"),
@@ -158,8 +161,8 @@ pub(crate) fn stage(repository: &Path, package: &Path) -> Result<(), String> {
 }
 
 /// The oldest toolchain the package declares, from `cargo metadata` of its
-/// archive, whose graph must come from the registry and hold no other package
-/// of this project.
+/// archive, whose graph must come from crates.io and hold no other package of
+/// this project.
 pub(crate) fn oldest_toolchain(metadata: &Value) -> Result<String, String> {
     let packages = metadata["packages"]
         .as_array()
@@ -171,9 +174,9 @@ pub(crate) fn oldest_toolchain(metadata: &Value) -> Result<String, String> {
             oldest = package["rust_version"].as_str();
         } else if name.starts_with("xml-sec") {
             return Err(format!("the packaged engine depends on {name}"));
-        } else if package["source"].is_null() {
+        } else if package["source"] != CRATES_IO {
             return Err(format!(
-                "the packaged engine takes {name} from outside the registry"
+                "the packaged engine takes {name} from outside crates.io"
             ));
         }
     }

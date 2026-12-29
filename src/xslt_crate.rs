@@ -37,9 +37,6 @@
 
 #![deny(unsafe_code)]
 
-#[cfg(not(feature = "std"))]
-compile_error!("the XSLT engine needs the standard library: enable the `std` feature");
-
 extern crate alloc;
 // The XPath engine's own XML parser only builds test documents.
 #[cfg(test)]

@@ -22,8 +22,8 @@ path = "../../src/xslt_crate.rs"
 
 [features]
 default = ["std"]
-# The engine shares state across threads and reads the host clock on request,
-# so it builds only with this feature.
+# Looks up document content in randomly seeded hash tables; without it ordered
+# trees take their place. The engine uses the standard library either way.
 std = ["snafu/std", "structured-asn1/std", "xmlparser/std"]
 benchmark-internals = []
 

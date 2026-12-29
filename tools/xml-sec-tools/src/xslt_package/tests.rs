@@ -161,6 +161,14 @@ fn the_archive_must_resolve_from_the_registry_without_the_xml_security_core() {
             "xml-sec-xml-input",
         ),
         (json!({ "name": "local", "source": null }), "local"),
+        (
+            json!({ "name": "forked", "source": "git+https://example.test/forked#0123abc" }),
+            "forked",
+        ),
+        (
+            json!({ "name": "mirrored", "source": "registry+https://example.test/index" }),
+            "mirrored",
+        ),
     ] {
         let error = oldest_toolchain(&metadata(&extra)).unwrap_err();
         assert!(error.contains(expected), "{error}");
