@@ -340,6 +340,39 @@ fn new_keys_vouching_for_each_other_end_the_check() {
 }
 
 #[test]
+fn another_certificate_of_a_new_key_does_not_annul_its_list() {
+    // The list names every certificate of the key that signed it. Were one of
+    // them to authenticate it against another, each would count as revoked,
+    // the list would be passed over and the revoked leaf accepted.
+    let root = root("root");
+    let old = ca_key(ca_params(CA_NAME, CA_USAGES), &root);
+    let path = [leaf(&old.issuer), old.certificate.der().to_vec()];
+    let key = KeyPair::generate().unwrap();
+    let certified = |serial| {
+        numbered_ca_params(serial)
+            .signed_by(&key, &old.issuer)
+            .unwrap()
+            .der()
+            .to_vec()
+    };
+    let (first, renewed) = (certified(7), certified(8));
+    let signer = Issuer::new(ca_params(CA_NAME, CA_USAGES), key);
+    let list = crl_until(&signer, &[LEAF_SERIAL, 7, 8], 2027);
+    let anchors = [root.der().to_vec()];
+    for (supplied, case) in [
+        (vec![first.clone()], "one certificate"),
+        (vec![first.clone(), first.clone()], "the same one twice"),
+        (vec![first, renewed], "one renewed for the same key"),
+    ] {
+        assert_eq!(
+            verdict(&path, &supplied, &list, &anchors),
+            Err(X509ChainError::Revoked(0)),
+            "{case}"
+        );
+    }
+}
+
+#[test]
 fn a_new_key_of_unknown_standing_refuses_the_list() {
     // The root's only list is out of date, so it cannot tell whether the new
     // key was revoked. Ignoring the key's list could hide a revocation.
@@ -476,6 +509,7 @@ fn a_rolled_over_trust_anchor_authenticates_its_list() {
     );
 }
 
+#[cfg(feature = "xmldsig-sign")]
 #[test]
 fn the_profile_decides_which_anchor_a_list_may_rest_on() {
     // One signature, one list signed under a second trusted root: the

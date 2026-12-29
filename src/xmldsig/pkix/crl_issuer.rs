@@ -119,8 +119,9 @@ pub(super) struct CrlAuthority<'e, 'a> {
 }
 
 /// A CRL issuer whose own revocation is being checked, and the one that check
-/// was started for. None of them is asked for a list meanwhile: it would vouch
-/// for the key that authenticates it, and the checks would not end.
+/// was started for. No certificate of their keys is asked for a list meanwhile:
+/// it would speak about the key that authenticates it, and the checks would not
+/// end.
 #[derive(Clone, Copy)]
 pub(super) struct VouchedIssuer<'e> {
     /// Its place among [`CrlEvidence::certificates`].
@@ -226,10 +227,10 @@ impl<'a> CrlAuthority<'_, 'a> {
         let mut refusal = None;
         for (candidate_index, &candidate) in self.evidence.certificates.iter().enumerate() {
             if core::ptr::eq(candidate, path_issuer)
-                || self.vouches_for(candidate_index)
                 || !self
                     .session
                     .source_names_equal(crl.tbs().issuer(), candidate.tbs().subject())?
+                || self.vouches_for(candidate)?
             {
                 continue;
             }
@@ -273,11 +274,38 @@ impl<'a> CrlAuthority<'_, 'a> {
         refusal.map_or(Ok(None), Err)
     }
 
-    /// Whether this path is checked for the supplied certificate at
-    /// `candidate`, directly or through another CRL issuer.
-    fn vouches_for(&self, candidate: usize) -> bool {
-        self.vouched
-            .is_some_and(|issuer| issuer.chain().any(|vouched| vouched == candidate))
+    /// Whether this path is checked for the key of `candidate`, directly or
+    /// through another CRL issuer. The key signs the list, so any certificate
+    /// of it counts: a copy, or one renewed under another serial number.
+    fn vouches_for(&self, candidate: &Certificate<'_>) -> Result<bool, X509ChainError> {
+        let Some(issuer) = &self.vouched else {
+            return Ok(false);
+        };
+        for vouched in issuer.chain() {
+            if self.same_key(self.evidence.certificates[vouched], candidate)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn same_key(
+        &self,
+        left: &Certificate<'_>,
+        right: &Certificate<'_>,
+    ) -> Result<bool, X509ChainError> {
+        let (left, right) = (
+            left.tbs().public_key().as_bytes(),
+            right.tbs().public_key().as_bytes(),
+        );
+        if left.len() != right.len() {
+            return Ok(false);
+        }
+        self.session
+            .memory()
+            .charge_work(left.len() as u64)
+            .map_err(|reason| self.storage(reason))?;
+        Ok(left == right)
     }
 
     /// Whether a CRL issuer's path may end in `anchor`. RFC 5280 section
@@ -291,18 +319,7 @@ impl<'a> CrlAuthority<'_, 'a> {
         {
             return Ok(true);
         }
-        let (key, own) = (
-            anchor.tbs().public_key().as_bytes(),
-            self.anchor.tbs().public_key().as_bytes(),
-        );
-        if key.len() != own.len() {
-            return Ok(false);
-        }
-        self.session
-            .memory()
-            .charge_work(key.len() as u64)
-            .map_err(|reason| self.storage(reason))?;
-        Ok(key == own
+        Ok(self.same_key(anchor, self.anchor)?
             && self
                 .session
                 .source_names_equal(anchor.tbs().subject(), self.anchor.tbs().subject())?)
