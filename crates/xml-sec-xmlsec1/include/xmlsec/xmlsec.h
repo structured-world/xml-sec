@@ -185,6 +185,36 @@ XMLSEC_EXPORT int       xmlSecCheckVersionExt   (int major,
 
 /** @} */ /* xmlsec_core_helpers */
 
+/* Declared in this header since libxmlsec1 1.4; the 1.3 declarations above
+ * and in the other headers stay as they are. */
+/**
+ * @brief The memory allocation mode.
+ * @details The memory allocation mode (used by xmlSecBuffer and xmlSecPtrList).
+ */
+typedef enum {
+    xmlSecAllocModeExact = 0,   /**< the memory allocation mode that minimizes total allocated memory size. */
+    xmlSecAllocModeDouble,      /**< the memory allocation mode that tries to minimize the number of malloc calls. */
+    xmlSecAllocModeOneAndHalf,  /**< the memory allocation mode that grows by half of the current size. */
+    xmlSecAllocModeInvalid = -1 /**< no allocation mode. */
+} xmlSecAllocMode;
+typedef struct _xmlSecBuffer                                    xmlSecBuffer,
+                                                                *xmlSecBufferPtr;
+typedef struct _xmlSecKeyReq                    xmlSecKeyReq, *xmlSecKeyReqPtr;
+/**
+ * @brief The X.509 key data value.
+ */
+typedef struct _xmlSecKeyX509DataValue                  xmlSecKeyX509DataValue, *xmlSecKeyX509DataValuePtr;
+#ifndef XMLSEC_NO_XMLDSIG
+typedef struct _xmlSecDSigReferenceCtx          xmlSecDSigReferenceCtx,
+                                                *xmlSecDSigReferenceCtxPtr;
+#endif /* ifndef XMLSEC_NO_XMLDSIG */
+XMLSEC_EXPORT xmlSecAllocMode xmlSecAllocModeGetDefault(void);
+XMLSEC_EXPORT xmlSecSize xmlSecAllocModeGrowSize(xmlSecAllocMode allocMode, xmlSecSize size, xmlSecSize minDelta, xmlSecSize maxDelta);
+XMLSEC_EXPORT void xmlSecAllocModeSetDefault(xmlSecAllocMode allocMode);
+#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING
+XMLSEC_EXPORT int xmlSecCryptoDLLoadLibrary(const xmlChar* crypto);
+#endif /* ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING */
+
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */

@@ -169,10 +169,10 @@ fn xmlsec1_version_gate_requires_the_newest_release_or_later() {
         "xmlsec1 1.3.8 (openssl)"
     ));
     assert!(!xmlsec1::version_supports_interop(
-        "xmlsec1 1.3.12 (openssl)"
+        "xmlsec1 1.3.13 (openssl)"
     ));
     assert!(xmlsec1::version_supports_interop(
-        "xmlsec1 1.3.13 (openssl)"
+        "xmlsec1 1.3.14 (openssl)"
     ));
     assert!(xmlsec1::version_supports_interop("xmlsec1 2.0.0 (openssl)"));
     assert!(!xmlsec1::version_supports_interop(
@@ -183,8 +183,8 @@ fn xmlsec1_version_gate_requires_the_newest_release_or_later() {
         "OpenSSL 3.0.0",
         "xmlsec1 unknown OpenSSL 3.0.0",
         "xmlsec1 1.3",
-        "xmlsec1 1.3.13.1",
-        "prefix xmlsec1 1.3.13",
+        "xmlsec1 1.3.14.1",
+        "prefix xmlsec1 1.3.14",
     ] {
         assert!(
             !xmlsec1::version_supports_interop(malformed),
@@ -737,7 +737,7 @@ fn xmlsec1_sign_dsa_template(
         .args([
             "--sign",
             "--lax-key-search",
-            // xmlsec1 1.3.13 disables KeyValue processing by default.
+            // xmlsec1 1.3.14 disables KeyValue processing by default.
             "--enabled-key-data",
             "key-value,dsa",
             "--add-id-attr",

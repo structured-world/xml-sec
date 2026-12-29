@@ -54,7 +54,6 @@ static const char rsaSha256[] =
     "fbbcc8da997fb9f90aed6a1065670c15d4fa4331e6872f0d797bd4a6b74d859428ae70873636336c96ae6a7999b9"
     "df6fb7a19ca674ca5958d59f78ed8247c07711e99747e60a7f28";
 
-#if XS_MASTER_BEHAVIOR
 /* The same, its DigestInfo without the SHA-256 NULL parameters, as some older
  * implementations wrote it */
 static const char rsaSha256AbsentParams[] =
@@ -64,7 +63,6 @@ static const char rsaSha256AbsentParams[] =
     "afef6bc2dbb253c9ca4088355a15df2fb8f937d3302aad053bc371fa9538e568296c195f16efe139a5ef0287fffe"
     "c68adf5ac5bf3c36ab1e651c4fcef8e54b5492bf6d067b8e2209b440802e83a4a112e50f29dc3ddb8b0bfd31e878"
     "e1aec403380d0a780100719d2bcbcfe5b3cd642bd4d2190495e2";
-#endif
 
 /* RSA-PSS with SHA-256, MGF1-SHA-256 and a 32-byte salt by the same key */
 static const char rsaPssSha256[] =
@@ -257,10 +255,8 @@ int main(void) {
     check(xmlSecTransformRsaPssSha256Id, rsa, ec, rsaPssSha256);
     check(xmlSecTransformEcdsaSha256Id, ec, rsa, ecdsaSha256);
     check(xmlSecTransformDsaSha256Id, dsa, rsa, dsaSha256);
-#if XS_MASTER_BEHAVIOR
-    /* master accepts a DigestInfo without its NULL parameters when the
-     * transform context's flag asks for it, without a signature context. */
-    XS_MASTER_BEGIN();
+    /* A DigestInfo without its NULL parameters is accepted when the transform
+     * context's flag asks for it, without a signature context. */
     printf("rsa-sha256 absent digest params\n");
     verify_with(xmlSecTransformRsaSha256Id, rsa, rsaSha256AbsentParams, 0, 0);
     verify_with(xmlSecTransformRsaSha256Id, rsa, rsaSha256AbsentParams, 0,
@@ -269,8 +265,6 @@ int main(void) {
                 XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS);
     verify_with(xmlSecTransformRsaSha256Id, rsa, rsaSha256, 0,
                 XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS);
-    XS_MASTER_END();
-#endif
 
     xmlSecKeyDestroy(rsa);
     xmlSecKeyDestroy(ec);

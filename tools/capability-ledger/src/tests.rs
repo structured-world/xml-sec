@@ -873,6 +873,136 @@ fn c_normalization_removes_comments_but_preserves_literal_markers() {
     );
 }
 
+/// A definition split over lines and the space some declarations put before
+/// their parameter list are layout: neither makes a form of its own.
+#[test]
+fn normalization_ignores_line_splices_and_the_space_before_parameters() {
+    assert_eq!(
+        normalize_c("#define xmlSecThingId \\\n        xmlSecThingGetKlass()").unwrap(),
+        "#define xmlSecThingId xmlSecThingGetKlass()"
+    );
+    // The splice itself is no white space: it may stand inside a token.
+    assert_eq!(
+        normalize_c("#define xmlSecThing fo\\\no").unwrap(),
+        "#define xmlSecThing foo"
+    );
+    assert_eq!(
+        normalize_c("#define xmlSecThing a\\\n b").unwrap(),
+        "#define xmlSecThing a b"
+    );
+    let detail = |declaration: &str| {
+        let mut items = Vec::new();
+        extract_export(
+            declaration,
+            "include/xmlsec/a.h",
+            "include/xmlsec/a.h",
+            1,
+            &mut items,
+        )
+        .expect("an export is extracted");
+        items.remove(0).detail
+    };
+    assert_eq!(
+        detail("XMLSEC_EXPORT int   xmlSecThingRun   (int (*call)(void));"),
+        "XMLSEC_EXPORT int xmlSecThingRun(int (*call)(void));"
+    );
+    assert_eq!(
+        detail("XMLSEC_EXPORT int xmlSecThingRun(int (*call)(void));"),
+        "XMLSEC_EXPORT int xmlSecThingRun(int (*call)(void));"
+    );
+}
+
+/// A build that defines the string constants as macros records the values a
+/// build exporting them as variables does, as the same items and as no macro.
+#[test]
+fn string_constants_are_the_same_items_as_variables_and_as_macros() {
+    let fixture = tempfile::tempdir().expect("strings fixture must be creatable");
+    let write = |build: &str, path: &str, text: &str| {
+        let path = fixture.path().join(build).join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("create a directory");
+        fs::write(path, text).expect("write a donor file");
+    };
+    write(
+        "variables",
+        "src/strings.c",
+        "const xmlChar xmlSecHrefThing[] = \"urn:ns#thing\";\nconst xmlChar xmlSecStringEmpty[] = \"\";\n",
+    );
+    let header = "#define xmlSecHrefThing ((const xmlChar *)\"urn:ns#thing\")\n\
+                  #define xmlSecStringEmpty ((const xmlChar *)\"\")\n\
+                  #define xmlSecHrefOldThing xmlSecHrefThing\n";
+    write("macros", STRINGS_HEADER, header);
+    let strings = |build: &str| {
+        let mut items = Vec::new();
+        extract_algorithm_uris(&fixture.path().join(build), &mut items)
+            .expect("strings are extracted");
+        items
+            .into_iter()
+            .map(|item| (item.kind, item.name, item.source, item.detail))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(strings("variables").len(), 2);
+    assert_eq!(strings("variables"), strings("macros"));
+
+    let mut declared = Vec::new();
+    extract_header(
+        &fixture.path().join("macros"),
+        STRINGS_HEADER,
+        &mut declared,
+    )
+    .expect("the header is extracted");
+    let names: Vec<&str> = declared.iter().map(|item| item.name.as_str()).collect();
+    assert_eq!(names, ["xmlSecHrefOldThing"]);
+}
+
+/// What a header private to libxmlsec1's own libraries declares is an
+/// internal export, like that of a header it does not install.
+#[test]
+fn private_headers_declare_internal_exports() {
+    let donor = tempfile::tempdir().expect("donor fixture must be creatable");
+    for (path, text) in [
+        ("src/own.h", "XMLSEC_EXPORT int xmlSecOwn(void);\n"),
+        (
+            "include/xmlsec/private/list.h",
+            "struct _xmlSecPtrList { int size; };\nXMLSEC_EXPORT int xmlSecPtrListGet(void);\n",
+        ),
+        (
+            "include/xmlsec/openssl/private/evp.h",
+            "XMLSEC_CRYPTO_EXPORT int xmlSecOpenSSLKeyGetEvp(void);\n",
+        ),
+        // An installed header is a consumer's, not an internal one.
+        (
+            "include/xmlsec/openssl/app.h",
+            "XMLSEC_CRYPTO_EXPORT int xmlSecOpenSSLAppInit(void);\n",
+        ),
+    ] {
+        let path = donor.path().join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("create a directory");
+        fs::write(path, text).expect("write a donor file");
+    }
+    let mut items = Vec::new();
+    extract_internal_exports(donor.path(), &mut items).expect("exports are extracted");
+    let found: Vec<(&str, &str, &str)> = items
+        .iter()
+        .map(|item| (item.kind.as_str(), item.name.as_str(), item.source.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "internal-export",
+                "xmlSecOpenSSLKeyGetEvp",
+                "include/xmlsec/openssl/private/evp.h"
+            ),
+            (
+                "internal-export",
+                "xmlSecPtrListGet",
+                "include/xmlsec/private/list.h"
+            ),
+            ("internal-export", "xmlSecOwn", "src/own.h"),
+        ]
+    );
+}
+
 #[test]
 fn c_normalization_rejects_unterminated_lexical_states() {
     // Truncated donor input must fail generation rather than enter the baseline.
@@ -1129,7 +1259,7 @@ fn class_id_detection_uses_the_complete_macro_definition() {
 #[test]
 fn configured_header_substitutes_pinned_version_values() {
     // Installed header details must represent configure output, not @...@ tokens.
-    let configure = r#"AC_INIT([xmlsec1],[1.3.13],[https://example.invalid])
+    let configure = r#"AC_INIT([xmlsec1],[1.3.14],[https://example.invalid])
 XMLSEC_VERSION_MAJOR=$(echo $PACKAGE_VERSION | cut -d. -f1)
 XMLSEC_VERSION_MINOR=$(echo $PACKAGE_VERSION | cut -d. -f2)
 XMLSEC_VERSION_SUBMINOR=$(echo $PACKAGE_VERSION | cut -d. -f3)
@@ -1141,8 +1271,8 @@ XMLSEC_VERSION_INFO="${XMLSEC_VERSION_CURRENT}:0:0""#;
             configure,
         )
         .expect("known substitutions must render");
-    assert!(rendered.contains("\"1.3.13\""));
-    assert!(rendered.contains("\"10313:0:0\""));
+    assert!(rendered.contains("\"1.3.14\""));
+    assert!(rendered.contains("\"10314:0:0\""));
 
     let error = render_configured_header("@UNKNOWN_VALUE@", configure)
         .expect_err("unknown substitutions must fail closed");

@@ -223,15 +223,8 @@ static void empty_result_dump(void) {
     xmlSecBufferPtr empty = xmlSecBufferCreate(0);
     printf("empty result dump\n");
     ctx->result = empty;
-    /* Both are master's: the empty result element, and the key info
-     * contexts an encryption context starts with flags 0x20. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
-    fflush(stdout);
-    xmlSecEncCtxDebugXmlDump(ctx, stdout);
-    fflush(stdout);
-    XS_MASTER_END();
-#endif
+    /* An encryption context starts its key info contexts with flags 0x20. */
+    XS_RELEASE_DUMPS(xmlSecEncCtxDebugXmlDump(ctx, stdout));
     /* the result buffer is the caller's here, not the context's */
     ctx->result = NULL;
     xmlSecBufferDestroy(empty);
@@ -675,15 +668,15 @@ static void agreement_round_trip(const char *label, const char *name, int wrong)
 
 #define DHX_KEYS "tests/fixtures/xmlenc/keys/dhx/"
 
-/* Enables in `list` the klasses the donor's DH-ES recipe names
+/* Enables in `ctx` the klasses the donor's DH-ES recipe names
  * (agreement-method,enc-key,key-value,key-name,dh): KeyValue is registered
  * disabled. */
-static void enable_dh_recipe(xmlSecPtrListPtr list) {
-    xmlSecPtrListAdd(list, (void *)xmlSecKeyDataAgreementMethodId);
-    xmlSecPtrListAdd(list, (void *)xmlSecKeyDataEncryptedKeyId);
-    xmlSecPtrListAdd(list, (void *)xmlSecKeyDataValueId);
-    xmlSecPtrListAdd(list, (void *)xmlSecKeyDataNameId);
-    xmlSecPtrListAdd(list, (void *)xmlSecKeyDataDhId);
+static void enable_dh_recipe(xmlSecKeyInfoCtxPtr ctx) {
+    xsTestEnableKeyData(ctx, xmlSecKeyDataAgreementMethodId);
+    xsTestEnableKeyData(ctx, xmlSecKeyDataEncryptedKeyId);
+    xsTestEnableKeyData(ctx, xmlSecKeyDataValueId);
+    xsTestEnableKeyData(ctx, xmlSecKeyDataNameId);
+    xsTestEnableKeyData(ctx, xmlSecKeyDataDhId);
 }
 
 /* Decrypts the DH-ES `doc` with the recipient's manager `mngr` under the
@@ -693,7 +686,7 @@ static void decrypt_dh(xmlDocPtr doc, xmlSecKeysMngrPtr mngr, const xmlSecByte *
     xmlSecEncCtxPtr ctx = xmlSecEncCtxCreate(mngr);
     xmlSecBufferPtr result;
     ctx->keyInfoReadCtx.maxEncryptedKeyLevel = 3;
-    enable_dh_recipe(&(ctx->keyInfoReadCtx.enabledKeyData));
+    enable_dh_recipe(&ctx->keyInfoReadCtx);
     result = xmlSecEncCtxDecryptToBuffer(ctx, xsDocGetRootElement(doc));
     printf("  decrypted: %d same=%d failure=%s\n",
            result != NULL ? (int)xmlSecBufferGetSize(result) : -1,
@@ -760,8 +753,8 @@ static void dh_agreement_round_trip(void) {
     ctx = xmlSecEncCtxCreate(originator);
     ctx->keyInfoReadCtx.maxEncryptedKeyLevel = 3;
     ctx->keyInfoWriteCtx.maxEncryptedKeyLevel = 3;
-    enable_dh_recipe(&(ctx->keyInfoReadCtx.enabledKeyData));
-    enable_dh_recipe(&(ctx->keyInfoWriteCtx.enabledKeyData));
+    enable_dh_recipe(&ctx->keyInfoReadCtx);
+    enable_dh_recipe(&ctx->keyInfoWriteCtx);
     ctx->encKey = xmlSecKeyGenerate(xmlSecKeyDataAesId, 128, xmlSecKeyDataTypeSession);
     printf("  encrypt: %d\n", xmlSecEncCtxBinaryEncrypt(ctx, xsDocGetRootElement(doc),
                                                         (const xmlSecByte *)bytes,
@@ -1107,10 +1100,6 @@ int main(void) {
     dh_agreement_round_trip();
     direct_agreement_round_trip("agreement in the data KeyInfo", 0);
     direct_agreement_round_trip("agreement in the data KeyInfo with another originator key", 1);
-    /* ML-KEM key transport is master's: the release reads none of these
-     * keys. A runtime test keeps the functions compiled in both builds. */
-    if (XS_MASTER_BEHAVIOR) {
-    XS_MASTER_BEGIN();
     mlkem_vector("enc-aes128gcm-kt-ml-kem-512", "ml-kem-512-key.pem", "TestKeyName-ml-kem-512");
     mlkem_vector("enc-aes256gcm-kt-ml-kem-1024", "ml-kem-1024-key.pem", "TestKeyName-ml-kem-1024");
     mlkem_vector("enc-aes256-kt-ml-kem-512", "ml-kem-512-key.pem", "TestKeyName-ml-kem-512");
@@ -1125,8 +1114,6 @@ int main(void) {
                      "TestKeyName-ml-kem-768");
     mlkem_round_trip("enc-aes256gcm-kt-ml-kem-1024", "ml-kem-1024-pubkey.pem",
                      "ml-kem-1024-key.pem", "TestKeyName-ml-kem-1024");
-    XS_MASTER_END();
-    }
     chacha_vector("enc-chacha20-keyname", CHACHA20_KEY, "test-chacha20");
     chacha_vector("enc-chacha20poly1305-keyname", CHACHA20_POLY1305_KEY, "test-chacha20poly1305");
     chacha_vector("enc-chacha20poly1305-aad-keyname", CHACHA20_POLY1305_KEY,

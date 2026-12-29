@@ -53,9 +53,9 @@ function:
   libxmlsec1 keeps them.
 - The Rust declarations of the C structures equal the layouts of the crate's
   headers (checked by the crate's tests, which compile and run
-  `tests/layout.c`); the headers equal libxmlsec1's with the library's tree
-  header in place of libxml2's and the functions it does not offer left out
-  (checked by `xml-sec-tools xmlsec1-headers --check`).
+  `tests/layout.c`); the headers are those of libxmlsec1's newest release with
+  the library's tree header in place of libxml2's, the functions it does not
+  offer left out and the public declarations libxmlsec1 master added (checked by `xml-sec-tools xmlsec1-headers --check`).
 - No unwinding crosses the boundary: every exported function runs its body
   under `catch_unwind`, reports a panic as an internal error and returns its
   failure value.

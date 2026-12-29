@@ -1265,8 +1265,8 @@ unsafe fn hmac_key(ctx: *mut XmlSecDSigCtx) -> *mut crate::ffi::keys::XmlSecKey 
 #[test]
 fn a_reference_context_holds_its_digest_after_the_operation() {
     // As libxmlsec1 leaves them: after signing a reference's result is the
-    // Base64 digest written into its DigestValue; after verifying there is
-    // none, as libxmlsec1's checking digest transform outputs nothing.
+    // Base64 digest written into its DigestValue; after verifying it is an
+    // empty buffer, as libxmlsec1's checking digest transform outputs nothing.
     own_process();
     let template = concat!(
         "<Envelope xmlns=\"urn:envelope\"><Data Id=\"data\">payload</Data>",
@@ -1335,10 +1335,9 @@ fn a_reference_context_holds_its_digest_after_the_operation() {
         assert_eq!((*ctx).status, STATUS_SUCCEEDED);
         let reference = xmlSecPtrListGetItem(&raw mut (*ctx).signed_info_references, 0)
             .cast::<XmlSecDSigReferenceCtx>();
-        assert!(
-            (*reference).result.is_null(),
-            "a verified reference has no result"
-        );
+        let result = (*reference).result;
+        assert!(!result.is_null(), "a verified reference has a result");
+        assert_eq!(crate::ffi::buffer::xmlSecBufferGetSize(result), 0);
         xmlSecDSigCtxDestroy(ctx);
         xsFreeDoc(doc);
         assert_eq!(xmlSecCryptoShutdown(), 0);

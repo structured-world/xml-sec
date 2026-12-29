@@ -34,9 +34,6 @@
 extern "C" {
 #endif /* __cplusplus */
 
-typedef struct _xmlSecDSigReferenceCtx          xmlSecDSigReferenceCtx,
-                                                *xmlSecDSigReferenceCtxPtr;
-
 /**
  * @brief XML Digital Signature processing status.
  */
@@ -269,6 +266,63 @@ XMLSEC_EXPORT void              xmlSecDSigReferenceCtxDebugXmlDump(xmlSecDSigRef
 #define xmlSecDSigReferenceCtxListId \
         xmlSecDSigReferenceCtxListGetKlass()
 XMLSEC_EXPORT xmlSecPtrListId   xmlSecDSigReferenceCtxListGetKlass(void);
+
+/* Declared in this header since libxmlsec1 1.4; the 1.3 declarations above
+ * and in the other headers stay as they are. */
+#ifndef XMLSEC_NO_XMLDSIG
+XMLSEC_EXPORT int xmlSecDSigCtxEnabledReferenceTransformsAdd(xmlSecDSigCtxPtr dsigCtx, xmlSecTransformId transformId);
+XMLSEC_EXPORT void xmlSecDSigCtxEnabledReferenceTransformsClear(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT int xmlSecDSigCtxEnabledReferenceTransformsContains(xmlSecDSigCtxPtr dsigCtx, xmlSecTransformId transformId);
+XMLSEC_EXPORT xmlSecTransformId* xmlSecDSigCtxEnabledReferenceTransformsGetAll(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT int xmlSecDSigCtxEnabledSignatureTransformsAdd(xmlSecDSigCtxPtr dsigCtx, xmlSecTransformId transformId);
+XMLSEC_EXPORT void xmlSecDSigCtxEnabledSignatureTransformsClear(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT int xmlSecDSigCtxEnabledSignatureTransformsContains(xmlSecDSigCtxPtr dsigCtx, xmlSecTransformId transformId);
+XMLSEC_EXPORT xmlSecTransformId* xmlSecDSigCtxEnabledSignatureTransformsGetAll(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecTransformPtr xmlSecDSigCtxGetC14NMethod(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecSize xmlSecDSigCtxGetCurReferences(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecTransformId xmlSecDSigCtxGetDefC14NMethodId(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecTransformId xmlSecDSigCtxGetDefDigestMethodId(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecTransformId xmlSecDSigCtxGetDefSignMethodId(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecTransformUriType xmlSecDSigCtxGetEnabledReferenceUris(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecDSigFailureReason xmlSecDSigCtxGetFailureReason(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT unsigned int xmlSecDSigCtxGetFlags(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT const xmlChar* xmlSecDSigCtxGetId(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecKeyInfoCtxPtr xmlSecDSigCtxGetKeyInfoReadCtx(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecKeyInfoCtxPtr xmlSecDSigCtxGetKeyInfoWriteCtx(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecSize xmlSecDSigCtxGetMaxReferences(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecTransformOperation xmlSecDSigCtxGetOperation(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecTransformCtxPreExecuteCallback xmlSecDSigCtxGetReferencePreExecuteCallback(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecBufferPtr xmlSecDSigCtxGetResult(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecKeyPtr xmlSecDSigCtxGetSignKey(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecTransformPtr xmlSecDSigCtxGetSignMethod(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlNodePtr xmlSecDSigCtxGetSignValueNode(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecDSigStatus xmlSecDSigCtxGetStatus(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecTransformCtxPtr xmlSecDSigCtxGetTransformCtx(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT void* xmlSecDSigCtxGetUserData(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecDSigReferenceCtxPtr xmlSecDSigCtxManifestReferencesGetAt(xmlSecDSigCtxPtr dsigCtx, xmlSecSize pos);
+XMLSEC_EXPORT xmlSecSize xmlSecDSigCtxManifestReferencesGetSize(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT int xmlSecDSigCtxSetDefC14NMethodId(xmlSecDSigCtxPtr dsigCtx, xmlSecTransformId defC14NMethodId);
+XMLSEC_EXPORT int xmlSecDSigCtxSetDefDigestMethodId(xmlSecDSigCtxPtr dsigCtx, xmlSecTransformId defDigestMethodId);
+XMLSEC_EXPORT int xmlSecDSigCtxSetDefSignMethodId(xmlSecDSigCtxPtr dsigCtx, xmlSecTransformId defSignMethodId);
+XMLSEC_EXPORT int xmlSecDSigCtxSetEnabledReferenceUris(xmlSecDSigCtxPtr dsigCtx, xmlSecTransformUriType enabledReferenceUris);
+XMLSEC_EXPORT int xmlSecDSigCtxSetFlags(xmlSecDSigCtxPtr dsigCtx, unsigned int flags);
+XMLSEC_EXPORT int xmlSecDSigCtxSetMaxReferences(xmlSecDSigCtxPtr dsigCtx, xmlSecSize maxReferences);
+XMLSEC_EXPORT int xmlSecDSigCtxSetReferencePreExecuteCallback(xmlSecDSigCtxPtr dsigCtx, xmlSecTransformCtxPreExecuteCallback referencePreExecuteCallback);
+XMLSEC_EXPORT int xmlSecDSigCtxSetSignKey(xmlSecDSigCtxPtr dsigCtx, xmlSecKeyPtr signKey);
+XMLSEC_EXPORT int xmlSecDSigCtxSetUserData(xmlSecDSigCtxPtr dsigCtx, void* userData);
+XMLSEC_EXPORT xmlSecDSigReferenceCtxPtr xmlSecDSigCtxSignedInfoReferencesGetAt(xmlSecDSigCtxPtr dsigCtx, xmlSecSize pos);
+XMLSEC_EXPORT xmlSecSize xmlSecDSigCtxSignedInfoReferencesGetSize(xmlSecDSigCtxPtr dsigCtx);
+XMLSEC_EXPORT xmlSecTransformPtr xmlSecDSigReferenceCtxGetDigestMethod(xmlSecDSigReferenceCtxPtr dsigRefCtx);
+XMLSEC_EXPORT const xmlChar* xmlSecDSigReferenceCtxGetId(xmlSecDSigReferenceCtxPtr dsigRefCtx);
+XMLSEC_EXPORT xmlSecDSigReferenceOrigin xmlSecDSigReferenceCtxGetOrigin(xmlSecDSigReferenceCtxPtr dsigRefCtx);
+XMLSEC_EXPORT xmlSecBufferPtr xmlSecDSigReferenceCtxGetResult(xmlSecDSigReferenceCtxPtr dsigRefCtx);
+XMLSEC_EXPORT xmlSecDSigStatus xmlSecDSigReferenceCtxGetStatus(xmlSecDSigReferenceCtxPtr dsigRefCtx);
+XMLSEC_EXPORT xmlSecTransformCtxPtr xmlSecDSigReferenceCtxGetTransformCtx(xmlSecDSigReferenceCtxPtr dsigRefCtx);
+XMLSEC_EXPORT const xmlChar* xmlSecDSigReferenceCtxGetType(xmlSecDSigReferenceCtxPtr dsigRefCtx);
+XMLSEC_EXPORT const xmlChar* xmlSecDSigReferenceCtxGetUri(xmlSecDSigReferenceCtxPtr dsigRefCtx);
+XMLSEC_EXPORT void* xmlSecDSigReferenceCtxGetUserData(xmlSecDSigReferenceCtxPtr dsigRefCtx);
+XMLSEC_EXPORT int xmlSecDSigReferenceCtxSetUserData(xmlSecDSigReferenceCtxPtr dsigRefCtx, void* userData);
+#endif /* ifndef XMLSEC_NO_XMLDSIG */
 
 #ifdef __cplusplus
 }

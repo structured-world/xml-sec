@@ -10,27 +10,31 @@
 //! `TSTR` helpers declare the UTF-16 strings the library takes
 //! ([`ABI_EDITS`]). The string
 //! constants those headers declare (`strings.h`) carry the bytes the oracle
-//! library exports under the same names, read from its shared library; its
-//! `version.h` numbers become the crate's version module and the `Version:`
-//! line of its pkg-config template.
+//! library exports under the same names, read from its shared library.
 //! Without arguments the command writes the headers and generates the string
 //! table from the oracle installed under `XMLSEC1_PREFIX`; `--check` fails on
 //! any difference. Backend headers (`xmlsec/openssl/...`) are not part of the
 //! generic tier.
 //!
-//! The headers follow libxmlsec1 master, so they are generated from and
-//! checked against a master build. Against the newest release `--check`
-//! compares the string constants both export: their bytes are the same,
-//! except the identifiers the ledger records as divergent; the rest of the
-//! release's surface is checked by the ledger.
+//! The oracle is the newest libxmlsec1 release: its headers declare the
+//! structures with their fields and the string variables. What libxmlsec1
+//! master declares beside them, and master's version, come from the ledger
+//! ([`complete`]), which is itself checked against master; that version
+//! becomes the crate's version module and the `Version:` line of its
+//! pkg-config template.
 
 use crate::repo::{Failure, root};
 use object::{NameOrOrdinal, Object as _, ObjectSection as _};
 use serde_json::Value;
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 mod tests;
+
+/// The headers of one build, by file name.
+pub(crate) type Headers = BTreeMap<String, String>;
 
 /// Every generic header libxmlsec1 installs.
 pub(crate) const HEADERS: [&str; 27] = [
@@ -120,8 +124,8 @@ pub(crate) const FIELD_READS: [(&str, &str); 1] = [(
 /// consumer, so a define changes no default of it; a certificate
 /// verification without a time of its own uses the library policy's
 /// verification time before the system clock; the version check compares
-/// version numbers, while the struct layouts follow libxmlsec1 master, so it
-/// promises no binary compatibility; a signature context keeps state of its
+/// version numbers, the reported one libxmlsec1 master's and the struct
+/// layouts the release's, so it promises no binary compatibility; a signature context keeps state of its
 /// own in its write `KeyInfo` context, which the caller must not initialize
 /// or finalize; and a context's limit narrows the library policy's, so zero
 /// lifts the context's limit and leaves the policy's in force.
@@ -286,14 +290,24 @@ pub(crate) const ABI_EDITS: [(&str, &str); 2] = [
     ),
 ];
 
+/// The last enumerator of the release's allocation modes, with the modes
+/// libxmlsec1 master adds. Master gives the release's modes other numbers;
+/// here they keep the release's, and the new ones take numbers it does not
+/// use.
+pub(crate) const ENUM_ADDITIONS: [(&str, &str); 1] = [(
+    "    xmlSecAllocModeDouble       /**< the memory allocation mode that tries to minimize the number of malloc calls. */",
+    "    xmlSecAllocModeDouble,      /**< the memory allocation mode that tries to minimize the number of malloc calls. */
+    xmlSecAllocModeOneAndHalf,  /**< the memory allocation mode that grows by half of the current size. */
+    xmlSecAllocModeInvalid = -1 /**< no allocation mode. */",
+)];
+
 /// `header` with libxml2's includes replaced by one include of the tree
 /// header, every declaration of a [`NOT_OFFERED`] function replaced by a
 /// comment saying so, every [`FIELD_READS`] line read through the accessor,
 /// every [`DOC_EDITS`] line restated, every [`CALLER_NOTES`] comment put
-/// before its declaration and every [`ABI_EDITS`] declaration given the
-/// library's types.
-pub(crate) fn adapted(header: &[u8]) -> Result<Vec<u8>, String> {
-    let text = std::str::from_utf8(header).map_err(|_| "a header is not UTF-8")?;
+/// before its declaration, every [`ABI_EDITS`] declaration given the
+/// library's types and every [`ENUM_ADDITIONS`] enumeration completed.
+pub(crate) fn adapted(text: &str) -> String {
     let mut lines = Vec::new();
     let mut included = false;
     let mut xslt_included = false;
@@ -336,6 +350,7 @@ pub(crate) fn adapted(header: &[u8]) -> Result<Vec<u8>, String> {
             .iter()
             .chain(&DOC_EDITS)
             .chain(&ABI_EDITS)
+            .chain(&ENUM_ADDITIONS)
             .find(|(original, _)| *original == body)
         {
             lines.push(format!("{replacement}{}", &line[body.len()..]));
@@ -343,7 +358,7 @@ pub(crate) fn adapted(header: &[u8]) -> Result<Vec<u8>, String> {
         }
         lines.push(line.to_owned());
     }
-    Ok(lines.concat().into_bytes())
+    lines.concat()
 }
 
 /// Where the crate keeps its copy.
@@ -351,45 +366,16 @@ pub(crate) const TARGET: &str = "crates/xml-sec-xmlsec1/include/xmlsec";
 /// The generated string table of the crate.
 pub(crate) const STRINGS: &str = "crates/xml-sec-xmlsec1/src/ffi/strings.rs";
 /// The ledger listing every exported string constant.
-const LEDGER: &str = "compatibility/libxmlsec1.json";
+pub(crate) const LEDGER: &str = "compatibility/libxmlsec1.json";
 
-/// Whether a ledger `item` is one `build` (`release` or `master`) declares:
-/// an item both builds share, or one of that build only.
-fn in_build(item: &Value, build: &str) -> bool {
-    item.get("only_in")
-        .and_then(Value::as_str)
-        .is_none_or(|only| only == build)
-}
-
-/// The string constants the ledger records as exported variables of `build`.
-pub(crate) fn declared_strings(ledger: &str, build: &str) -> Result<Vec<String>, String> {
-    let ledger: Value =
-        serde_json::from_str(ledger).map_err(|error| format!("parse {LEDGER}: {error}"))?;
+/// The string constants the `ledger` records as exported variables of the
+/// release.
+pub(crate) fn declared_strings(ledger: &Value) -> Result<Vec<String>, String> {
     let mut names: Vec<String> = ledger["items"]
         .as_array()
         .ok_or("the ledger has no items")?
         .iter()
-        .filter(|item| item["kind"] == "export-variable" && in_build(item, build))
-        .filter_map(|item| item["name"].as_str().map(str::to_owned))
-        .collect();
-    names.sort();
-    names.dedup();
-    Ok(names)
-}
-
-/// The identifiers whose value the ledger records as differing between the
-/// builds: the algorithm URIs and wire strings of one build only.
-pub(crate) fn divergent_identifiers(ledger: &str) -> Result<Vec<String>, String> {
-    let ledger: Value =
-        serde_json::from_str(ledger).map_err(|error| format!("parse {LEDGER}: {error}"))?;
-    let mut names: Vec<String> = ledger["items"]
-        .as_array()
-        .ok_or("the ledger has no items")?
-        .iter()
-        .filter(|item| {
-            (item["kind"] == "algorithm-uri" || item["kind"] == "wire-string")
-                && item.get("only_in").is_some()
-        })
+        .filter(|item| item["kind"] == "export-variable" && item["only_in"] != "master")
         .filter_map(|item| item["name"].as_str().map(str::to_owned))
         .collect();
     names.sort();
@@ -423,25 +409,6 @@ pub(crate) fn installed_build(prefix: &Path) -> Result<String, String> {
             prefix.display()
         )),
     }
-}
-
-/// The strings of the release `release` that the generated `table` exports
-/// with other bytes or not at all, leaving out the `divergent` identifiers
-/// and the names the ledger does not record for master (`master` lists those
-/// it does), which master removed. Which strings must be exported comes from
-/// the ledger, not from the table under test.
-pub(crate) fn changed_strings(
-    table: &str,
-    release: &[(String, Vec<u8>)],
-    master: &[String],
-    divergent: &[String],
-) -> Vec<String> {
-    release
-        .iter()
-        .filter(|(name, _)| !divergent.contains(name) && master.contains(name))
-        .filter(|(name, bytes)| !table.contains(&render_entry(name, bytes)))
-        .map(|(name, _)| name.clone())
-        .collect()
 }
 
 /// The oracle's shared library under `prefix`.
@@ -595,42 +562,13 @@ pub(crate) fn render_version((major, minor, subminor): (u32, u32, u32)) -> Strin
     .join("\n")
 }
 
-/// The strings the `build` oracle under `prefix` exports, of those the
-/// ledger records for that build.
-fn oracle_strings(prefix: &Path, build: &str) -> Result<Vec<(String, Vec<u8>)>, Failure> {
-    let ledger = std::fs::read_to_string(root().join(LEDGER))
-        .map_err(|error| format!("read {LEDGER}: {error}"))?;
+/// The strings the oracle under `prefix` exports, of those the `ledger`
+/// records for the release.
+fn oracle_strings(prefix: &Path, ledger: &Value) -> Result<Vec<(String, Vec<u8>)>, Failure> {
     let path = library(prefix);
     let bytes =
         std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
-    Ok(exported_strings(
-        &bytes,
-        &declared_strings(&ledger, build)?,
-    )?)
-}
-
-/// `--check` against the release: the strings both export carry the same
-/// bytes, but for the identifiers the ledger records as divergent.
-fn check_release(prefix: &Path) -> Result<(), Failure> {
-    let ledger = std::fs::read_to_string(root().join(LEDGER))
-        .map_err(|error| format!("read {LEDGER}: {error}"))?;
-    let table = std::fs::read_to_string(root().join(STRINGS))
-        .map_err(|error| format!("read {STRINGS}: {error}"))?;
-    let changed = changed_strings(
-        &table,
-        &oracle_strings(prefix, "release")?,
-        &declared_strings(&ledger, "master")?,
-        &divergent_identifiers(&ledger)?,
-    );
-    if changed.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{STRINGS} exports other bytes than the release {}, or none, for {changed:?}; record the divergence in the ledger or follow it",
-            prefix.display()
-        )
-        .into())
-    }
+    Ok(exported_strings(&bytes, &declared_strings(ledger)?)?)
 }
 
 /// The installed headers of the oracle under `prefix`.
@@ -638,41 +576,315 @@ pub(crate) fn source(prefix: &Path) -> PathBuf {
     prefix.join("include/xmlsec1/xmlsec")
 }
 
-/// Headers whose copy in `target` differs from the [`adapted`] header of
-/// `source`, or is missing in either directory.
-pub(crate) fn differences(source: &Path, target: &Path) -> Result<Vec<String>, Failure> {
-    let mut different = Vec::new();
+/// The headers the library ships: every [`adapted`] header of `source` with
+/// what the `ledger` records for master ([`complete`]).
+pub(crate) fn shipped(source: &Path, ledger: &Value) -> Result<Headers, Failure> {
+    let mut headers = Headers::new();
     for header in HEADERS {
-        let read = |dir: &Path| {
-            let path = dir.join(header);
-            match std::fs::read(&path) {
-                Ok(bytes) => Ok(Some(bytes)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(Failure::from(format!("read {}: {error}", path.display()))),
+        let path = source.join(header);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("read {}: {error}", path.display()))?;
+        headers.insert(header.to_owned(), adapted(&text));
+    }
+    complete(&mut headers, ledger)?;
+    Ok(headers)
+}
+
+/// The `headers` whose copy in `target` differs or is missing.
+pub(crate) fn differences(headers: &Headers, target: &Path) -> Result<Vec<String>, Failure> {
+    let mut different = Vec::new();
+    for (header, expected) in headers {
+        let path = target.join(header);
+        match std::fs::read(&path) {
+            Ok(actual) if actual == expected.as_bytes() => {}
+            Ok(_) => different.push(header.clone()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                different.push(header.clone());
             }
-        };
-        let expected = read(source)?.map(|bytes| adapted(&bytes)).transpose()?;
-        let actual = read(target)?;
-        if expected.is_none() || expected != actual {
-            different.push(header.to_owned());
+            Err(error) => return Err(format!("read {}: {error}", path.display()).into()),
         }
     }
     Ok(different)
 }
 
-/// Writes the [`adapted`] copy of every header of `source` to `target`.
-pub(crate) fn copy(source: &Path, target: &Path) -> Result<(), Failure> {
+/// Writes `headers` to `target`.
+pub(crate) fn write(headers: &Headers, target: &Path) -> Result<(), Failure> {
     std::fs::create_dir_all(target)
         .map_err(|error| format!("create {}: {error}", target.display()))?;
-    for header in HEADERS {
-        let from = source.join(header);
-        let to = target.join(header);
-        let bytes =
-            std::fs::read(&from).map_err(|error| format!("read {}: {error}", from.display()))?;
-        std::fs::write(&to, adapted(&bytes)?)
-            .map_err(|error| format!("write {}: {error}", to.display()))?;
+    for (header, text) in headers {
+        let path = target.join(header);
+        std::fs::write(&path, text)
+            .map_err(|error| format!("write {}: {error}", path.display()))?;
     }
     Ok(())
+}
+
+/// A declaration of master's that a release header takes over.
+struct Addition<'a> {
+    header: &'a str,
+    text: String,
+    /// The preprocessor branches around it, the header's own guard left out.
+    conditions: Vec<&'a str>,
+}
+
+/// Adds to the release's `headers` what the `ledger` records for master
+/// alone: its version, the types it declares in another header, and the
+/// functions and macros the library follows. The ledger's items hold each
+/// declaration with the preprocessor branches it stands in; it is put at the
+/// end of the header master declares it in. A function or macro declared by
+/// two headers is declared twice, which C allows; a type is moved instead,
+/// since a second `typedef` needs C11.
+pub(crate) fn complete(headers: &mut Headers, ledger: &Value) -> Result<(), String> {
+    let items = ledger["items"]
+        .as_array()
+        .ok_or("the ledger has no items")?;
+    let of_kind = |kind: &'static str| {
+        items
+            .iter()
+            .filter(move |item| item["kind"] == kind && item["only_in"] == "master")
+            .filter_map(|item| Some((item, public_header(item["source"].as_str()?)?)))
+    };
+    for (item, header) in of_kind("macro").filter(|(_, header)| *header == "version.h") {
+        if let Some(text) = headers.get_mut(header) {
+            set_macro(text, field(item, "name")?, field(item, "detail")?)?;
+        }
+    }
+    let mut additions = Vec::new();
+    for (item, header) in of_kind("enum").chain(of_kind("typedef")) {
+        let name = field(item, "name")?;
+        let Some(origin) = release_header(items, item) else {
+            return Err(format!("{name} is a type of master the release lacks"));
+        };
+        if origin == header {
+            continue;
+        }
+        if let Some(text) = headers.get_mut(origin) {
+            additions.push(Addition {
+                header,
+                text: take_type(text, name)
+                    .ok_or_else(|| format!("{origin} declares no type {name}"))?,
+                conditions: conditions(item, header)?,
+            });
+        }
+    }
+    for (item, header) in of_kind("macro").chain(of_kind("export-function")) {
+        if header == "version.h"
+            || !followed(ledger, item)
+            || release_header(items, item) == Some(header)
+        {
+            continue;
+        }
+        let (name, detail) = (field(item, "name")?, field(item, "detail")?);
+        // The release declares this name as a function-like macro: the
+        // parentheses keep the declaration from being read as its use.
+        let is_macro = item["kind"] == "export-function"
+            && headers
+                .values()
+                .any(|text| text.contains(&format!("#define {name}(")));
+        additions.push(Addition {
+            header,
+            text: if is_macro {
+                detail.replacen(&format!("{name}("), &format!("({name})("), 1)
+            } else {
+                detail.to_owned()
+            },
+            conditions: conditions(item, header)?,
+        });
+    }
+    // The types come first: what follows may name them.
+    let types = additions.partition_point(|addition| addition.text.contains("typedef "));
+    additions[..types].sort_by(by_branch);
+    additions[types..].sort_by(by_branch);
+    for (header, text) in headers.iter_mut() {
+        let own: Vec<&Addition<'_>> = additions
+            .iter()
+            .filter(|addition| addition.header == header)
+            .collect();
+        if !own.is_empty() {
+            append(text, &own).map_err(|error| format!("{header}: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn field<'a>(item: &'a Value, name: &str) -> Result<&'a str, String> {
+    item[name]
+        .as_str()
+        .ok_or_else(|| format!("a ledger item has no {name}"))
+}
+
+/// The file name of a generic public header from its place in the donor's
+/// source tree, a configure template included; `None` for any other source.
+fn public_header(source: &str) -> Option<&str> {
+    let name = source.strip_prefix("include/xmlsec/")?;
+    let name = name.strip_suffix(".in").unwrap_or(name);
+    (!name.contains('/')).then_some(name)
+}
+
+/// The header the release declares the item of the same kind and name in.
+fn release_header<'a>(items: &'a [Value], item: &Value) -> Option<&'a str> {
+    items
+        .iter()
+        .find(|other| {
+            other["kind"] == item["kind"]
+                && other["name"] == item["name"]
+                && other["only_in"] == "release"
+        })
+        .and_then(|other| public_header(other["source"].as_str()?))
+}
+
+fn followed(ledger: &Value, item: &Value) -> bool {
+    item["divergence"]
+        .as_str()
+        .is_some_and(|name| ledger["divergences"][name]["followed"] == true)
+}
+
+/// The branches `item` stands in, without the include guard of `header`.
+fn conditions<'a>(item: &'a Value, header: &str) -> Result<Vec<&'a str>, String> {
+    let guard = format!(
+        "#ifndef XMLSEC_{}",
+        header.replace('.', "_").to_ascii_uppercase()
+    );
+    item["conditions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|condition| {
+            condition
+                .as_str()
+                .ok_or_else(|| "a condition is not text".to_owned())
+        })
+        .filter(|condition| condition.as_ref().ok() != Some(&guard.as_str()))
+        .collect()
+}
+
+/// Gives the macro `name` in `text` the value it has in `definition`.
+fn set_macro(text: &mut String, name: &str, definition: &str) -> Result<(), String> {
+    let value = |line: &str| {
+        let rest = line.strip_prefix("#define ")?.trim_start();
+        let rest = rest.strip_prefix(name)?;
+        rest.starts_with(char::is_whitespace)
+            .then(|| rest.trim().to_owned())
+    };
+    let new = value(definition).ok_or_else(|| format!("{definition} gives {name} no value"))?;
+    let line = text
+        .lines()
+        .find(|line| value(line).is_some())
+        .ok_or_else(|| format!("version.h defines no {name}"))?
+        .to_owned();
+    let old = value(&line).ok_or("a macro without a value")?;
+    let kept = &line[..line.trim_end().len() - old.len()];
+    *text = text.replacen(&line, &format!("{kept}{new}"), 1);
+    Ok(())
+}
+
+/// Removes the `typedef` declaring `name`, with the comment before it, from
+/// `text` and returns it.
+fn take_type(text: &mut String, name: &str) -> Option<String> {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut index = 0;
+    while index < lines.len() {
+        if !lines[index].starts_with("typedef ") {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        let mut depth = 0_usize;
+        loop {
+            let line = lines.get(index)?;
+            depth += line.matches('{').count();
+            depth = depth.checked_sub(line.matches('}').count())?;
+            index += 1;
+            if depth == 0 && line.contains(';') {
+                break;
+            }
+        }
+        let declared = lines[start..index]
+            .concat()
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|word| word == name);
+        if !declared {
+            continue;
+        }
+        let start = if start > 0 && lines[start - 1].trim() == "*/" {
+            lines[..start]
+                .iter()
+                .rposition(|line| line.trim_start().starts_with("/**"))?
+        } else {
+            start
+        };
+        let taken = lines[start..index].concat();
+        // The blank lines around the declaration leave one behind.
+        let blank = lines[..start]
+            .last()
+            .is_none_or(|line| line.trim().is_empty());
+        let after = lines[index..]
+            .iter()
+            .position(|line| !blank || !line.trim().is_empty())
+            .map_or(lines.len(), |skipped| index + skipped);
+        *text = [lines[..start].concat(), lines[after..].concat()].concat();
+        return Some(taken.trim_end().to_owned());
+    }
+    None
+}
+
+/// Puts `additions` at the end of the `extern "C"` block of `text`.
+fn append(text: &mut String, additions: &[&Addition<'_>]) -> Result<(), String> {
+    let end = text
+        .rfind("#ifdef __cplusplus\n}")
+        .ok_or("no end of an extern \"C\" block")?;
+    let mut block = String::from(
+        "/* Declared in this header since libxmlsec1 1.4; the 1.3 declarations above\n * and in the other headers stay as they are. */\n",
+    );
+    let mut open: &[&str] = &[];
+    for addition in additions {
+        change_branch(&mut block, open, &addition.conditions);
+        open = &addition.conditions;
+        block.push_str(&addition.text);
+        block.push('\n');
+    }
+    change_branch(&mut block, open, &[]);
+    block.push('\n');
+    text.insert_str(end, &block);
+    Ok(())
+}
+
+/// The directive of a recorded condition: `if ...`, `elif ...` or `else`.
+fn directive(condition: &str) -> &str {
+    condition.trim_start_matches('#').trim_start()
+}
+
+/// Closes in `block` the branches of `from` that `to` is not in and opens
+/// those of `to`. An `#elif` or `#else` recorded after its `#if` goes on with
+/// that `#if`, so it opens and closes none of its own.
+fn change_branch(block: &mut String, from: &[&str], to: &[&str]) {
+    let shared = from.iter().zip(to).take_while(|(a, b)| a == b).count();
+    for condition in from[shared..].iter().rev() {
+        if directive(condition).starts_with("if") {
+            block.push_str("#endif /* ");
+            block.push_str(directive(condition));
+            block.push_str(" */\n");
+        }
+    }
+    for condition in &to[shared..] {
+        block.push('#');
+        block.push_str(directive(condition));
+        block.push('\n');
+    }
+}
+
+/// Orders branches so that each `#if` is written once: what stands outside a
+/// branch before what stands in it, and an `#if` nested in a branch before
+/// the `#elif` or `#else` that ends the branch.
+fn by_branch(a: &Addition<'_>, b: &Addition<'_>) -> Ordering {
+    let key = |condition: &&str| {
+        let directive = directive(condition);
+        (!directive.starts_with("if"), directive.to_owned())
+    };
+    a.conditions
+        .iter()
+        .map(key)
+        .cmp(b.conditions.iter().map(key))
 }
 
 pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure> {
@@ -690,56 +902,91 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure>
     let prefix = std::env::var_os("XMLSEC1_PREFIX")
         .map(PathBuf::from)
         .ok_or("XMLSEC1_PREFIX must name the installed libxmlsec1 oracle")?;
-    match (installed_build(&prefix)?.as_str(), check) {
-        ("release", true) => return check_release(&prefix),
-        ("release", false) => {
-            return Err(
-                "the headers follow libxmlsec1 master: generate them from a master build".into(),
-            );
-        }
-        _ => {}
+    let ledger = std::fs::read_to_string(root().join(LEDGER))
+        .map_err(|error| format!("read {LEDGER}: {error}"))?;
+    let ledger: Value =
+        serde_json::from_str(&ledger).map_err(|error| format!("parse {LEDGER}: {error}"))?;
+    if check {
+        check_against(&prefix, &ledger, &root().join(TARGET))
+    } else {
+        generate(&prefix, &ledger, &root().join(TARGET))
     }
-    let source = source(&prefix);
-    let target = root().join(TARGET);
-    let strings = render(&oracle_strings(&prefix, "master")?);
-    let version_h = source.join("version.h");
-    let version = header_version(
-        &std::fs::read_to_string(&version_h)
-            .map_err(|error| format!("read {}: {error}", version_h.display()))?,
-    )?;
+}
+
+/// Refuses an oracle under `prefix` that is not the release: master's public
+/// headers have neither the structures nor the string variables.
+fn require_release(prefix: &Path) -> Result<(), Failure> {
+    if installed_build(prefix)? == "release" {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} is not the newest libxmlsec1 release, which the headers are generated from; the ledger check covers master",
+            prefix.display()
+        )
+        .into())
+    }
+}
+
+/// Writes the headers for the oracle under `prefix` to `target`, and every
+/// generated file.
+pub(crate) fn generate(prefix: &Path, ledger: &Value, target: &Path) -> Result<(), Failure> {
+    require_release(prefix)?;
+    // Read from the oracle before the first write: an oracle that cannot be
+    // read must not leave its headers beside files of another build.
+    let headers = shipped(&source(prefix), ledger)?;
+    let generated = generated(prefix, &headers, ledger)?;
+    write(&headers, target)?;
+    for (path, text) in generated {
+        std::fs::write(&path, text)
+            .map_err(|error| format!("write {}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// `--check` against the oracle under `prefix`: the headers in `target` and
+/// every generated file.
+pub(crate) fn check_against(prefix: &Path, ledger: &Value, target: &Path) -> Result<(), Failure> {
+    require_release(prefix)?;
+    let headers = shipped(&source(prefix), ledger)?;
+    let different = differences(&headers, target)?;
+    if !different.is_empty() {
+        return Err(format!(
+            "{} differs from what {} and {LEDGER} generate: {different:?}",
+            target.display(),
+            prefix.display()
+        )
+        .into());
+    }
+    for (path, expected) in &generated(prefix, &headers, ledger)? {
+        let current = std::fs::read_to_string(path).unwrap_or_default();
+        if current != *expected {
+            return Err(format!(
+                "{} differs from what {} generates",
+                path.display(),
+                prefix.display()
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Each file generated from the oracle under `prefix`, with its text: the
+/// string table, and the version module and the package manifest, which carry
+/// the version of the shipped `headers`.
+fn generated(
+    prefix: &Path,
+    headers: &Headers,
+    ledger: &Value,
+) -> Result<[(PathBuf, String); 3], Failure> {
+    let strings = render(&oracle_strings(prefix, ledger)?);
+    let version = header_version(headers.get("version.h").ok_or("no version.h")?)?;
     let module = render_version(version);
     let manifest =
         crate::c_package::versioned_manifest(&crate::c_package::xmlsec1_manifest()?, version)?;
-    let generated = [
+    Ok([
         (root().join(STRINGS), strings),
         (root().join(VERSION_MODULE), module),
         (root().join(crate::c_package::XMLSEC1_MANIFEST), manifest),
-    ];
-    if check {
-        let different = differences(&source, &target)?;
-        if !different.is_empty() {
-            return Err(
-                format!("{TARGET} differs from {}: {different:?}", source.display()).into(),
-            );
-        }
-        for (path, expected) in &generated {
-            let current = std::fs::read_to_string(path).unwrap_or_default();
-            if current != *expected {
-                return Err(format!(
-                    "{} differs from what {} generates",
-                    path.display(),
-                    prefix.display()
-                )
-                .into());
-            }
-        }
-        Ok(())
-    } else {
-        copy(&source, &target)?;
-        for (path, text) in generated {
-            std::fs::write(&path, text)
-                .map_err(|error| format!("write {}: {error}", path.display()))?;
-        }
-        Ok(())
-    }
+    ])
 }

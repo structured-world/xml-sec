@@ -984,7 +984,7 @@ fn installed_headers(donor: &Path) -> Result<Vec<String>, String> {
             .map_err(|error| error.to_string())?
             .path()
             .join("Makefile.am");
-        if path.is_file() {
+        if path.is_file() && !path.starts_with(donor.join(PRIVATE_HEADERS)) {
             makefiles.push(path);
         }
     }
@@ -1094,6 +1094,8 @@ fn extract_export(
     let name = exported_name(block).ok_or_else(|| {
         format!("cannot extract exported symbol at {extraction_source}:{line_number}: {detail}")
     })?;
+    // `name (` and `name(` declare the same function.
+    let detail = detail.replacen(&format!("{name} ("), &format!("{name}("), 1);
     let backend = source.split('/').count() > 3;
     let kind = if backend {
         "backend-api"
@@ -1187,6 +1189,30 @@ fn extract_enum(
     Ok(())
 }
 
+/// The macro `name` and, when it names a klass, its class id.
+fn extract_macro(
+    name: &str,
+    definition: &str,
+    extraction_source: &str,
+    line_number: usize,
+    items: &mut Vec<SurfaceItem>,
+) -> Result<(), String> {
+    let detail = normalize_c(definition).map_err(|error| {
+        format!("normalize macro at {extraction_source}:{line_number}: {error}")
+    })?;
+    items.push(item("macro", name, extraction_source, line_number, &detail));
+    if is_class_id_macro(name, definition) {
+        items.push(item(
+            "class-id",
+            name,
+            extraction_source,
+            line_number,
+            &detail,
+        ));
+    }
+    Ok(())
+}
+
 fn extract_header(donor: &Path, source: &str, items: &mut Vec<SurfaceItem>) -> Result<(), String> {
     let (extraction_source, content) = header_source(donor, source)?;
     let lines: Vec<_> = content.lines().collect();
@@ -1210,27 +1236,12 @@ fn extract_header(donor: &Path, source: &str, items: &mut Vec<SurfaceItem>) -> R
         let item_start = items.len();
         if let Some(capture) = macro_re.captures(line) {
             let name = &capture[1];
-            if name.starts_with("XMLSEC") || name.starts_with("xmlSec") {
+            // A string constant is recorded by its value alone
+            // ([`extract_algorithm_uris`]), whatever form declares it.
+            let constant = source == STRINGS_HEADER && STRING_CONSTANT_MACRO.is_match(line);
+            if !constant && (name.starts_with("XMLSEC") || name.starts_with("xmlSec")) {
                 let (definition, end) = collect_macro_definition(&lines, index);
-                let detail = normalize_c(&definition).map_err(|error| {
-                    format!("normalize macro at {extraction_source}:{line_number}: {error}")
-                })?;
-                items.push(item(
-                    "macro",
-                    name,
-                    &extraction_source,
-                    line_number,
-                    &detail,
-                ));
-                if is_class_id_macro(name, &definition) {
-                    items.push(item(
-                        "class-id",
-                        name,
-                        &extraction_source,
-                        line_number,
-                        &detail,
-                    ));
-                }
+                extract_macro(name, &definition, &extraction_source, line_number, items)?;
                 index = end;
             }
         }
@@ -1293,27 +1304,62 @@ fn extract_header(donor: &Path, source: &str, items: &mut Vec<SurfaceItem>) -> R
     Ok(())
 }
 
-/// Functions libxmlsec1 exports for its crypto backends from headers it does
-/// not install (`src/*.h`). Prebuilt backend libraries link against them, so
-/// they are part of the binary surface even though no consumer header
-/// declares them.
-fn extract_internal_exports(donor: &Path, items: &mut Vec<SurfaceItem>) -> Result<(), String> {
-    let root = donor.join("src");
-    let mut headers = Vec::new();
+/// The directory of headers libxmlsec1 installs for its own libraries and
+/// declares unstable for everyone else.
+const PRIVATE_HEADERS: &str = "include/xmlsec/private";
+
+/// The directories of private headers a build has: [`PRIVATE_HEADERS`] and
+/// one beside the installed headers of each crypto backend. A build that has
+/// not made headers private has none.
+fn private_header_directories(donor: &Path) -> Result<Vec<String>, String> {
+    let mut directories = Vec::new();
+    if donor.join(PRIVATE_HEADERS).is_dir() {
+        directories.push(PRIVATE_HEADERS.to_owned());
+    }
+    let root = donor.join("include/xmlsec");
+    if !root.is_dir() {
+        return Ok(directories);
+    }
     for entry in fs::read_dir(&root).map_err(|error| format!("read {}: {error}", root.display()))? {
-        let path = entry.map_err(|error| error.to_string())?.path();
-        if path.extension().is_some_and(|extension| extension == "h") {
-            headers.push(path);
+        let entry = entry.map_err(|error| error.to_string())?;
+        if entry.path().join("private").is_dir() {
+            let backend = entry
+                .file_name()
+                .into_string()
+                .map_err(|name| format!("{} is not UTF-8", name.display()))?;
+            directories.push(format!("include/xmlsec/{backend}/private"));
+        }
+    }
+    Ok(directories)
+}
+
+/// Functions libxmlsec1's libraries export from headers that are not a
+/// consumer's: those it does not install (`src/*.h`) and its private ones
+/// ([`private_header_directories`]). Prebuilt backend libraries link against
+/// the core's, so they are part of the binary surface even though no public
+/// header declares them.
+fn extract_internal_exports(donor: &Path, items: &mut Vec<SurfaceItem>) -> Result<(), String> {
+    let mut headers = Vec::new();
+    let mut directories = private_header_directories(donor)?;
+    directories.push("src".to_owned());
+    for directory in directories {
+        let root = donor.join(&directory);
+        for entry in
+            fs::read_dir(&root).map_err(|error| format!("read {}: {error}", root.display()))?
+        {
+            let path = entry.map_err(|error| error.to_string())?.path();
+            if path.extension().is_some_and(|extension| extension == "h") {
+                let file_name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(|| format!("{} has no UTF-8 file name", path.display()))?;
+                headers.push((format!("{directory}/{file_name}"), path));
+            }
         }
     }
     headers.sort();
     let start = items.len();
-    for path in headers {
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| format!("{} has no UTF-8 file name", path.display()))?;
-        let source = format!("src/{file_name}");
+    for (source, path) in headers {
         let content =
             fs::read_to_string(&path).map_err(|error| format!("read {source}: {error}"))?;
         let lines: Vec<_> = content.lines().collect();
@@ -1325,7 +1371,10 @@ fn extract_internal_exports(donor: &Path, items: &mut Vec<SurfaceItem>) -> Resul
         while index < lines.len() {
             let line = lines[index];
             let line_number = index + 1;
-            if code[index].contains("XMLSEC_EXPORT") && !line.trim_start().starts_with('#') {
+            let exported = ["XMLSEC_EXPORT", "XMLSEC_CRYPTO_EXPORT"]
+                .iter()
+                .any(|marker| code[index].contains(marker));
+            if exported && !line.trim_start().starts_with('#') {
                 let (block, end) = collect_declaration(&lines, index)
                     .map_err(|error| format!("parse export at {source}:{line_number}: {error}"))?;
                 if block.contains("_EXPORT_VAR") {
@@ -1556,8 +1605,29 @@ fn extract_build_defines_from_content(content: &str) -> Vec<SurfaceItem> {
     items
 }
 
+/// The header declaring the string constants. A ledger item names it whether
+/// the build exports the constants as variables, whose values are in
+/// [`STRING_VALUES`], or defines them as macros: the value is the contract,
+/// so a build that only changes the form records the same item.
+const STRINGS_HEADER: &str = "include/xmlsec/strings.h";
+/// The values of the string constants a build exports as variables.
+const STRING_VALUES: &str = "src/strings.c";
+
+/// A string constant defined as a macro over one literal.
+static STRING_CONSTANT_MACRO: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(
+        r#"(?m)^#define[ \t]+(xmlSec[A-Za-z0-9_]+)[ \t]+\(\(const xmlChar \*\)[ \t]*("(?:[^"\\\n]|\\.)*")\)[ \t]*$"#,
+    )
+    .expect("valid string constant macro regex")
+});
+
 fn extract_algorithm_uris(donor: &Path, items: &mut Vec<SurfaceItem>) -> Result<(), String> {
-    let source = "src/strings.c";
+    let exported = donor.join(STRING_VALUES).is_file();
+    let source = if exported {
+        STRING_VALUES
+    } else {
+        STRINGS_HEADER
+    };
     let content = fs::read_to_string(donor.join(source))
         .map_err(|error| format!("read donor {source}: {error}"))?;
     let macro_regex = Regex::new(r#"(?m)^#define\s+([A-Z][A-Z0-9_]+)\s+"((?:[^"\\]|\\.)*)""#)
@@ -1567,10 +1637,16 @@ fn extract_algorithm_uris(donor: &Path, items: &mut Vec<SurfaceItem>) -> Result<
         .map(|capture| Ok((capture[1].to_owned(), decode_c_literal(&capture[2])?)))
         .collect::<Result<_, String>>()?;
     // The initializer ends at the first semicolon outside a string literal.
-    let regex = Regex::new(
+    let variable = Regex::new(
         r#"(?m)^const xmlChar (xmlSec[A-Za-z0-9_]+)\[\]\s*=\s*((?:"(?:[^"\\]|\\.)*"|[^;"])+);"#,
     )
     .expect("valid string declaration regex");
+    let regex = if exported {
+        &variable
+    } else {
+        &*STRING_CONSTANT_MACRO
+    };
+    let found = items.len();
     // An algorithm or transform identifier is a URI the classification
     // judges; every other string is a name or namespace of the wire format,
     // recorded so that a value one build changed is an item of each build.
@@ -1593,7 +1669,10 @@ fn extract_algorithm_uris(donor: &Path, items: &mut Vec<SurfaceItem>) -> Result<
         } else {
             "wire-string"
         };
-        items.push(item(kind, &capture[1], source, line, &value));
+        items.push(item(kind, &capture[1], STRINGS_HEADER, line, &value));
+    }
+    if items.len() == found {
+        return Err(format!("{source} gives no string constant"));
     }
     Ok(())
 }
@@ -2303,6 +2382,10 @@ fn normalize_c(value: &str) -> Result<String, String> {
             pending_space = false;
             output.push(ch);
             quote = Some(ch);
+        } else if ch == '\\' && chars.peek() == Some(&'\n') {
+            // A line splice is deleted, not read as white space (C17
+            // 5.1.1.2, phase 2): it may stand inside a token.
+            chars.next();
         } else if ch.is_whitespace() {
             pending_space = true;
         } else {

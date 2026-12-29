@@ -15,7 +15,7 @@ extern "C" {
 /**
  * @brief The library version string in the format "$major_number.$minor_number.$sub_minor_number".
  */
-#define XMLSEC_VERSION          "1.3.14"
+#define XMLSEC_VERSION          "1.4.0"
 
 /**
  * @brief The library major version number.
@@ -25,18 +25,18 @@ extern "C" {
 /**
  * @brief The library minor version number.
  */
-#define XMLSEC_VERSION_MINOR    3
+#define XMLSEC_VERSION_MINOR    4
 
 /**
  * @brief The library sub-minor version number.
  */
-#define XMLSEC_VERSION_SUBMINOR 14
+#define XMLSEC_VERSION_SUBMINOR 0
 
 /**
  * @brief The library version info string in the libtool "$current:$revision:$age" format,
  *         where current = 10000*major + 100*minor + subminor.
  */
-#define XMLSEC_VERSION_INFO     "10314:0:0"
+#define XMLSEC_VERSION_INFO     "10400:0:0"
 
 #ifdef __cplusplus
 }

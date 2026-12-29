@@ -1,9 +1,33 @@
 # Migrating From libxmlsec1
 
-The comparison baseline is upstream libxmlsec1: its newest release, and master,
-whose form the library follows where the two differ. Consult the generated
+The comparison baseline is upstream libxmlsec1: its newest release (1.3.14),
+and master (1.4.0), whose behavior the library follows where the two differ.
+Consult the generated
 [declaration and behavior ledgers](compatibility-ledger.md) for exact outcomes
 and for each difference between the builds.
+
+The library offers the generic public C API of both, except the functions that
+read or write a file, load external entities or take a libxml2 parser context:
+`xmlSecParseFile`,
+`xmlSecParsePrepareCtxt`, `xmlSecSetExternalEntityLoader`,
+`xmlSecBufferReadFile`, `xmlSecKeyReadBinaryFile`, `xmlSecSimpleKeysStoreLoad`,
+`xmlSecSimpleKeysStoreLoad_ex` and `xmlSecSimpleKeysStoreSave`. A program that
+calls one of them does not compile, and has to be changed: it reads the bytes
+itself and passes them to the memory functions, and adopts the keys of a store
+one by one. The ledger classifies these functions as
+[`not-offered-c-surface`](compatibility-ledger.md#not-offered-c-surface). The
+GOST klass getters are declared and return null.
+
+Apart from these, a program written for 1.3 keeps reading and setting the
+fields of the contexts, keys and stores, and keeps the names 1.4 removed; a
+program written for 1.4 uses the getters, setters and lookup functions 1.4
+introduced. Both work on the same objects. The private
+headers of 1.4 (`xmlsec/private/*.h`) are not shipped: a program that defines
+`XMLSEC_ALLOW_PRIVATE_HEADERS` to reach a structure drops those includes, since
+the public headers declare it. The values of `xmlSecAllocMode` are the ones of
+1.3, with `xmlSecAllocModeInvalid` as -1, so a program compiled with the
+headers of upstream 1.4 must be recompiled with these.
+
 Native Rust, the process CLI, C source compatibility, libxml2 DOM compatibility
 and binary ABI are independent tiers. The `xml-sec-xmlsec1` library implements
 part of libxmlsec1's generic C headers over the core, but claims no C tier yet:
@@ -66,10 +90,10 @@ transforms and key data of a context narrow further on top.
 
 The count limits of a context (`maxReferences`, `maxTransforms`,
 `maxKeyInfoChildren`, `maxX509DataChildren`) start at 10, as in libxmlsec1
-master, and only narrow that policy: a larger value or `0` lifts the context's
+1.3.14, and only narrow that policy: a larger value or `0` lifts the context's
 own limit, never the policy's. A signature with more than 10 references needs
-`maxReferences` raised before it is signed or verified, as with master; the
-newest release has none of these limits.
+`maxReferences` raised before it is signed or verified, as with 1.3.14;
+earlier libxmlsec1 releases have none of these limits.
 
 The EdDSA, ML-DSA and SLH-DSA klasses (`xmlSecKeyDataEdDSAId`,
 `xmlSecTransformEdDSAEd25519Id`, `xmlSecTransformMLDSA44Id`,
@@ -148,7 +172,7 @@ be accepted even when every cryptographic signature is valid.
   RFC 3986 section 5). Neither decodes percent escapes: the
   callback, or the caller that adds the bytes, does so once when it turns the
   URI into a file name. A relative name such as `contract.pdf` is a local file
-  to this library and libxmlsec1 master, and a remote one to libxmlsec1 1.3.13,
+  to this library and libxmlsec1 1.3.14, and a remote one to earlier releases,
   so a caller that enables `xmlSecTransformUriTypeLocal` alone refuses it there.
 - The OPC Relationship transform reads the inclusive C14N of the node set it
   is given (XMLDSig 1.1 section 4.4.3.2). libxmlsec1 serializes the whole

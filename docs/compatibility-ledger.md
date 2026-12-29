@@ -216,42 +216,53 @@ library's ABI stable between its releases, not equal to libxmlsec1's.
 <a id="two-builds"></a>
 ## Two builds
 
-The library follows master: its headers, its behavior and the `xmlsec1`
-command take master's form. The release still matters, since it is what
-distributions ship and what a caller's program was written against, so each
-difference between the builds is reviewed. The rules file classifies every
+<a id="not-offered-c-surface"></a>
+The library offers the generic public C API of both builds, except the
+functions that read or write a file, load external entities or take a libxml2
+parser context (classification `not-offered-c-surface` in
+[`compatibility/libxmlsec1.json`](../compatibility/libxmlsec1.json)): a note in
+the headers takes the place of their declarations. Its headers are otherwise the
+release's, which distributions ship and callers' programs were written
+against, structures with their fields included, with the public declarations
+master added. It reports master's version and follows master's behavior; the
+`xmlsec1` command follows the release. Each difference between the builds is
+reviewed. The rules file classifies every
 item as before, and its `divergences` list must cover every item of one build:
 each divergence names the build (`only_in`), the item kinds and names it
 covers (and, for a string's value, the values it was reviewed for, so a new
 value needs a new review), a rationale, and `followed`, whether the library
 takes that build's form. Whether the library offers the item at all is its
-classification: a master option the command does not implement yet is
-followed and planned, and a generic C form of a build the library does not
+classification: an option only master's command has is not followed and
+planned, and a generic C form of a build the library does not
 follow is intentionally unsupported (a rule with `"followed": false` selects
 the items whose divergence the library does not follow). An item of a backend
 header keeps the backend classification whatever its build: a transform klass
 getter function (kind `backend-api`) whose algorithm the provider implements
 is `provider-limited`, every other backend item `intentionally-unsupported`,
-including the getter macros a backend header defines (some expand to null). A release declaration master only marked deprecated is
-followed; a release declaration master removed is not. An item of one build
+including the getter macros a backend header defines (some expand to null). A
+public declaration of the release is followed whatever master did with it:
+deprecated, removed, renamed, or moved to a private header. What master
+declares only in its private headers is not followed. An item of one build
 that no divergence covers fails generation, and so does a divergence that
-covers nothing or shares its id with another.
+covers nothing or shares its id with another. A release that carries
+everything master has leaves no divergence: the list is empty until master
+moves on.
 
 The same split runs through the other oracle checks:
 
-- `xmlsec1-headers --check` against the release requires every string both
-  builds export to be exported with the release's bytes, but for the URIs and
-  wire strings the ledger records as divergent;
-- `capi --xmlsec1` builds its programs against the release with
-  `-DXS_ORACLE_RELEASE`, which leaves out the scenarios master changed
-  (`XS_MASTER_BEHAVIOR` in the programs' `tree.h`); the library's lines of such
-  a scenario start with `master: ` and are dropped before the comparison. The
+- `xmlsec1-headers` writes and checks the headers from the release's
+  installation and the ledger's followed master declarations, so it takes a
+  release installation only;
+- `capi --xmlsec1` compares the library with each build. A scenario one build
+  lacks or changed is marked in the programs' `tree.h` (`XS_MASTER_BEGIN`,
+  `XS_RELEASE_BEGIN` and their pairs), and the library's lines of it are
+  dropped before the comparison with the other build. The structure layouts
+  are compared with the release, since master keeps its structures private. The
   donor examples are exported from `donors/xmlsec` at the commit the
   installation was built from (the checkout must have that commit; its
   working tree does not matter) and run as that commit's `make check` runs
-  them; an encryption, and against the release a signature master lays
-  out differently, is checked by the example that reads its result back, the
-  signature also compared as printed but for its line breaks.
+  them; an encryption, whose output is random, is checked by the example that
+  reads its result back.
 
 ## Regenerating
 

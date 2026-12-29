@@ -6,7 +6,10 @@
 use super::buffer::XmlSecBuffer;
 use super::list::{XmlSecPtrList, XmlSecPtrListKlass};
 use super::nodeset::{self, XmlSecNodeSet};
-use super::{ALLOC_MODE_DOUBLE, ALLOC_MODE_EXACT, GrowthRefused, grown};
+use super::{
+    ALLOC_MODE_DOUBLE, ALLOC_MODE_EXACT, ALLOC_MODE_INVALID, ALLOC_MODE_ONE_AND_HALF,
+    GrowthRefused, grown,
+};
 use std::ffi::c_int;
 use std::mem::{offset_of, size_of};
 use std::path::Path;
@@ -74,6 +77,8 @@ fn rust_layouts_match_the_headers() {
         size_of::<c_int>(),
         usize::try_from(ALLOC_MODE_EXACT).expect("non-negative"),
         usize::try_from(ALLOC_MODE_DOUBLE).expect("non-negative"),
+        usize::try_from(ALLOC_MODE_ONE_AND_HALF).expect("non-negative"),
+        usize::try_from(-ALLOC_MODE_INVALID).expect("negative"),
         size_of::<XmlSecPtrList>(),
         offset_of!(XmlSecPtrList, id),
         offset_of!(XmlSecPtrList, data),
@@ -104,7 +109,8 @@ fn rust_layouts_match_the_headers() {
 }
 
 /// libxmlsec1's growth rule: exact mode adds 8, double mode doubles and adds
-/// 32, neither goes below the initial size; a request whose grown size would
+/// 32, one-and-a-half mode adds half and 16, none goes below the initial
+/// size; a request whose grown size would
 /// overflow is refused with the largest size the mode grows, and an unknown
 /// mode is refused rather than clamped to the initial size.
 #[test]
@@ -112,6 +118,21 @@ fn allocation_growth_follows_libxmlsec1() {
     assert_eq!(grown(ALLOC_MODE_EXACT, 2000, 1024), Ok(2008));
     assert_eq!(grown(ALLOC_MODE_DOUBLE, 2000, 1024), Ok(4032));
     assert_eq!(grown(ALLOC_MODE_DOUBLE, 10, 1024), Ok(1024));
+    assert_eq!(grown(ALLOC_MODE_ONE_AND_HALF, 2000, 1024), Ok(3016));
+    assert_eq!(grown(ALLOC_MODE_ONE_AND_HALF, 10, 1024), Ok(1024));
+    let half = (usize::MAX - 16) / 3 * 2;
+    assert_eq!(
+        grown(ALLOC_MODE_ONE_AND_HALF, half, 0),
+        Ok(half + half / 2 + 16)
+    );
+    assert_eq!(
+        grown(ALLOC_MODE_ONE_AND_HALF, half + 1, 0),
+        Err(GrowthRefused::TooLarge { limit: half })
+    );
+    assert_eq!(
+        grown(ALLOC_MODE_INVALID, 10, 64),
+        Err(GrowthRefused::UnknownMode)
+    );
     assert_eq!(grown(7, 10, 64), Err(GrowthRefused::UnknownMode));
     let double = (usize::MAX - 32) / 2;
     assert_eq!(grown(ALLOC_MODE_DOUBLE, double, 0), Ok(usize::MAX - 1));
@@ -197,6 +218,47 @@ pub(super) fn end_signature_authorization() {
     };
     while SystemTime::now() <= UNIX_EPOCH + ends {
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// libxmlsec1 copies the settings of the source's encryption context into the
+/// destination's, so the flags the copy reports are those the next
+/// `EncryptedKey` is processed with. A source without one has no settings to
+/// give, and the destination's stay.
+#[test]
+fn copied_preferences_reach_the_encryption_context_both_sides_hold() {
+    use super::accessors::xmlSecKeyInfoCtxSetEncCtxTransformCtxFlags;
+    use super::keyinfo::{
+        XmlSecKeyInfoCtx, xmlSecKeyInfoCtxCopyUserPref, xmlSecKeyInfoCtxCreate,
+        xmlSecKeyInfoCtxDestroy,
+    };
+    use super::xmlenc::{XmlSecEncCtx, encrypted_key::xmlSecKeyInfoCtxCreateEncCtx};
+    own_process();
+    // SAFETY: contexts created and destroyed here.
+    unsafe {
+        let source = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
+        let copy = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
+        let flags = |ctx: *mut XmlSecKeyInfoCtx| {
+            let enc = (*ctx).enc_ctx.cast::<XmlSecEncCtx>();
+            (*enc).transform_ctx.flags
+        };
+        assert_eq!(xmlSecKeyInfoCtxCreateEncCtx(copy), 0);
+        assert_eq!(xmlSecKeyInfoCtxSetEncCtxTransformCtxFlags(copy, 0x10), 0);
+        assert_eq!(xmlSecKeyInfoCtxCopyUserPref(copy, source), 0);
+        assert_eq!(flags(copy), 0x10, "the source has no encryption context");
+
+        assert_eq!(xmlSecKeyInfoCtxCreateEncCtx(source), 0);
+        assert_eq!(xmlSecKeyInfoCtxSetEncCtxTransformCtxFlags(source, 0x20), 0);
+        let kept = (*copy).enc_ctx;
+        assert_eq!(xmlSecKeyInfoCtxCopyUserPref(copy, source), 0);
+        assert_eq!((*copy).flags2, 0x20);
+        assert_eq!(flags(copy), 0x20);
+        assert_eq!((*copy).enc_ctx, kept, "the context itself is not shared");
+        // The next EncryptedKey resets the context, which keeps the flags.
+        assert_eq!(xmlSecKeyInfoCtxCreateEncCtx(copy), 0);
+        assert_eq!(flags(copy), 0x20);
+        xmlSecKeyInfoCtxDestroy(copy);
+        xmlSecKeyInfoCtxDestroy(source);
     }
 }
 

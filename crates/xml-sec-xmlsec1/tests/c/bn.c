@@ -3,10 +3,7 @@
  * and addition with their carries, borrows and refusals, the comparisons,
  * and node values in the three formats. Built against the libxmlsec1 oracle
  * and against this crate, both must print the same values, strings, trees
- * and reports. The scenarios master changed since its newest release (the
- * string limits, the canonical zero of a quotient, the null data check of a
- * comparison, how a node value replaces content, the zero prepended before a
- * set top bit) are master's. */
+ * and reports. */
 
 #include <stdio.h>
 #include <string.h>
@@ -115,25 +112,21 @@ static void strings(void) {
     xmlSecBnDestroy(bn);
 }
 
-#if XS_MASTER_BEHAVIOR
 /* A string of `count` copies of `ch`, in `out` of at least `count` + 1 bytes. */
 static const char *repeated(char *out, char ch, size_t count) {
     memset(out, ch, count);
     out[count] = '\0';
     return out;
 }
-#endif
 
 static void limits(void) {
-#if XS_MASTER_BEHAVIOR
-    /* master reads at most XMLSEC_BN_FROM_STRING_MAX_LEN characters and
-     * writes values of at most XMLSEC_BN_TO_STRING_MAX_SIZE bytes. */
+    /* At most XMLSEC_BN_FROM_STRING_MAX_LEN characters are read, and values of
+     * at most XMLSEC_BN_TO_STRING_MAX_SIZE bytes written. */
     static char text[XMLSEC_BN_FROM_STRING_MAX_LEN + 2];
     static xmlSecByte bytes[XMLSEC_BN_TO_STRING_MAX_SIZE + 1];
     xmlSecBnPtr bn = xmlSecBnCreate(0);
     xmlChar *out;
 
-    XS_MASTER_BEGIN();
     printf("at length: %d\n",
            xmlSecBnFromString(bn, BAD_CAST repeated(text, '1', XMLSEC_BN_FROM_STRING_MAX_LEN), 2));
     printf("  size: " XMLSEC_SIZE_FMT "\n", xmlSecBnGetSize(bn));
@@ -150,8 +143,6 @@ static void limits(void) {
     set(bn, bytes, sizeof(bytes));
     printf("over size: %s\n", xmlSecBnToHexString(bn) == NULL ? "(null)" : "text");
     xmlSecBnDestroy(bn);
-    XS_MASTER_END();
-#endif
 }
 
 /* Divides `bn` by `divider` and prints the result, the remainder and the
@@ -190,15 +181,11 @@ static void arithmetic(void) {
     divide(&bn, 3);
     printf("div 0: %d\n", xmlSecBnDiv(&bn, 0, &mod));
     printf("div null mod: %d\n", xmlSecBnDiv(&bn, 2, NULL));
-#if XS_MASTER_BEHAVIOR
-    /* master keeps a zero quotient as the canonical 0x00 byte and
-     * normalizes a division by one. */
-    XS_MASTER_BEGIN();
+    /* A zero quotient is the canonical 0x00 byte, and a division by one
+     * normalizes the value. */
     divide(&bn, 100);
     set(&bn, padded, sizeof(padded));
     divide(&bn, 1);
-    XS_MASTER_END();
-#endif
 
     set(&bn, ff, sizeof(ff));
     printf("add 1: %d\n", xmlSecBnAdd(&bn, 1));
@@ -223,13 +210,11 @@ static void arithmetic(void) {
     set(&bn, two_bytes, sizeof(two_bytes));
     printf("reverse: %d\n", xmlSecBnReverse(&bn));
     show("  value", &bn);
-#if XS_MASTER_BEHAVIOR
     {
-        /* master adds the DER zero before a set top bit (X.690 8.3.2). */
+        /* The DER zero goes before a set top bit (X.690 8.3.2). */
         static const xmlSecByte top[] = { 0x80, 0x01 };
         static const xmlSecByte low[] = { 0x7f };
 
-        XS_MASTER_BEGIN();
         set(&bn, top, sizeof(top));
         printf("prepend top: %d\n", xmlSecBnPrependZeroIfMsbSet(&bn));
         show("  value", &bn);
@@ -239,9 +224,7 @@ static void arithmetic(void) {
         xmlSecBnZero(&bn);
         printf("prepend empty: %d\n", xmlSecBnPrependZeroIfMsbSet(&bn));
         show("  value", &bn);
-        XS_MASTER_END();
     }
-#endif
     printf("mul null: %d\n", xmlSecBnMul(NULL, 2));
     printf("add null: %d\n", xmlSecBnAdd(NULL, 2));
     xmlSecBnFinalize(&bn);
@@ -272,13 +255,9 @@ static void comparisons(void) {
     printf("reverse same: %s\n", sign(xmlSecBnCompareReverse(bn, reversed, sizeof(reversed))));
     printf("reverse more: %s\n", sign(xmlSecBnCompareReverse(bn, more, sizeof(more))));
     printf("reverse less: %s\n", sign(xmlSecBnCompareReverse(bn, padded, sizeof(padded))));
-#if XS_MASTER_BEHAVIOR
-    /* master refuses a null pointer with a size. */
-    XS_MASTER_BEGIN();
+    /* A null pointer with a size is refused. */
     printf("compare null: %d\n", xmlSecBnCompare(bn, NULL, 1));
     printf("reverse null: %d\n", xmlSecBnCompareReverse(bn, NULL, 1));
-    XS_MASTER_END();
-#endif
     xmlSecBnZero(bn);
     printf("empty compare empty: %s\n", sign(xmlSecBnCompare(bn, NULL, 0)));
     printf("empty compare zero: %s\n", sign(xmlSecBnCompare(bn, padded, 1)));
@@ -350,10 +329,8 @@ static void nodes(void) {
     write_node(bn, "<v/>", xmlSecBnDec, 0, 0);
     write_node(bn, "<v/>", xmlSecBnHex, 1, 0);
     set(bn, bytes, sizeof(bytes));
-#if XS_MASTER_BEHAVIOR
-    /* master replaces the node's content in every format, between line
-     * feeds when asked, and checks the format before reversing. */
-    XS_MASTER_BEGIN();
+    /* The node's content is replaced in every format, between line feeds when
+     * asked, and the format is checked before reversing. */
     write_node(bn, "<v>old</v>", xmlSecBnBase64, 0, 0);
     write_node(bn, "<v>old</v>", xmlSecBnHex, 0, 1);
     write_node(bn, "<v>old</v>", xmlSecBnBase64, 0, 1);
@@ -369,8 +346,6 @@ static void nodes(void) {
            xmlSecBnBlobSetNodeValue(NULL, 0, xsDocGetRootElement(doc), xmlSecBnBase64, 0, 0));
     content("  content", xsDocGetRootElement(doc));
     xsFreeDoc(doc);
-    XS_MASTER_END();
-#endif
     doc = parse("<v/>");
     printf("blob base64: %d\n",
            xmlSecBnBlobSetNodeValue(bytes, sizeof(bytes), xsDocGetRootElement(doc), xmlSecBnBase64, 0, 0));

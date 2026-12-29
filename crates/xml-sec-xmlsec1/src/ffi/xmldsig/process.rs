@@ -1882,8 +1882,12 @@ unsafe fn apply_reference(
         // `NotProcessed`: not dereferenced, the signature value did not verify.
         _ => STATUS_UNKNOWN,
     };
-    // A verified reference leaves no result: libxmlsec1's digest transform
-    // checks the value and outputs nothing.
+    // libxmlsec1's digest transform checks the value and outputs nothing, so
+    // a reference that was verified leaves an empty buffer as its result.
+    // SAFETY: the context's own transforms.
+    if reference.status != STATUS_UNKNOWN && !unsafe { keep_reference_result(reference, &[]) } {
+        return false;
+    }
     match outcome.pre_digest_data.as_deref() {
         Some(bytes) if !reference.pre_digest_mem_buf_method.is_null() => {
             // SAFETY: the context's own membuf.

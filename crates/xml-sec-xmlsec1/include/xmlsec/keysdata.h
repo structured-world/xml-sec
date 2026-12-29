@@ -702,6 +702,31 @@ XMLSEC_EXPORT int               xmlSecImportGetPersistKey               (void);
 XMLSEC_EXPORT XMLSEC_DEPRECATED const xmlChar*    xmlSecKeyDataGetIdentifier      (xmlSecKeyDataPtr data);
 
 
+/* Declared in this header since libxmlsec1 1.4; the 1.3 declarations above
+ * and in the other headers stay as they are. */
+#define xmlSecKeyDataKeyInfoReferenceId xmlSecKeyDataKeyInfoReferenceGetKlass()
+#define xmlSecKeyDataNameId xmlSecKeyDataNameGetKlass()
+#define xmlSecKeyDataRetrievalMethodId xmlSecKeyDataRetrievalMethodGetKlass()
+#define xmlSecKeyDataValueId xmlSecKeyDataValueGetKlass()
+XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataGetId(xmlSecKeyDataPtr data);
+XMLSEC_EXPORT const xmlChar* xmlSecKeyDataIdGetHref(xmlSecKeyDataId klass);
+XMLSEC_EXPORT const xmlChar* xmlSecKeyDataIdGetName(xmlSecKeyDataId klass);
+XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataIdsFindByName(const xmlChar* name, xmlSecKeyDataUsage usage);
+XMLSEC_EXPORT xmlSecKeyDataId* xmlSecKeyDataIdsGetAllEnabled(void);
+XMLSEC_EXPORT xmlSecKeyDataId* xmlSecKeyDataIdsGetAllRegistered(void);
+XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataKeyInfoReferenceGetKlass(void);
+XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataNameGetKlass(void);
+XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataRetrievalMethodGetKlass(void);
+XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataValueGetKlass(void);
+#ifndef XMLSEC_NO_XMLENC
+#define xmlSecKeyDataAgreementMethodId xmlSecKeyDataAgreementMethodGetKlass()
+#define xmlSecKeyDataDerivedKeyId xmlSecKeyDataDerivedKeyGetKlass()
+#define xmlSecKeyDataEncryptedKeyId xmlSecKeyDataEncryptedKeyGetKlass()
+XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataAgreementMethodGetKlass(void);
+XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataDerivedKeyGetKlass(void);
+XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataEncryptedKeyGetKlass(void);
+#endif /* ifndef XMLSEC_NO_XMLENC */
+
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */

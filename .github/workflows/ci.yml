@@ -497,10 +497,10 @@ jobs:
           compatibility/libxmlsec1-ownership-rules.json
           "$XMLSEC1_PREFIX"
           compatibility/libxmlsec1-abi-linux-x86_64.json
-      # Against the release, the strings both export carry the same bytes;
-      # the headers themselves follow master and are checked against it in
-      # the upstream-master job. The programs must print what the release's
-      # print where the library shares the release's behavior.
+      # The headers are the release's with the public declarations master
+      # adds, which the ledger records, so they are checked here alone. The
+      # programs must print what the release's print where the library shares
+      # the release's behavior.
       - name: Check the libxmlsec1-compatible headers
         run: cargo run --quiet -p xml-sec-tools -- xmlsec1-headers --check
       - name: Qualify the libxmlsec1-compatible library against the oracle
@@ -509,10 +509,11 @@ jobs:
   # Advisory and outside the required aggregate: the oracle-bound checks
   # against the main heads of every oracle (libxmlsec1, libxslt, OpenSSL), so
   # an upstream change shows here before it reaches a release. The
-  # libxmlsec1-compatible library follows master: its headers, the CLI
-  # fixture snapshot and the master side of the ledgers and the binary
-  # baseline are checked here. Each check runs whatever an earlier one
-  # reported, so one drift does not hide another.
+  # libxmlsec1-compatible library follows master's behavior and offers the
+  # public functions master adds: its programs, the CLI fixture snapshot and
+  # the master side of the ledgers and the binary baseline are checked here.
+  # Each check runs whatever an earlier one reported, so one drift does not
+  # hide another.
   upstream-master:
     name: upstream main drift (advisory)
     runs-on: ubuntu-latest
@@ -631,9 +632,6 @@ jobs:
           compatibility/libxmlsec1-ownership-rules.json
           "$XMLSEC1_PREFIX"
           compatibility/libxmlsec1-abi-linux-x86_64.json
-      - name: Check the libxmlsec1-compatible headers
-        if: ${{ !cancelled() && steps.master-oracle.outcome == 'success' }}
-        run: cargo run --quiet -p xml-sec-tools -- xmlsec1-headers --check
       - name: Qualify the libxmlsec1-compatible library against the oracle
         if: ${{ !cancelled() && steps.master-oracle.outcome == 'success' }}
         run: cargo run --quiet -p xml-sec-tools -- capi --xmlsec1

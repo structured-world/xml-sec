@@ -1349,12 +1349,14 @@ impl KeyInventory {
     }
 
     fn has_key_name(&self, name: &str) -> bool {
+        let held = self
+            .symmetric_keys
+            .iter()
+            .map(|key| key.name.as_str())
+            .chain(self.public_keys.iter().map(|key| key.name.as_str()));
         #[cfg(feature = "xmldsig-sign")]
-        if self.private_keys.iter().any(|key| key.name == name) {
-            return true;
-        }
-        self.symmetric_keys.iter().any(|key| key.name == name)
-            || self.public_keys.iter().any(|key| key.name == name)
+        let held = held.chain(self.private_keys.iter().map(|key| key.name.as_str()));
+        !key_name_is_free(held.map(Some), Some(name))
     }
 
     /// Combine two caller-owned imports after checking aggregate bytes,
@@ -3746,6 +3748,29 @@ impl<'a> PrivateKeyIdentity<'a> {
             } => spki.algorithm == *algorithm && bytes == &point[..*length],
         }
     }
+}
+
+/// Whether a key named `name` may join a store whose keys have the names
+/// `held`: a name selects one key, so a name already held is taken. A key
+/// without a name is found by its requirements alone and shares its name with
+/// none. [`KeyInventory`] admits keys by this rule; a store of another shape
+/// asks it with its own names.
+///
+/// # Examples
+/// ```
+/// use xml_sec::key_manager::key_name_is_free;
+///
+/// let held = [Some("signer"), None];
+/// assert!(!key_name_is_free(held, Some("signer")));
+/// assert!(key_name_is_free(held, Some("recipient")));
+/// assert!(key_name_is_free(held, None));
+/// ```
+#[must_use]
+pub fn key_name_is_free<N: PartialEq>(
+    held: impl IntoIterator<Item = Option<N>>,
+    name: Option<N>,
+) -> bool {
+    name.is_none_or(|name| held.into_iter().flatten().all(|held| held != name))
 }
 
 /// Validate borrowed PKCS#1 private components against process-safety ceilings.

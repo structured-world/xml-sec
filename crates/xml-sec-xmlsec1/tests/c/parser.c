@@ -44,9 +44,9 @@ static const char rels[] =
     "<Relationship Id='rId2' Type='urn:t:b' Target='b.xml'/>"
     "</Relationships>";
 
-/* A part whose historical output differs from the 2012 edition's in every
- * way the release and master write alike: white space, a comment, an
- * instruction, a foreign element and a foreign first declaration. */
+/* A part whose historical output differs from the 2012 edition's: white
+ * space, a comment, an instruction, a foreign element and a foreign first
+ * declaration. */
 static const char historicalRels[] =
     "<?xml version='1.0'?>\n"
     "<Relationships xmlns:f='urn:f' xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>\n"
@@ -182,10 +182,8 @@ int main(void) {
             xmlSecTransformCtxDestroy(ctx);
             xsFreeDoc(commented);
         }
-        /* Master refuses a node set short of the whole document, as it
-         * writes the document; the release writes it regardless. */
-#if XS_MASTER_BEHAVIOR
-        XS_MASTER_BEGIN();
+        /* A node set short of the whole document is refused, as the transform
+         * writes the document. */
         ctx = xmlSecTransformCtxCreate();
         ctx->flags |= XMLSEC_TRANSFORMCTX_FLAGS_RELATIONSHIP_LEGACY;
         ret = xmlSecTransformCtxNodesListRead(ctx, xsDocGetRootElement(transformsDoc), xmlSecTransformUsageDSigTransform);
@@ -194,8 +192,6 @@ int main(void) {
         result("relationship historical subtree", ctx, ret);
         xmlSecNodeSetDestroy(nodes);
         xmlSecTransformCtxDestroy(ctx);
-        XS_MASTER_END();
-#endif
         xsFreeDoc(historicalDoc);
     }
 

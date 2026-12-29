@@ -22,8 +22,12 @@ static void dump(const char *label, xmlSecBufferPtr buf, xmlSecSize extra) {
     if (shown > max) {
         shown = max;
     }
-    printf("%s: size=" XMLSEC_SIZE_FMT " max=" XMLSEC_SIZE_FMT " empty=%d data=",
-           label, size, max, xmlSecBufferIsEmpty(buf));
+    /* The library allocates by the release's rules, which its default modes
+     * and initial sizes belong to; master has others. */
+#if XS_RELEASE_API
+    printf("release: max=" XMLSEC_SIZE_FMT "\n", max);
+#endif
+    printf("%s: size=" XMLSEC_SIZE_FMT " empty=%d data=", label, size, xmlSecBufferIsEmpty(buf));
     for (ii = 0; ii < shown; ++ii) {
         printf("%02x", data[ii]);
     }
@@ -36,13 +40,11 @@ static void buffers(void) {
     xmlSecBuffer local;
     static const xmlSecByte big[3000] = { 1 };
 
-#if XS_MASTER_BEHAVIOR
-    /* master allocates buffers exactly by default, the release doubles. */
+    /* Buffers are allocated exactly by default. */
     buf = xmlSecBufferCreate(0);
     xmlSecBufferAppend(buf, big, sizeof(big));
-    dump("master: default mode", buf, 0);
+    dump("default mode", buf, 0);
     xmlSecBufferDestroy(buf);
-#endif
     /* The scenarios below set the allocation mode they exercise. */
     xmlSecBufferSetDefaultAllocMode(xmlSecAllocModeDouble, 1024);
 
@@ -145,6 +147,17 @@ static void print_items(const char *label, xmlSecPtrListPtr list) {
     printf("\n");
 }
 
+/* The fields master gave other names and other allocation rules. */
+static void list_fields(const char *label, xmlSecPtrListPtr list) {
+#if XS_RELEASE_API
+    printf("release: %s: use=" XMLSEC_SIZE_FMT " max=" XMLSEC_SIZE_FMT "\n", label, list->use,
+           list->max);
+#else
+    (void)label;
+    (void)list;
+#endif
+}
+
 static void lists(void) {
     xmlSecPtrListPtr list;
     xmlSecPtrListPtr strings;
@@ -178,11 +191,12 @@ static void lists(void) {
     for (ii = 0; ii < 100; ++ii) {
         xmlSecPtrListAdd(list, &items[ii % 16]);
     }
-    printf("grown: use=" XMLSEC_SIZE_FMT " max=" XMLSEC_SIZE_FMT "\n", list->use, list->max);
+    printf("grown: size=" XMLSEC_SIZE_FMT "\n", xmlSecPtrListGetSize(list));
+    list_fields("grown", list);
     xmlSecPtrListEmpty(list);
-    printf("emptied: use=" XMLSEC_SIZE_FMT " max=" XMLSEC_SIZE_FMT " destroyed=%d pop=%s\n",
-           list->use, list->max, destroyed,
-           xmlSecPtrListPopLast(list) == NULL ? "null" : "item");
+    list_fields("emptied", list);
+    printf("emptied: size=" XMLSEC_SIZE_FMT " destroyed=%d pop=%s\n", xmlSecPtrListGetSize(list),
+           destroyed, xmlSecPtrListPopLast(list) == NULL ? "null" : "item");
     xmlSecPtrListAdd(list, &items[4]);
 
     strings = xmlSecPtrListCreate(xmlSecStringListId);
@@ -208,7 +222,8 @@ static void lists(void) {
            xmlSecPtrListInitialize(&local, &counting));
     xmlSecPtrListAdd(&local, &items[1]);
     xmlSecPtrListFinalize(&local);
-    printf("finalized: id=%s use=" XMLSEC_SIZE_FMT, local.id == NULL ? "null" : "set", local.use);
+    list_fields("finalized", &local);
+    printf("finalized: id=%s", local.id == NULL ? "null" : "set");
     ret = xmlSecPtrListAdd(&local, &items[2]);
     printf(" add=%d size=" XMLSEC_SIZE_FMT "\n", ret, xmlSecPtrListGetSize(&local));
     printf("null list: %s %d\n",

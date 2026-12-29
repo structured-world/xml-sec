@@ -120,10 +120,12 @@ static void references(xmlSecDSigCtxPtr ctx) {
                reference->digestMethod != NULL ? (const char *)reference->digestMethod->id->name
                                                : "(null)");
         /* The digest the operation left: its Base64 text after signing,
-         * the computed digest after verifying. */
+         * an empty buffer after verifying. */
         printf("    result:");
-        if (reference->result == NULL || xmlSecBufferGetData(reference->result) == NULL) {
+        if (reference->result == NULL) {
             printf(" none");
+        } else if (xmlSecBufferGetData(reference->result) == NULL) {
+            printf(" empty");
         } else {
             xmlSecSize j;
             for (j = 0; j < xmlSecBufferGetSize(reference->result); ++j) {
@@ -528,9 +530,6 @@ static void kem_signature_round_trip(const char *name, const char *public, const
     xsFreeDoc(doc);
 }
 
-/* Everything to the matching #endif before main() uses what only master has:
- * a build against the release compiles none of it. */
-#if XS_MASTER_BEHAVIOR
 /* A SignedInfo pre-execute callback that asks for absent DigestInfo
  * parameters on the chain it is given. */
 static int allow_absent_params(xmlSecTransformCtxPtr ctx) {
@@ -613,21 +612,27 @@ static int comparable(const char *line) {
  * that are not comparable. */
 static void debug_dumps(const char *label, xmlSecDSigCtxPtr ctx) {
     char line[1024];
-    FILE *file = tmpfile();
+    FILE *file;
+    if (!XS_RELEASE_API) {
+        return;
+    }
+    file = tmpfile();
+    XS_RELEASE_BEGIN();
     printf("%s\n", label);
     if (file == NULL) {
         printf("  no temporary file\n");
-        return;
-    }
-    xmlSecDSigCtxDebugDump(ctx, file);
-    xmlSecDSigCtxDebugXmlDump(ctx, file);
-    rewind(file);
-    while (fgets(line, sizeof(line), file) != NULL) {
-        if (comparable(line)) {
-            fputs(line, stdout);
+    } else {
+        xmlSecDSigCtxDebugDump(ctx, file);
+        xmlSecDSigCtxDebugXmlDump(ctx, file);
+        rewind(file);
+        while (fgets(line, sizeof(line), file) != NULL) {
+            if (comparable(line)) {
+                fputs(line, stdout);
+            }
         }
+        fclose(file);
     }
-    fclose(file);
+    XS_RELEASE_END();
 }
 
 /* The dumps of a transform without a URI and of a list of transforms. */
@@ -640,8 +645,8 @@ static void transform_dumps(void) {
     xmlSecTransformDestroy(transform);
     xmlSecDSigCtxEnableReferenceTransform(ctx, xmlSecTransformExclC14NId);
     xmlSecDSigCtxEnableReferenceTransform(ctx, xmlSecTransformSha256Id);
-    xmlSecTransformIdListDebugDump(ctx->enabledReferenceTransforms, stdout);
-    xmlSecTransformIdListDebugXmlDump(ctx->enabledReferenceTransforms, stdout);
+    XS_RELEASE_DUMPS(xmlSecTransformIdListDebugDump(ctx->enabledReferenceTransforms, stdout),
+                     xmlSecTransformIdListDebugXmlDump(ctx->enabledReferenceTransforms, stdout));
     xmlSecDSigCtxDestroy(ctx);
 }
 
@@ -654,8 +659,8 @@ static void dumps(void) {
     xmlSecDSigReferenceCtxPtr reference =
         xmlSecDSigReferenceCtxCreate(ctx, xmlSecDSigReferenceOriginSignedInfo);
     debug_dumps("dump of an unused context", ctx);
-    xmlSecDSigReferenceCtxDebugDump(reference, stdout);
-    xmlSecDSigReferenceCtxDebugXmlDump(reference, stdout);
+    XS_RELEASE_DUMPS(xmlSecDSigReferenceCtxDebugDump(reference, stdout),
+                     xmlSecDSigReferenceCtxDebugXmlDump(reference, stdout));
     xmlSecDSigReferenceCtxDestroy(reference);
     xmlSecDSigCtxDestroy(ctx);
 
@@ -674,7 +679,6 @@ static void dumps(void) {
     xmlSecDSigCtxDestroy(ctx);
     xsFreeDoc(doc);
 }
-#endif /* XS_MASTER_BEHAVIOR */
 
 int main(void) {
     xmlDocPtr doc;
@@ -698,10 +702,6 @@ int main(void) {
     detached_added();
     detached_fragment();
     manifest();
-    /* ML-KEM key transport is master's: the release reads none of these
-     * keys. A runtime test keeps the functions compiled in both builds. */
-    if (XS_MASTER_BEHAVIOR) {
-    XS_MASTER_BEGIN();
     kem_signature_vector("enveloping-sha256-hmac-sha256-kt-ml-kem-512", "ml-kem-512-key.pem",
                          "TestKeyName-ml-kem-512");
     kem_signature_vector("enveloping-sha256-hmac-sha256-kt-ml-kem-768", "ml-kem-768-key.pem",
@@ -710,12 +710,8 @@ int main(void) {
                          "TestKeyName-ml-kem-1024");
     kem_signature_round_trip("enveloping-sha256-hmac-sha256-kt-ml-kem-512", "ml-kem-512-pubkey.pem",
                              "ml-kem-512-key.pem", "TestKeyName-ml-kem-512");
-    XS_MASTER_END();
-    }
-#if XS_MASTER_BEHAVIOR
-    /* master accepts a DigestInfo without its NULL parameters only when the
+    /* A DigestInfo without its NULL parameters is accepted only when the
      * signature context's flag, or the transform context's, asks for it. */
-    XS_MASTER_BEGIN();
     absent_digest_params("absent digest params", "enveloping-sha256-rsa-sha256-absent-digest-params",
                          0, 0, NULL);
     absent_digest_params("absent digest params allowed",
@@ -730,17 +726,15 @@ int main(void) {
     absent_digest_params("absent digest params with a wrong digest",
                          "enveloping-sha256-rsa-sha256-absent-digest-params-bad-digest",
                          XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS, 0, NULL);
-    /* master bounds the references of a signature and the children of a
-     * Transforms element. */
+    /* The references of a signature and the children of a Transforms element
+     * are bounded. */
     limits("limits reached", 2, 2);
     limits("limits lifted", 0, 0);
     limits("references limit exceeded", 1, 2);
     limits("transforms limit exceeded", 2, 1);
-    /* master prints the limits and names a context that ran nothing. */
+    /* The dumps print the limits and name a context that ran nothing. */
     dumps();
     transform_dumps();
-    XS_MASTER_END();
-#endif /* XS_MASTER_BEHAVIOR */
 
     doc = sign("hmac sign", xmlSecTransformHmacSha256Id, hmac_key());
     verify("hmac verify", doc, hmac_key(), 0);

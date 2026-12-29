@@ -1,4 +1,4 @@
-use super::{Case, Check, cases, check, compare, line_breaks_between_elements, port};
+use super::{Case, Check, cases, check, compare, port};
 
 /// The port renames each libxml2 tree call and each file read to the call
 /// of the library or of `port.h` with the same parameters, and puts
@@ -52,6 +52,19 @@ fn libxslt_calls_take_the_librarys_and_its_cleanup_is_dropped() {
     assert!(
         port("#include <libxml/tree.h>\nif (x) xsltCleanupGlobals();\n").is_err(),
         "a cleanup that is not its own statement line is not dropped silently"
+    );
+}
+
+/// Master's private headers hold structures the library declares publicly, so
+/// an include of one is left out; the public headers stay.
+#[test]
+fn private_headers_are_left_out() {
+    let source = "#include <libxml/tree.h>\n\
+                  #include <xmlsec/keysmngr.h>\n\
+                  #include <xmlsec/private/keymngr.h>\n";
+    assert_eq!(
+        port(source).expect("ported"),
+        "#include <port.h>\n#include <xmlsec/keysmngr.h>\n"
     );
 }
 
@@ -183,43 +196,18 @@ fn cases_are_the_check_recipes_of_the_makefile() {
     );
 }
 
-/// The line breaks master lays out between elements are left out of the
-/// comparison; a line break inside an element's text is not.
+/// An encryption's random output is read back by the case reading its result
+/// file; every other output is compared as printed.
 #[test]
-fn only_line_breaks_between_elements_are_left_out() {
-    assert_eq!(
-        line_breaks_between_elements("<a>\n<b>x</b>\n\n</a>\n"),
-        "<a><b>x</b></a>\n"
-    );
-    assert_ne!(
-        line_breaks_between_elements("<KeyName>test-key-name</KeyName>"),
-        line_breaks_between_elements("<KeyName>test-key\n-name</KeyName>")
-    );
-    // Base64 text keeps its own line breaks.
-    assert_eq!(
-        line_breaks_between_elements("<V>\nAAAA\nBBBB\n</V>"),
-        "<V>\nAAAA\nBBBB\n</V>"
-    );
-}
-
-/// An encryption is read back by the case reading its result file against
-/// either build, with nothing to compare as printed; a signature master lays
-/// out differently is read back only against the release, and its output is
-/// also compared but for line breaks; against master it is compared as
-/// printed.
-#[test]
-fn random_and_relaid_outputs_are_read_back_by_their_reader() {
+fn random_outputs_are_read_back_by_their_reader() {
     let all = cases(MAKEFILE).expect("cases");
-    let read = |reader, printed| Ok(Check::Read { reader, printed });
-    assert_eq!(check(&all[4], &all, "master"), read(&all[5], false));
-    assert_eq!(check(&all[4], &all, "release"), read(&all[5], false));
-    assert_eq!(check(&all[0], &all, "master"), Ok(Check::Oracle));
-    assert_eq!(check(&all[0], &all, "release"), read(&all[2], true));
-    assert_eq!(check(&all[2], &all, "release"), Ok(Check::Oracle));
+    assert_eq!(check(&all[4], &all), Ok(Check::Read { reader: &all[5] }));
+    assert_eq!(check(&all[0], &all), Ok(Check::Oracle));
+    assert_eq!(check(&all[2], &all), Ok(Check::Oracle));
     // A case to read back that nothing reads is an error, not a pass.
     let alone = [case("encrypt9", &["x.xml"])];
     assert_eq!(
-        check(&alone[0], &alone, "master"),
+        check(&alone[0], &alone),
         Err("no case reads encrypt9-res.xml, which encrypt9 writes".into())
     );
 }

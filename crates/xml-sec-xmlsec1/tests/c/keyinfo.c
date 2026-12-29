@@ -151,35 +151,25 @@ static void context(void) {
            ctx->base64LineSize, ctx->maxRetrievalMethodLevel, ctx->maxKeyInfoReferenceLevel, ctx->maxEncryptedKeyLevel,
            ctx->certsVerificationDepth, ctx->keyReq.keyUsage);
     ctx->flags = 3;
-    ctx->flags2 = 4;
     ctx->base64LineSize = 33;
     ctx->maxRetrievalMethodLevel = 5;
-    xmlSecPtrListAdd(&ctx->enabledKeyData, (xmlSecPtr)&secretKlass);
-    /* master's text dump of the requirements lists the use-with records. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
-    fflush(stdout);
-    xmlSecKeyInfoCtxDebugDump(ctx, stdout);
-    fflush(stdout);
-    XS_MASTER_END();
-#endif
+    xsTestEnableKeyData(ctx, &secretKlass);
+    /* The text dump of the requirements lists the use-with records. */
+    XS_RELEASE_DUMPS(xmlSecKeyInfoCtxDebugDump(ctx, stdout));
     xmlSecKeyInfoCtxInitialize(&copy, NULL);
     copy.mode = xmlSecKeyInfoModeWrite;
     /* C leaves the order of argument evaluation unspecified, so a call and
      * the fields it sets are never printed in one statement. */
     ret = xmlSecKeyInfoCtxCopyUserPref(&copy, ctx);
-    printf("  copy: %d flags=%u base64=%d retrieval=%d enabled=%d\n", ret, copy.flags, copy.base64LineSize,
-           copy.maxRetrievalMethodLevel, (int)xmlSecPtrListGetSize(&copy.enabledKeyData));
-    /* master's dumps list the limits on X509Data and Transforms children. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
-    printf("  copy: x509data=%d transforms=%d\n", (int)copy.maxX509DataChildren,
+    printf("  copy: %d flags=%u base64=%d retrieval=%d\n", ret, copy.flags, copy.base64LineSize,
+           copy.maxRetrievalMethodLevel);
+    /* The dumps list the limits on X509Data and Transforms children. */
+    printf("  copy: x509data=%d\n", (int)copy.maxX509DataChildren);
+#if XS_RELEASE_API
+    printf("release: copy: enabled=%d transforms=%d\n", (int)xmlSecPtrListGetSize(&copy.enabledKeyData),
            (int)copy.retrievalMethodCtx.maxTransforms);
-    fflush(stdout);
-    xmlSecKeyInfoCtxDebugXmlDump(&copy, stdout);
-    fflush(stdout);
-    XS_MASTER_END();
 #endif
+    XS_RELEASE_DUMPS(xmlSecKeyInfoCtxDebugXmlDump(&copy, stdout));
     ctx->curRetrievalMethodLevel = 2;
     ctx->keyReq.keyType = 4;
     xmlSecKeyInfoCtxReset(ctx);
@@ -208,9 +198,9 @@ static xmlDocPtr parse(const char *text) {
 }
 
 static void enable_values(xmlSecKeyInfoCtxPtr ctx) {
-    xmlSecPtrListAdd(&ctx->enabledKeyData, (xmlSecPtr)xmlSecKeyDataNameId);
-    xmlSecPtrListAdd(&ctx->enabledKeyData, (xmlSecPtr)xmlSecKeyDataValueId);
-    xmlSecPtrListAdd(&ctx->enabledKeyData, (xmlSecPtr)&secretKlass);
+    xsTestEnableKeyData(ctx, xmlSecKeyDataNameId);
+    xsTestEnableKeyData(ctx, xmlSecKeyDataValueId);
+    xsTestEnableKeyData(ctx, &secretKlass);
 }
 
 static void reading(void) {
@@ -223,32 +213,24 @@ static void reading(void) {
 
     printf("reading\n");
     printf("  wrong mode: %d\n", xmlSecKeyInfoNodeWrite(keyInfo, key, ctx));
-    /* master skips an unknown or disabled child without a report and names
-     * KeyInfo when it stops on one; the release reports each child. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* An unknown or disabled child is skipped without a report; the report of
+     * a stop on one names KeyInfo. */
     printf("  registry enabled: %d\n", xmlSecKeyInfoNodeRead(keyInfo, key, ctx));
     show_key("  key", key);
     xmlSecKeyEmpty(key);
     ctx->flags = XMLSEC_KEYINFO_FLAGS_STOP_ON_UNKNOWN_CHILD;
     printf("  stop on unknown: %d\n", xmlSecKeyInfoNodeRead(keyInfo, key, ctx));
-    XS_MASTER_END();
-#endif
     xmlSecKeyEmpty(key);
     ctx->flags = 0;
     printf("  names conflict: %d\n", xmlSecKeyInfoNodeRead(xsDocGetRootElement(conflict), key, ctx));
     xmlSecKeyEmpty(key);
     enable_values(ctx);
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
     printf("  values enabled: %d\n", xmlSecKeyInfoNodeRead(keyInfo, key, ctx));
     show_key("  key", key);
     xmlSecKeyEmpty(key);
     ctx->flags = XMLSEC_KEYINFO_FLAGS_DONT_STOP_ON_KEY_FOUND;
     printf("  read all: %d\n", xmlSecKeyInfoNodeRead(keyInfo, key, ctx));
     show_key("  key", key);
-    XS_MASTER_END();
-#endif
     ctx->flags = XMLSEC_KEYINFO_FLAGS_DONT_STOP_ON_KEY_FOUND;
     xmlSecKeyEmpty(key);
     printf("  two values: %d\n", xmlSecKeyInfoNodeRead(xsDocGetRootElement(values), key, ctx));
@@ -277,12 +259,8 @@ static void writing(void) {
     ctx->keyReq.keyType = xmlSecKeyDataTypeSymmetric;
     printf("  symmetric: %d\n", xmlSecKeyInfoNodeWrite(keyInfo, key, ctx));
     ctx->flags = XMLSEC_KEYINFO_FLAGS_STOP_ON_UNKNOWN_CHILD;
-    /* master's report names KeyInfo. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* The report names KeyInfo. */
     printf("  stop on unknown: %d\n", xmlSecKeyInfoNodeWrite(keyInfo, key, ctx));
-    XS_MASTER_END();
-#endif
     xsDocDumpMemory(doc, &text, &size);
     printf("  tree: %.*s", size, (const char *)text);
     xsFree(text);
@@ -329,33 +307,17 @@ static void references(void) {
     read_reference("retrieval of unknown type", doc, 4, ctx);
     ctx->flags = XMLSEC_KEYINFO_FLAGS_RETRMETHOD_STOP_ON_UNKNOWN_HREF;
     read_reference("unknown type stops", doc, 4, ctx);
-    /* The flag is fail-closed on an absent Type as well; master names the
-     * attribute missing, the release calls it an unknown type. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* The flag is fail-closed on an absent Type as well. */
     read_reference("absent type stops", doc, 3, ctx);
-    XS_MASTER_END();
-#endif
     ctx->flags = 0;
     read_reference("unexpected child", doc, 5, ctx);
-    /* master refuses a RetrievalMethod without its URI; the release reads
-     * nothing and succeeds. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* A RetrievalMethod without its URI is refused. */
     read_reference("retrieval without uri", doc, 9, ctx);
-    XS_MASTER_END();
-#endif
     ctx->maxRetrievalMethodLevel = 0;
     read_reference("retrieval level", doc, 2, ctx);
     ctx->maxRetrievalMethodLevel = 1;
     read_reference("reference", doc, 6, ctx);
-    /* master reports a missing URI as "empty or missing", the release as
-     * "missing". */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
     read_reference("reference without uri", doc, 7, ctx);
-    XS_MASTER_END();
-#endif
     read_reference("reference to another element", doc, 8, ctx);
     ctx->maxKeyInfoReferenceLevel = 0;
     read_reference("reference level", doc, 6, ctx);
@@ -396,22 +358,14 @@ static void managers(void) {
     doc = parse(keyInfoText);
     ctx->flags = 0;
     /* The same skipping of unknown children without a report. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
     key = xmlSecKeysMngrGetKey(xsDocGetRootElement(doc), ctx);
     show_key("  get from node", key);
-    XS_MASTER_END();
-#endif
     enable_values(ctx);
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
     key = xmlSecKeysMngrGetKey(xsDocGetRootElement(doc), ctx);
     show_key("  get from node with values", key);
     if (key != NULL) {
         xmlSecKeyDestroy(key);
     }
-    XS_MASTER_END();
-#endif
     xsFreeDoc(doc);
     doc = parse("<KeyInfo xmlns='http://www.w3.org/2000/09/xmldsig#'><KeyName>one</KeyName></KeyInfo>");
     key = xmlSecKeysMngrGetKey(xsDocGetRootElement(doc), ctx);
@@ -435,15 +389,9 @@ static void managers(void) {
     key = xmlSecKeysMngrFindKey(mngr, BAD_CAST "fixed", ctx);
     show_key("  find fixed", key);
     xmlSecKeyDestroy(key);
-    /* the fixed store has no X.509 lookup, which never reads the value;
-     * master reports the missing lookup, the release returns silently. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* the fixed store has no X.509 lookup, which never reads the value and is
+     * reported missing */
     printf("  x509 lookup: %p\n", (void *)xmlSecKeysMngrFindKeyFromX509Data(mngr, (xmlSecKeyX509DataValuePtr)x509Value, ctx));
-    XS_MASTER_END();
-#else
-    (void)x509Value;
-#endif
 
     dataStore = xmlSecKeyDataStoreCreate(&dataStoreKlass);
     ret = xmlSecKeysMngrAdoptDataStore(mngr, dataStore);

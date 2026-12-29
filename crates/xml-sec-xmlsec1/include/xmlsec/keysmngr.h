@@ -266,6 +266,20 @@ XMLSEC_EXPORT int                       xmlSecSimpleKeysStoreAdoptKey   (xmlSecK
 XMLSEC_EXPORT xmlSecPtrListPtr          xmlSecSimpleKeysStoreGetKeys    (xmlSecKeyStorePtr store);
 
 
+/* Declared in this header since libxmlsec1 1.4; the 1.3 declarations above
+ * and in the other headers stay as they are. */
+XMLSEC_EXPORT xmlSecKeyDataStorePtr xmlSecKeyDataStoreCreate(xmlSecKeyDataStoreId id);
+XMLSEC_EXPORT void xmlSecKeyDataStoreDestroy(xmlSecKeyDataStorePtr store);
+XMLSEC_EXPORT xmlSecKeyDataStoreId xmlSecKeyDataStoreGetId(xmlSecKeyDataStorePtr store);
+XMLSEC_EXPORT const xmlChar* xmlSecKeyDataStoreIdGetName(xmlSecKeyDataStoreId klass);
+XMLSEC_EXPORT xmlSecKeyStoreId xmlSecKeyStoreGetId(xmlSecKeyStorePtr store);
+XMLSEC_EXPORT const xmlChar* xmlSecKeyStoreIdGetName(xmlSecKeyStoreId klass);
+XMLSEC_EXPORT int xmlSecKeysMngrDataStoresAdopt(xmlSecKeysMngrPtr mngr, xmlSecKeyDataStorePtr store);
+XMLSEC_EXPORT void xmlSecKeysMngrDataStoresClear(xmlSecKeysMngrPtr mngr);
+XMLSEC_EXPORT xmlSecKeyDataStorePtr xmlSecKeysMngrDataStoresGet(xmlSecKeysMngrPtr mngr, xmlSecKeyDataStoreId id);
+XMLSEC_EXPORT xmlSecKeyDataStorePtr xmlSecKeysMngrDataStoresGetAt(xmlSecKeysMngrPtr mngr, xmlSecSize pos);
+XMLSEC_EXPORT xmlSecSize xmlSecKeysMngrDataStoresGetSize(xmlSecKeysMngrPtr mngr);
+
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */

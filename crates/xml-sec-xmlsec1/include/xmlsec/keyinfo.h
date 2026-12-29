@@ -299,6 +299,49 @@ XMLSEC_EXPORT xmlSecKeyDataId           xmlSecKeyDataDerivedKeyGetKlass(void);
 
 #endif /* XMLSEC_NO_XMLENC */
 
+/* Declared in this header since libxmlsec1 1.4; the 1.3 declarations above
+ * and in the other headers stay as they are. */
+XMLSEC_EXPORT int xmlSecKeyInfoCtxAddEnabledKeyData(xmlSecKeyInfoCtxPtr keyInfoCtx, xmlSecKeyDataId dataId);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxClearEnabledKeyData(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT xmlSecTransformCtxPtr xmlSecKeyInfoCtxEnsureKeyInfoReferenceCtx(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT xmlSecTransformCtxPtr xmlSecKeyInfoCtxEnsureRetrievalMethodCtx(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxGetBase64LineSize(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT xmlSecKeyDataId* xmlSecKeyInfoCtxGetEnabledKeyData(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT unsigned int xmlSecKeyInfoCtxGetFlags(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT xmlSecTransformCtxPtr xmlSecKeyInfoCtxGetKeyInfoReferenceCtx(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT xmlSecKeyReqPtr xmlSecKeyInfoCtxGetKeyReq(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT xmlSecKeysMngrPtr xmlSecKeyInfoCtxGetKeysMngr(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT xmlSecSize xmlSecKeyInfoCtxGetMaxKeyInfoChildren(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxGetMaxKeyInfoReferenceLevel(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxGetMaxRetrievalMethodLevel(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT xmlSecKeyInfoMode xmlSecKeyInfoCtxGetMode(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT xmlSecTransformOperation xmlSecKeyInfoCtxGetOperation(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT xmlSecTransformCtxPtr xmlSecKeyInfoCtxGetRetrievalMethodCtx(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT void* xmlSecKeyInfoCtxGetUserData(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxSetBase64LineSize(xmlSecKeyInfoCtxPtr keyInfoCtx, int base64LineSize);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxSetFlags(xmlSecKeyInfoCtxPtr keyInfoCtx, unsigned int flags);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxSetKeysMngr(xmlSecKeyInfoCtxPtr keyInfoCtx, xmlSecKeysMngrPtr keysMngr);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxSetMaxKeyInfoChildren(xmlSecKeyInfoCtxPtr keyInfoCtx, xmlSecSize maxKeyInfoChildren);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxSetMaxKeyInfoReferenceLevel(xmlSecKeyInfoCtxPtr keyInfoCtx, int maxKeyInfoReferenceLevel);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxSetMaxRetrievalMethodLevel(xmlSecKeyInfoCtxPtr keyInfoCtx, int maxRetrievalMethodLevel);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxSetMode(xmlSecKeyInfoCtxPtr keyInfoCtx, xmlSecKeyInfoMode mode);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxSetUserData(xmlSecKeyInfoCtxPtr keyInfoCtx, void* userData);
+#ifndef XMLSEC_NO_X509
+XMLSEC_EXPORT int xmlSecKeyInfoCtxGetCertsVerificationDepth(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT time_t xmlSecKeyInfoCtxGetCertsVerificationTime(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT xmlSecSize xmlSecKeyInfoCtxGetMaxX509DataChildren(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxSetCertsVerificationDepth(xmlSecKeyInfoCtxPtr keyInfoCtx, int certsVerificationDepth);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxSetCertsVerificationTime(xmlSecKeyInfoCtxPtr keyInfoCtx, time_t certsVerificationTime);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxSetMaxX509DataChildren(xmlSecKeyInfoCtxPtr keyInfoCtx, xmlSecSize maxX509DataChildren);
+#endif /* ifndef XMLSEC_NO_X509 */
+#ifndef XMLSEC_NO_XMLENC
+XMLSEC_EXPORT xmlSecEncCtxPtr xmlSecKeyInfoCtxGetEncCtx(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT unsigned int xmlSecKeyInfoCtxGetEncCtxTransformCtxFlags(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxGetMaxEncryptedKeyLevel(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxSetEncCtxTransformCtxFlags(xmlSecKeyInfoCtxPtr keyInfoCtx, unsigned int encCtxTransformCtxFlags);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxSetMaxEncryptedKeyLevel(xmlSecKeyInfoCtxPtr keyInfoCtx, int maxEncryptedKeyLevel);
+#endif /* ifndef XMLSEC_NO_XMLENC */
+
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */

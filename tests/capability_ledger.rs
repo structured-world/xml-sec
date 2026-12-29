@@ -85,15 +85,16 @@ fn full_ledger() -> Ledger {
     serde_json::from_str(LEDGER_JSON).expect("committed capability ledger must be valid JSON")
 }
 
-/// The ledger as the master build declares it, which the library, the
-/// xmlsec1 command and the corpus follow: the items both builds share and
-/// master's own.
+/// The surface the library, the xmlsec1 command and the corpus follow: the
+/// items both builds share and those of one build whose divergence is
+/// followed.
 fn ledger() -> Ledger {
     let mut ledger = full_ledger();
+    let divergences = &ledger.divergences;
     ledger.items.retain(|item| {
-        item.only_in
-            .as_deref()
-            .is_none_or(|build| build == "master")
+        item.divergence
+            .as_ref()
+            .is_none_or(|name| divergences[name].followed)
     });
     ledger
 }
@@ -206,7 +207,7 @@ fn complete_surface_categories_are_stable() {
     );
     assert!(!ledger.upstream.release.is_empty() && !ledger.upstream.master.is_empty());
     assert_eq!(ledger.generated_by, "xml-sec-capability-ledger/4");
-    assert_eq!(ledger.classifications.len(), 37);
+    assert_eq!(ledger.classifications.len(), 36);
 
     let counts = ledger
         .items
@@ -219,25 +220,25 @@ fn complete_surface_categories_are_stable() {
         counts,
         BTreeMap::from([
             ("algorithm-uri", 135),
-            ("backend-api", 857),
+            ("backend-api", 790),
             ("build-define", 50),
             ("callback", 65),
-            ("class-id", 1_128),
+            ("class-id", 1_138),
             ("cli-command", 24),
             ("cli-exit-status", 3),
             ("cli-option", 85),
-            ("deprecated-api", 40),
+            ("deprecated-api", 28),
             ("enum", 15),
-            ("export-function", 640),
+            ("export-function", 858),
             ("export-variable", 422),
-            ("header", 59),
+            ("header", 58),
             ("internal-export", 69),
             ("key-format", 11),
-            ("macro", 1_696),
-            ("registry", 15),
+            ("macro", 1_697),
+            ("registry", 21),
             ("struct-layout", 25),
             ("test-family", 29),
-            ("typedef", 66),
+            ("typedef", 81),
             ("wire-string", 287),
         ])
     );
@@ -274,84 +275,56 @@ fn every_item_of_one_build_names_a_reviewed_divergence() {
 }
 
 #[test]
-fn a_followed_release_declaration_is_declared_by_the_library_headers() {
+fn a_followed_declaration_of_one_build_is_declared_by_the_library_headers() {
     // The divergences' claims are checked against the headers the library
-    // ships: a release function or variable the library follows is declared
-    // there, and one master removed is not, so a program written for the
-    // release fails at compile time under its own name rather than at run
-    // time. A master name the library does not offer is not declared either.
+    // ships: a function or variable of either build the library follows is
+    // declared there as that build declares it (but for formatting, parameter
+    // names and master's deprecation marker), so a program written for either
+    // build compiles. One the library does not offer is declared in no form.
     let ledger = full_ledger();
     let headers: String = compatible_headers()
         .into_iter()
         .map(|(_, text)| text)
         .collect();
     let declared = exported_words(&headers);
-    let master_names: BTreeSet<&str> = ledger
-        .items
-        .iter()
-        .filter(|item| {
-            item.only_in.as_deref() != Some("release")
-                && classification(&ledger, item).outcome != "intentionally-unsupported"
-        })
-        .map(|item| item.name.as_str())
-        .collect();
-    let mut checked = 0;
+    let declarations = header_declarations(&headers);
+    // Empty when the release and master declare the same functions and
+    // variables.
     for item in ledger.items.iter().filter(|item| {
-        item.only_in.as_deref() == Some("release")
+        item.only_in.is_some()
             && ["export-function", "export-variable"].contains(&item.kind.as_str())
             && !from_backend_header(item)
     }) {
-        let divergence = &ledger.divergences[item.divergence.as_deref().expect("a divergence")];
-        // A function the library does not offer is declared in neither form:
-        // its headers carry a note in its place.
-        let offered = item.classification != "not-offered-c-surface";
-        let expected =
-            offered && (divergence.followed || master_names.contains(item.name.as_str()));
-        assert_eq!(
-            declared.contains(item.name.as_str()),
-            expected,
+        let name = item.name.as_str();
+        let label = format!(
             "{} ({})",
             item_id(item),
             item.divergence.as_deref().unwrap_or_default()
         );
-        // A name master keeps: the shipped declaration is the release's when
-        // the divergence follows it, and master's when it does not (but for
-        // formatting, parameter names and the deprecation marker master added).
-        if offered && master_names.contains(item.name.as_str()) {
-            let shipped = header_declaration(&headers, &item.name)
-                .unwrap_or_else(|| panic!("{} is declared", item.name));
-            let expected = if divergence.followed {
-                item.detail.as_str()
-            } else {
-                ledger
-                    .items
-                    .iter()
-                    .find(|other| {
-                        other.kind == item.kind
-                            && other.name == item.name
-                            && other.only_in.as_deref() == Some("master")
-                    })
-                    .map_or_else(
-                        || panic!("{} has a master declaration", item.name),
-                        |other| other.detail.as_str(),
-                    )
-            };
-            assert_eq!(
-                normalized_declaration(&shipped),
-                normalized_declaration(expected),
-                "{} ({})",
-                item_id(item),
-                item.divergence.as_deref().unwrap_or_default()
-            );
+        let divergence = &ledger.divergences[item.divergence.as_deref().expect("a divergence")];
+        if !divergence.followed || item.classification == "not-offered-c-surface" {
+            assert!(!declared.contains(name), "{label} is declared");
+            continue;
         }
-        checked += 1;
+        assert!(declared.contains(name), "{label} is not declared");
+        // A plain variable has neither a parameter list nor an array bound.
+        if !item.detail.contains(['(', '[']) {
+            continue;
+        }
+        let shipped = declarations
+            .iter()
+            .find(|declaration| {
+                declaration.contains(&format!("{name}("))
+                    || declaration.contains(&format!("{name}["))
+            })
+            .unwrap_or_else(|| panic!("{label} has no declaration"));
+        assert_eq!(*shipped, normalized_declaration(&item.detail), "{label}");
     }
-    assert!(checked > 0, "the release declares functions master changed");
 }
 
-/// The declaration statement of `name` in `headers`: the text up to its
-/// semicolon that declares `name` before a parameter list or an array.
-fn header_declaration(headers: &str, name: &str) -> Option<String> {
+/// Every exported declaration of `headers`, from the export marker up to its
+/// semicolon, normalized for comparing what it declares.
+fn header_declarations(headers: &str) -> Vec<String> {
     headers
         .split(';')
         .map(|statement| {
@@ -369,32 +342,37 @@ fn header_declaration(headers: &str, name: &str) -> Option<String> {
                 .collect::<Vec<_>>()
                 .join(" ")
         })
-        .map(|statement| {
-            statement
-                .rsplit_once("*/")
-                .map_or(statement.as_str(), |(_, rest)| rest)
-                .to_owned()
+        .filter_map(|statement| {
+            let start = statement.rfind("XMLSEC_EXPORT")?;
+            Some(normalized_declaration(&statement[start..]))
         })
-        .find(|statement| {
-            let compact = normalized_declaration(statement);
-            compact.contains(&format!("{name}(")) || compact.contains(&format!("{name}["))
-        })
+        .collect()
 }
 
 /// A declaration with its formatting, its parameter names (which change no
 /// prototype) and master's deprecation marker removed, for comparing what it
-/// declares.
+/// declares. A name in parentheses, which keeps a macro of the same name from
+/// expanding, is the plain name.
 fn normalized_declaration(text: &str) -> String {
-    let compact = compact_declaration(text);
+    let mut compact = compact_declaration(text);
+    if let Some((head, rest)) = compact.split_once('(')
+        && let Some((name, tail)) = rest.split_once(")(")
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        // As a compact declaration has it: no space after a pointer's `*`.
+        let head = head.trim_end();
+        let space = if head.ends_with('*') { "" } else { " " };
+        compact = format!("{head}{space}{name}({tail}");
+    }
     let (Some(open), Some(close)) = (compact.find('('), compact.rfind(')')) else {
         return compact;
     };
     if open > close {
         return compact;
     }
-    let parameters: Vec<&str> = compact[open + 1..close]
+    let parameters: Vec<String> = compact[open + 1..close]
         .split(',')
-        .map(parameter_type)
+        .map(|parameter| pointer_type(parameter_type(parameter)))
         .collect();
     format!(
         "{}({}){}",
@@ -402,6 +380,19 @@ fn normalized_declaration(text: &str) -> String {
         parameters.join(","),
         &compact[close + 1..]
     )
+}
+
+/// `kind` with a pointer to a libxmlsec1 structure under its `Ptr` name, the
+/// typedef of the same type: `xmlSecBuffer*` is `xmlSecBufferPtr`.
+fn pointer_type(kind: &str) -> String {
+    match kind.strip_suffix('*') {
+        Some(name)
+            if name.starts_with("xmlSec") && name.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
+            format!("{name}Ptr")
+        }
+        _ => kind.to_owned(),
+    }
 }
 
 /// The type of a compacted `parameter`, its name left out. The trailing
@@ -450,6 +441,15 @@ fn parameter_names_are_left_out_and_unnamed_types_kept() {
     assert_eq!(
         normalized_declaration("int f (unsigned long count);"),
         normalized_declaration("int f (unsigned long);")
+    );
+    // A structure pointer is its typedef; one to a constant is not.
+    assert_eq!(
+        normalized_declaration("int (xmlSecF) (xmlSecBuffer* buffer);"),
+        normalized_declaration("int xmlSecF(xmlSecBufferPtr);")
+    );
+    assert_ne!(
+        normalized_declaration("int f (const xmlSecBuffer* buffer);"),
+        normalized_declaration("int f (xmlSecBufferPtr);")
     );
 }
 
@@ -700,8 +700,8 @@ fn c_library_classifications_follow_its_exports() {
     // resolves to a klass, is implemented (without a C tier, so no item
     // claims source or binary compatibility); one it does not export, or
     // whose getter returns null, is planned or intentionally unsupported.
-    // Both builds' declarations are checked: a release declaration master
-    // removed is not exported and must say so.
+    // Both builds' declarations are checked: a form of one build the library
+    // does not follow is not offered and must say so.
     let ledger = full_ledger();
     let linux = library_snapshot(include_str!(
         "../compatibility/xml-sec-xmlsec1-abi-linux-x86_64-gnu.json"
@@ -759,10 +759,48 @@ fn c_library_classifications_follow_its_exports() {
         }
     }
     assert!(implemented > 0);
-    // Among them the release's per-family context strings, which master
-    // replaced, the release layouts master changed, and the simple keys
-    // store's file functions in both forms.
-    assert_eq!(missing, 97);
+    // The functions that read or write files or need a libxml2 parser context
+    // (11 declarations), the GOST klasses (9), the version macros of the
+    // release (4) and master's numbering of the allocation modes (1).
+    assert_eq!(missing, 25);
+}
+
+#[test]
+fn both_builds_record_the_returned_type_of_an_export_alike() {
+    // A function both builds declare with the same result is a pointer in
+    // both or in neither, also where one declares the pointer type in a
+    // private header only (xmlSecPtrListId in master).
+    let ledger = full_ledger();
+    let result_types = |name: &str| -> BTreeSet<&str> {
+        ledger
+            .items
+            .iter()
+            .filter(|item| {
+                item.name == name
+                    && matches!(item.kind.as_str(), "export-function" | "internal-export")
+            })
+            .filter_map(|item| item.detail.split(name).next())
+            .map(str::trim)
+            .collect()
+    };
+    let baseline: serde_json::Value = serde_json::from_str(include_str!(
+        "../compatibility/libxmlsec1-abi-linux-x86_64.json"
+    ))
+    .expect("the binary baseline is JSON");
+    let mut returned: BTreeMap<&str, BTreeSet<bool>> = BTreeMap::new();
+    for function in baseline["functions"].as_array().expect("the functions") {
+        let name = function["name"].as_str().expect("a name");
+        returned
+            .entry(name)
+            .or_default()
+            .insert(function["returns"]["kind"] == "value");
+    }
+    let differing: Vec<&str> = returned
+        .iter()
+        .filter(|(name, kinds)| kinds.len() > 1 && result_types(name).len() == 1)
+        .map(|(name, _)| *name)
+        .collect();
+    assert!(differing.is_empty(), "{differing:?}");
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
@@ -1427,7 +1465,7 @@ fn backend_source_tier_is_not_claimed() {
         .iter()
         .filter(|item| from_backend_header(item))
         .collect();
-    assert_eq!(backend_items.len(), 3_105);
+    assert_eq!(backend_items.len(), 3_003);
     for item in &backend_items {
         let expected = if item.classification == "backend-provider-transform-surface" {
             "provider-limited"
@@ -1998,7 +2036,7 @@ fn deprecated_surface_is_explicitly_classified() {
         .iter()
         .filter(|item| item.kind == "deprecated-api")
         .collect();
-    assert_eq!(deprecated.len(), 40);
+    assert_eq!(deprecated.len(), 28);
     for item in deprecated {
         if from_backend_header(item) {
             assert_eq!(item.classification, "backend-specific-surface");

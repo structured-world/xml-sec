@@ -21,6 +21,8 @@ static const size_t layout[] = {
     sizeof(xmlSecAllocMode),
     xmlSecAllocModeExact,
     xmlSecAllocModeDouble,
+    xmlSecAllocModeOneAndHalf,
+    -(xmlSecAllocModeInvalid),
     sizeof(xmlSecPtrList),
     offsetof(xmlSecPtrList, id),
     offsetof(xmlSecPtrList, data),

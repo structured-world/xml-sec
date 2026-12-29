@@ -23,8 +23,8 @@ fn pure_eddsa_identifiers_are_recognized() {
 fn pq_identifiers_follow_the_rfc9231bis_draft() {
     use xml_sec::xmldsig::{PqAlgorithm, SignatureAlgorithm};
     // draft-eastlake-rfc9231bis-xmlsec-uris names ML-DSA and SLH-DSA in the
-    // 2026/08 namespace, as libxmlsec1 master does; the identifiers of the
-    // released 1.3.13 experimental namespace are no longer methods.
+    // 2026/08 namespace, as libxmlsec1 1.3.14 does; the identifiers of the
+    // experimental namespace of earlier releases are not methods.
     for (algorithm, name) in [
         (PqAlgorithm::MlDsa44, "ml-dsa-44"),
         (PqAlgorithm::MlDsa65, "ml-dsa-65"),
@@ -1204,11 +1204,11 @@ fn ed25519ctx_requires_a_nonempty_context() {
 }
 
 #[test]
-fn the_released_experimental_context_syntax_is_refused() {
+fn the_experimental_context_syntax_is_refused() {
     use pkcs8::EncodePrivateKey;
     use xml_sec::xmldsig::{EdDsaSigningKey, SignContext, SignatureAlgorithm};
-    // libxmlsec1 master no longer reads the 1.3.13 `EdDSAContextString`
-    // element of the experimental namespace, and neither does xml-sec.
+    // libxmlsec1 1.3.14 does not read the `EdDSAContextString` element of the
+    // experimental namespace of earlier releases, and neither does xml-sec.
     let algorithm = SignatureAlgorithm::Ed25519Ctx;
     let der = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32])
         .to_pkcs8_der()
@@ -1822,48 +1822,8 @@ fn all_eddsa_methods_interoperate_with_xmlsec1() {
             "<root>authenticated{}</root>",
             builder.build_template().unwrap()
         );
-        // The library writes a context as master's SignatureContext element
-        // in the 2026 xmldsig-more namespace (libxmlsec1 1.3.14); the 1.3.13
-        // release reads only its own EdDSAContextString, so it refuses the
-        // signature rather than verifying it without the context.
-        if !matches!(algorithm, A::Ed25519 | A::Ed448) && !xmlsec1::has_since((1, 3, 14)) {
-            assert_release_refuses_the_context(&key, &key_path, algorithm, &xml);
-            continue;
-        }
         assert_bidirectional_xmlsec1(&key, &key_path, algorithm, xml);
     }
-}
-
-/// libxmlsec1 1.3.13 fails to verify a signature whose context the library
-/// wrote in master's element.
-fn assert_release_refuses_the_context(
-    key: &dyn xml_sec::xmldsig::SigningKey,
-    key_path: &std::path::Path,
-    algorithm: xml_sec::xmldsig::SignatureAlgorithm,
-    xml: &str,
-) {
-    use xml_sec::xmldsig::SignContext;
-    let directory = tempfile::tempdir().unwrap();
-    let signed_path = directory.path().join("signed.xml");
-    let signing_policy = xml_sec::policy::SigningPolicy {
-        signature_algorithms: Some([algorithm].into()),
-        digest_algorithms: Some(xml_sec::xmldsig::DigestAlgorithm::ALL.into()),
-        ..xml_sec::policy::SigningPolicy::default()
-    };
-    let signed = SignContext::new(key)
-        .policy(signing_policy)
-        .sign_template(xml)
-        .unwrap()
-        .output;
-    assert!(signed.contains("SignatureContext"), "{signed}");
-    std::fs::write(&signed_path, signed).unwrap();
-    let verified = xmlsec1::command()
-        .args(["verify", "--lax-key-search", "--privkey-pem"])
-        .arg(key_path)
-        .arg(&signed_path)
-        .output()
-        .unwrap();
-    assert!(!verified.status.success(), "{algorithm:?}");
 }
 
 #[test]
