@@ -628,9 +628,12 @@ fn validate_modulus_minimum(
 /// The `max_xml_document_bytes`, `max_xml_nodes` and
 /// `max_xml_parse_work_bytes` limits bound documents that become trees. A
 /// streaming operation applies them to the parts it makes trees of: the
-/// signature, the encrypted data with its keys, the plaintext, a key document.
-/// Lowering them does not bound the document it reads;
-/// `max_streamed_document_bytes` and `max_streaming_work_bytes` do.
+/// signature, the encrypted data with its keys, a plaintext held in memory, a
+/// key document. Lowering them does not bound the document it reads;
+/// `max_streamed_document_bytes` and `max_streaming_work_bytes` do. Nor does it
+/// bound the plaintext of a decryption with storage, which is checked while it
+/// is read; `max_encryption_plaintext_bytes`, `max_streaming_work_bytes` and
+/// `max_decryption_storage_bytes` do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourcePolicy {
     /// Maximum XML nodes in one parsed document. Defaults to the ceiling,

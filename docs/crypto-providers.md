@@ -178,10 +178,13 @@ without it by name.
 
 `CryptoProvider::begin_encryption` returns a provider-owned `EncryptionState`. `update`
 encrypts the plaintext that comes next, and `finalize` writes what is left: padding or
-the authentication tag. Together they write the octets that `encrypt_data` returns, the
-IV or nonce first. The output buffer of `update` has room for its input and
-`MAX_ENCRYPTION_OVERHEAD` more octets. A provider puts the state on the heap with
-`charged_encryption_state`, which accounts for it as `charged_digest_state` does.
+the authentication tag. Together they write the octets that `encrypt_data_with_parameters`
+returns for the same algorithm and parameters. For AES and Triple DES these begin with the
+IV or nonce that the provider generated. For ChaCha20 and ChaCha20-Poly1305 the nonce is one
+of the parameters, which the XML carries, and is not written. The output buffer of
+`update` has room for its input and `MAX_ENCRYPTION_OVERHEAD` more octets. A provider puts
+the state on the heap with `charged_encryption_state`, which accounts for it as
+`charged_digest_state` does.
 
 The method is provided and refuses every algorithm, so a custom provider compiles
 without it. One that implements it advertises

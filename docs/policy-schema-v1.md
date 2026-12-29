@@ -316,8 +316,11 @@ cumulative through nested references, recipients and retries.
 
 `max_xml_document_bytes`, `max_xml_nodes` and `max_xml_parse_work_bytes` bound
 XML that becomes a tree. An operation that reads its document in one pass makes
-trees of the signature, of the encrypted data with its keys and of the plaintext
-only, so lowering these three fields does not bound the document it reads. That
+trees only of the signature, of the encrypted data with its keys and of a
+plaintext that it holds in memory, so lowering these three fields does not bound
+the document it reads. Nor do they bound the plaintext of a decryption with storage,
+which is checked as XML while it is read: `max_encryption_plaintext_bytes`,
+`max_streaming_work_bytes` and `max_decryption_storage_bytes` do. The document
 is bounded by `max_streamed_document_bytes`, and the total work on it by
 `max_streaming_work_bytes`: every reading, decoding, canonicalization, digest
 and encryption of a byte counts, so a document signed as a whole takes about
