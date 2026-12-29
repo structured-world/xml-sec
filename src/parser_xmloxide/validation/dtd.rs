@@ -985,6 +985,8 @@ const MAX_CONTENT_MODEL_DEPTH: u32 = 256;
 struct DtdParser<'a, S: NameStorage = Native> {
     input: ParserInput<'a, S>,
     dtd: Dtd<S>,
+    /// The names of the attributes each element's list in `dtd` has.
+    declared: S::Names<S::Text, S::Names<S::Text, ()>>,
     storage: S,
 }
 
@@ -1005,6 +1007,7 @@ impl<'a, S: NameStorage> DtdParser<'a, S> {
                 cursor
             },
             dtd: Dtd::with_storage(storage)?,
+            declared: storage.names(),
             storage,
         })
     }
@@ -1671,26 +1674,26 @@ impl<'a, S: NameStorage> DtdParser<'a, S> {
                     self.storage.text(&element_name)?,
                     self.storage.values(0)?,
                 )?;
+                Names::insert(
+                    &mut self.declared,
+                    self.storage.text(&element_name)?,
+                    self.storage.names(),
+                )?;
             }
-            let attrs = self
-                .dtd
-                .attributes
+            let declared = self
+                .declared
                 .get_mut(&element_name, self.storage)?
-                .expect("attribute group inserted above");
-            self.storage.charge(attrs.len())?;
-            let mut declared = false;
-            for attribute in &**attrs {
-                self.storage.charge(attribute.attribute_name.len())?;
-                if attribute.attribute_name.as_ref() == decl.attribute_name.as_ref() {
-                    declared = true;
-                    break;
-                }
-            }
-            if !declared {
+                .expect("attribute names inserted above");
+            if declared.get(&decl.attribute_name, self.storage)?.is_none() {
+                Names::insert(declared, self.storage.text(&decl.attribute_name)?, ())?;
                 self.dtd
                     .declarations
                     .push(DtdDeclaration::Attlist(decl.copy_in(self.storage)?))?;
-                attrs.push(decl)?;
+                self.dtd
+                    .attributes
+                    .get_mut(&element_name, self.storage)?
+                    .expect("attribute group inserted above")
+                    .push(decl)?;
             }
         }
 

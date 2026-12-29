@@ -406,7 +406,7 @@ pub enum KeyTransportAlgorithm {
     /// XML Encryption 1.0 OAEP URI with SHA-1/MGF1-SHA1 absent-field defaults.
     ///
     /// An explicit `DigestMethod` or `XMLEnc` 1.1 MGF child overrides the corresponding default,
-    /// matching libxmlsec1 1.3.13 behavior.
+    /// matching libxmlsec1 1.3.14 behavior.
     RsaOaepMgf1p,
     /// XML Encryption 1.1 OAEP with explicitly parsed digest and MGF settings.
     RsaOaep11,
@@ -1377,6 +1377,32 @@ pub enum XmlEncError {
     /// XML-declared plaintext could not be decoded as UTF-8.
     #[error("decrypted XML is not valid UTF-8: {0}")]
     Utf8(#[from] std::string::FromUtf8Error),
+    /// The document or the request cannot be processed while the document is
+    /// read. No plaintext was made.
+    #[error("cannot be processed while the document is read: {0}")]
+    NotStreamable(#[from] crate::xmldsig::NotStreamable),
+    /// The source of the document failed.
+    #[error("the source of the document failed: {0}")]
+    Source(#[source] crate::xmldsig::SourceError),
+    /// The sink of the document failed.
+    #[error("the sink of the document failed: {0}")]
+    Destination(#[source] crate::xmldsig::SinkError),
+    /// A source that was read twice returned other bytes the second time.
+    #[error("the source returned another document when it was read again")]
+    SourceChanged,
+    /// More of the document has to be kept than the policy permits, and its
+    /// source cannot be read a second time instead.
+    #[error("more than {maximum} bytes are needed again from a source that is read once")]
+    SourceReadOnce {
+        /// `max_streamed_prefix_bytes` of the policy.
+        maximum: usize,
+    },
+    /// A store of [`DecryptionStorage`](super::DecryptionStorage) failed.
+    #[error("the storage of the decryption failed: {0}")]
+    Storage(#[source] crate::xmldsig::SinkError),
+    /// A store returned other bytes than were written to it.
+    #[error("the storage of the decryption returned other bytes than were written to it")]
+    StorageChanged,
 }
 
 impl From<crate::operation::OperationPlanError> for XmlEncError {

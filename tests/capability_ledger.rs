@@ -234,7 +234,7 @@ fn complete_surface_categories_are_stable() {
             ("header", 58),
             ("internal-export", 69),
             ("key-format", 11),
-            ("macro", 1_697),
+            ("macro", 1_694),
             ("registry", 21),
             ("struct-layout", 25),
             ("test-family", 29),
@@ -1465,7 +1465,7 @@ fn backend_source_tier_is_not_claimed() {
         .iter()
         .filter(|item| from_backend_header(item))
         .collect();
-    assert_eq!(backend_items.len(), 3_003);
+    assert_eq!(backend_items.len(), 3_000);
     for item in &backend_items {
         let expected = if item.classification == "backend-provider-transform-surface" {
             "provider-limited"

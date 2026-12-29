@@ -143,10 +143,10 @@ Traversal is iterative and charged to operation limits.
 
 `ResourcePolicy.max_opc_parameter_bytes` bounds cumulative parameter allocations;
 `max_opc_workspace_bytes` bounds cumulative normalization workspace;
-`max_relationship_source_ids` bounds the `SourceId` selectors of one transform. The
-compatibility profiles set it to libxmlsec1's 100 (`XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS`),
-which refuses a transform with more; the other profiles bound selection by its
-node-filter work instead. `max_relationship_depth` bounds how deep the transform
+`max_relationship_source_ids` bounds the distinct `SourceId` values of one transform; a
+repeated value selects nothing more and is not counted again. The compatibility profiles
+set it to libxmlsec1's 100, which refuses a transform with more; the other profiles bound
+selection by its node-filter work instead. `max_relationship_depth` bounds how deep the transform
 walks below the part's root (a non-empty child list of the root's children is at
 depth 2); the compatibility profiles set it to libxmlsec1's default transform
 context `maxDepth` of 16, and the C library narrows it to a context's non-zero

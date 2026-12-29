@@ -29,6 +29,12 @@ pub(crate) enum StreamingError {
     SourceReadOnce {
         maximum: usize,
     },
+    /// The storage of a decryption failed.
+    #[cfg(feature = "xmlenc")]
+    Storage(super::SinkError),
+    /// The storage did not return what was written to it.
+    #[cfg(feature = "xmlenc")]
+    StorageChanged,
     /// The document holds a signature besides the only one it may hold.
     AnotherSignature,
     MissingSignature,

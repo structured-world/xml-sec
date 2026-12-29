@@ -280,8 +280,10 @@ section 4 describes the parameter as the element carrying that attribute;
 `Refuse` when either layer selects it.
 
 `xml.streaming_source_replay` decides whether a streaming operation may read
-its document from the source a second time, when the signature follows the
-content it covers and that content is over `max_streamed_prefix_bytes`:
+its document from the source a second time, when bytes are needed again that are
+over `max_streamed_prefix_bytes`: what precedes the end of a signature, or what
+follows the change in a staged document that is signed or encrypted. Decryption
+never reads its source again:
 `Forbid` (the default of every base) refuses the document; `AllowOnce` permits
 one repeated read of a source the caller declares rereadable. Composition keeps
 `Forbid` when either layer selects it, so a configuration cannot grant the
@@ -294,7 +296,7 @@ raise a hard safety ceiling. Their complete names are grouped here for lookup:
 | Area | Fields |
 | --- | --- |
 | XML | `max_xml_nodes`, `max_xml_depth`, `max_xml_namespace_bindings`, `max_xml_document_bytes`, `max_xml_parse_work_bytes` |
-| Streamed XML | `max_streamed_document_bytes`, `max_streaming_work_bytes`, `max_streamed_markup_bytes`, `max_streamed_prefix_bytes`, `max_streamed_element_bytes` |
+| Streamed XML | `max_streamed_document_bytes`, `max_streaming_work_bytes`, `max_streamed_markup_bytes`, `max_streamed_prefix_bytes`, `max_streamed_element_bytes`, `max_decryption_storage_bytes` |
 | References | `max_references`, `max_signatures`, `max_transforms_per_reference`, `max_xml_base_components`, `max_xml_base_resolution_bytes`, `max_canonicalized_bytes` |
 | External bytes | `max_external_resource_bytes`, `max_external_resource_total_bytes` |
 | Streamed detached payloads | `max_detached_payload_bytes`, `max_detached_payload_total_bytes` |
@@ -311,6 +313,31 @@ Use `policy show-effective` to inspect every inherited value under the actual
 provider and feature build, rather than copying a default table that can drift.
 Source-byte, workspace and work budgets are separate dimensions. They remain
 cumulative through nested references, recipients and retries.
+
+`max_xml_document_bytes`, `max_xml_nodes` and `max_xml_parse_work_bytes` bound
+XML that becomes a tree. An operation that reads its document in one pass makes
+trees only of the signature, of the encrypted data with its keys and of a
+plaintext that it holds in memory, so lowering these three fields does not bound
+the document it reads. Nor do they bound the plaintext of a decryption with storage,
+which is checked as XML while it is read: `max_encryption_plaintext_bytes`,
+`max_streaming_work_bytes` and `max_decryption_storage_bytes` do. The document
+is bounded by `max_streamed_document_bytes`, and the total work on it by
+`max_streaming_work_bytes`: every reading, decoding, canonicalization, digest
+and encryption of a byte counts, so a document signed as a whole takes about
+five times its length.
+
+`max_encryption_plaintext_bytes` is 12 MiB minus 32 bytes in every base. It may
+be raised for documents read in one pass, up to the ceiling of
+`max_streamed_document_bytes` (1 TiB, less on 32-bit targets). It bounds the
+length of the content and reserves no memory. An operation that holds the
+plaintext whole refuses more than 12 MiB minus 32 bytes whatever the value, so
+[make sure](xmlenc.md#documents-read-in-one-pass) that the recipients can
+decrypt longer content before raising the field for encryption.
+
+`max_decryption_storage_bytes` bounds what a decryption with storage keeps in
+the three stores of its caller together. It is 2 TiB in every base, less on
+32-bit targets, which holds any document that may be read: lower it to the room
+that the storage of a deployment has.
 
 ## Validity And Time
 

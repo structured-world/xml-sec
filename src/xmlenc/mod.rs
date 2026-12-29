@@ -8,8 +8,8 @@
 //! RSA-OAEP or AES-KW recipients. The reciprocal decrypt APIs accept the same
 //! inline `CipherValue` profile.
 //!
-//! External `CipherReference` resources are outside this profile. Optional
-//! `legacy-algorithms` adds independently policy-gated RSA-1.5 and `TripleDES`
+//! An external `CipherReference` is resolved among the resources the caller
+//! supplies; nothing is fetched. Optional `legacy-algorithms` adds independently policy-gated RSA-1.5 and `TripleDES`
 //! mechanisms; it does not grant permission or authenticate CBC content.
 #![doc = include_str!("../../docs/xmlenc.md")]
 
@@ -33,8 +33,12 @@ pub use hkdf_agreement::{HkdfAgreement, parse_hkdf_agreement_method};
 mod key_establishment_budget;
 pub use key_establishment_budget::KeyEstablishmentBudget;
 mod parse;
+#[cfg(feature = "xml-backend-xmloxide")]
+mod small_document;
 mod types;
 
+pub use crate::xmldsig::streamed::storage::{DecryptionStorage, DecryptionStore};
+pub use decrypt::streamed::{EncryptedDataSelection, StreamedDecryption};
 pub use decrypt::{
     DecryptContext, DecryptionKeyResolver, DerivedKeyDecryptor, DerivedKeyInput,
     DocumentDecryptionOptions, KekDecryptor, KeyCandidateBudget, KeyEncryptionKeySource,
@@ -42,6 +46,7 @@ pub use decrypt::{
     admit_key_transport_method, decrypt, decrypt_data, decrypt_document,
     decrypt_document_with_options, validate_key_recovery_key,
 };
+pub use encrypt::streamed::StreamedEncryption;
 pub use encrypt::{
     EncryptedDataBuilder, admit_oaep_parameters, validate_encryption_recipient,
     validate_key_transport_recipient, validate_rsa_recipient_key,

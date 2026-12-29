@@ -2,6 +2,7 @@
 
 use alloc::{
     string::{String, ToString},
+    sync::Arc,
     vec::Vec,
 };
 use core::{
@@ -22,6 +23,8 @@ pub trait Storage:
 {
     type Text: AsRef<str> + Deref<Target = str> + Debug + core::fmt::Display;
     type FrozenText: AsRef<str> + Deref<Target = str> + Debug + core::fmt::Display;
+    /// Text used in many places and held once; a clone is another reference.
+    type SharedText: Clone + AsRef<str> + Deref<Target = str> + Debug + core::fmt::Display;
     type Values<T>: Values<T>;
     type Declarations<'input>: super::preflight::Declarations<'input, Self>;
     type ParseFailure: From<ParseError>;
@@ -34,6 +37,8 @@ pub trait Storage:
     fn declarations<'input>(&self) -> Self::Declarations<'input>;
     fn text(&self, value: &str) -> Result<Self::Text, ParseError>;
     fn freeze(value: Self::Text) -> Self::FrozenText;
+    fn share(&self, value: Self::Text) -> Result<Self::SharedText, ParseError>;
+    fn shared_text(&self, value: &str) -> Result<Self::SharedText, ParseError>;
     /// Appends source `text` with its line ends normalized: XML 1.0 section
     /// 2.11 reads CR LF and a lone CR in the source as LF, before character
     /// references are expanded, so a reference's characters are not changed.
@@ -153,6 +158,71 @@ pub trait Values<T>: Deref<Target = [T]> + DerefMut + IntoIterator<Item = T> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Native;
 
+/// The shared text of [`Native`] trees, which threads may share. It keeps the
+/// text's own allocation, and a reference is one pointer.
+#[doc(hidden)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SharedText(Arc<String>);
+
+/// The shared copies of texts whose source names them again at every use.
+#[cfg(feature = "external-tree")]
+#[derive(Default)]
+pub(crate) struct SharedTexts(crate::collections::Set<SharedText>);
+
+#[cfg(feature = "external-tree")]
+impl SharedTexts {
+    /// The one copy of `text`, made at its first use.
+    pub(crate) fn shared(&mut self, text: &str) -> Result<SharedText, ParseError> {
+        use crate::collections::Table as _;
+        if let Some(known) = self.0.get(text) {
+            return Ok(known.clone());
+        }
+        let stored = Native.shared_text(text)?;
+        self.0
+            .try_reserve_entries(1)
+            .map_err(|_| ParseError::AllocationFailed)?;
+        self.0.insert(stored.clone());
+        Ok(stored)
+    }
+}
+
+impl From<String> for SharedText {
+    fn from(text: String) -> Self {
+        Self(Arc::new(text))
+    }
+}
+impl From<&str> for SharedText {
+    fn from(text: &str) -> Self {
+        String::from(text).into()
+    }
+}
+impl Deref for SharedText {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+impl AsRef<str> for SharedText {
+    fn as_ref(&self) -> &str {
+        self
+    }
+}
+impl core::borrow::Borrow<str> for SharedText {
+    fn borrow(&self) -> &str {
+        self
+    }
+}
+impl Debug for SharedText {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        Debug::fmt(&**self, formatter)
+    }
+}
+impl core::fmt::Display for SharedText {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str(self)
+    }
+}
+
 impl crate::xml_input::lexical::storage::Storage for Native {
     type Label = String;
     type Refusal = alloc::collections::TryReserveError;
@@ -207,6 +277,7 @@ impl<T> Values<T> for Vec<T> {
 impl Storage for Native {
     type Text = String;
     type FrozenText = String;
+    type SharedText = SharedText;
     type Values<T> = Vec<T>;
     type Declarations<'input> = crate::collections::Map<
         super::preflight::DtdAttributeName<'input>,
@@ -229,6 +300,12 @@ impl Storage for Native {
     }
     fn freeze(value: String) -> String {
         value
+    }
+    fn share(&self, value: String) -> Result<SharedText, ParseError> {
+        Ok(value.into())
+    }
+    fn shared_text(&self, value: &str) -> Result<SharedText, ParseError> {
+        self.share(self.text(value)?)
     }
 
     fn values<T>(&self, capacity: usize) -> Result<Vec<T>, ParseError> {
@@ -297,6 +374,7 @@ impl<W: structured_asn1::memory::Work> Debug for Accounted<'_, W> {
 impl<W: structured_asn1::memory::Work> Storage for Accounted<'_, W> {
     type Text = structured_asn1::memory::OwnedText<W>;
     type FrozenText = structured_asn1::memory::OwnedText;
+    type SharedText = structured_asn1::memory::SharedString;
     type Values<T> = structured_asn1::memory::OwnedVec<T, W>;
     type Declarations<'input> = structured_asn1::memory::OwnedMap<
         super::preflight::DtdAttributeName<'input>,
@@ -323,6 +401,14 @@ impl<W: structured_asn1::memory::Work> Storage for Accounted<'_, W> {
     }
     fn freeze(value: Self::Text) -> Self::FrozenText {
         value.into_owned()
+    }
+    fn share(&self, value: Self::Text) -> Result<Self::SharedText, ParseError> {
+        self.shared_text(&value)
+    }
+    fn shared_text(&self, value: &str) -> Result<Self::SharedText, ParseError> {
+        Ok(structured_asn1::memory::SharedString::try_from_str(
+            value, self.0,
+        )?)
     }
 
     fn values<T>(&self, capacity: usize) -> Result<Self::Values<T>, ParseError> {

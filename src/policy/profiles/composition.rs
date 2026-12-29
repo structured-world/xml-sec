@@ -448,6 +448,7 @@ fn resources(a: &ResourcePolicy, b: &ResourcePolicy) -> ResourcePolicy {
         max_streamed_markup_bytes,
         max_streamed_prefix_bytes,
         max_streamed_element_bytes,
+        max_decryption_storage_bytes,
         max_encryption_recipients,
         max_encryption_references,
         max_encryption_metadata_bytes,

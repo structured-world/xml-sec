@@ -13,7 +13,9 @@ unsupported operation never selects another engine.
 | XML signatures | RSA, DSA, ECDSA, HMAC, EdDSA; opt-in PQ | Restricted RSA/ECDSA parameter sets | Token RSA PKCS#1/PSS parameter sets |
 | Certificate/CRL verification | Implemented signature families | Supported RSA PKCS#1/PSS/ECDSA subset | Not advertised |
 | Content encryption | AES; explicit optional compatibility mechanisms | AES-128/256 CBC/GCM | Not advertised |
+| Incremental content encryption | Every algorithm it encrypts with | Not advertised | Not advertised |
 | Content decryption | Same implemented cipher families | AES-128/256 CBC/GCM | Token AES-CBC/GCM |
+| Incremental content decryption | Every algorithm it decrypts with | Not advertised | Not advertised |
 | Wrap / unwrap | AES and optional compatibility wraps | AES-128/256 | Token AES unwrap; wrapping not advertised |
 | RSA transport / recovery | OAEP and optional legacy RSA-1.5 | Supported matching-digest OAEP | Token OAEP recovery, not transport |
 | Agreement | ECDH, X25519/X448 and bounded finite-field DH | Not advertised by this adapter | Token P-256/P-384/P-521 ECDH |
@@ -167,6 +169,45 @@ A provider may serialize its other operations while a digest is live. PKCS#11
 runs `C_DigestInit`/`C_DigestUpdate`/`C_DigestFinal` on the provider's serialized
 session and holds that session until the digest finishes; an abandoned digest is
 finished when dropped, so the session stays usable for the next operation.
+
+An operation that reads its document in one pass digests all of its References at the
+same time. It needs `ProviderCapability::ConcurrentDigests`, and refuses a provider
+without it by name.
+
+## Incremental Encryption
+
+`CryptoProvider::begin_encryption` returns a provider-owned `EncryptionState`. `update`
+encrypts the plaintext that comes next, and `finalize` writes what is left: the padding or
+the authentication tag, where the algorithm has one. Together they write the octets that `encrypt_data_with_parameters`
+returns for the same algorithm and parameters. For AES and Triple DES these begin with the
+IV or nonce that the provider generated. For ChaCha20 and ChaCha20-Poly1305 the nonce is one
+of the parameters, which the XML carries, and is not written. The output buffer of
+`update` has room for its input and `MAX_ENCRYPTION_OVERHEAD` more octets. A provider puts
+the state on the heap with `charged_encryption_state`, which accounts for it as
+`charged_digest_state` does.
+
+The method is provided and refuses every algorithm, so a custom provider compiles
+without it. One that implements it advertises
+`ProviderCapability::IncrementalEncryption` for each algorithm. Of the bundled
+providers RustCrypto does; AWS-LC FIPS and PKCS#11 do not, and
+`encrypt_streamed` refuses them by name rather than using another engine.
+
+## Incremental Decryption
+
+`CryptoProvider::decrypt_stored` reads a `StoredCiphertext` in pieces, from its start as
+often as it asks, and writes the plaintext to a `PlaintextWorkspace`. The workspace is
+private to the operation, so what is written there is not released. Still, for an algorithm
+with an authentication tag (AES-GCM, ChaCha20-Poly1305) a provider writes nothing before it
+has checked the tag, and checks that the ciphertext it then decrypts is the one it checked.
+The CBC algorithms and ChaCha20 have no tag: their plaintext is written as it is decrypted,
+and success says nothing about its integrity. A failure of either argument is
+`ProviderError::LentStorage`; the operation knows the cause and reports it whatever the
+provider returns.
+
+This method, too, is provided and refuses every algorithm.
+`ProviderCapability::IncrementalDecryption` advertises it for each algorithm. RustCrypto
+implements it; AWS-LC FIPS and PKCS#11 do not, and `decrypt_streamed_with_storage` refuses
+them by name.
 
 ## Mechanisms
 

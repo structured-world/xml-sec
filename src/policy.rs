@@ -126,6 +126,7 @@ pub(crate) mod resource_name {
     pub const STREAMED_MARKUP_BYTES: &str = "streamed markup construct bytes";
     pub const STREAMED_PREFIX_BYTES: &str = "retained streamed document prefix bytes";
     pub const STREAMED_ELEMENT_BYTES: &str = "retained streamed security element bytes";
+    pub const DECRYPTION_STORAGE_BYTES: &str = "decryption storage bytes";
     pub const ENCRYPTION_RECIPIENTS: &str = "encryption recipients";
     pub const ENCRYPTION_METADATA_BYTES: &str = "encryption metadata bytes";
     pub const KEY_CANDIDATES: &str = "key candidates";
@@ -623,6 +624,16 @@ fn validate_modulus_minimum(
 }
 
 /// Resource ceilings shared by parsing, transforms, and cryptographic output.
+///
+/// The `max_xml_document_bytes`, `max_xml_nodes` and
+/// `max_xml_parse_work_bytes` limits bound documents that become trees. A
+/// streaming operation applies them to the parts it makes trees of: the
+/// signature, the encrypted data with its keys, a plaintext held in memory, a
+/// key document. Lowering them does not bound the document it reads;
+/// `max_streamed_document_bytes` and `max_streaming_work_bytes` do. Nor does it
+/// bound the plaintext of a decryption with storage, which is checked while it
+/// is read; `max_encryption_plaintext_bytes`, `max_streaming_work_bytes` and
+/// `max_decryption_storage_bytes` do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourcePolicy {
     /// Maximum XML nodes in one parsed document. Defaults to the ceiling,
@@ -654,7 +665,12 @@ pub struct ResourcePolicy {
     pub max_detached_payload_bytes: usize,
     /// Maximum caller-streamed detached payload bytes in one verified session.
     pub max_detached_payload_total_bytes: usize,
-    /// Maximum `XMLEnc` plaintext bytes.
+    /// Maximum `XMLEnc` plaintext bytes. Defaults to 12 MiB minus 32 bytes; a
+    /// policy may raise it for one-pass processing up to the ceiling of
+    /// [`max_streamed_document_bytes`](Self::max_streamed_document_bytes). It
+    /// bounds the length of the content and reserves nothing. Operations that
+    /// hold the plaintext keep
+    /// [`max_resident_plaintext_bytes`](Self::max_resident_plaintext_bytes).
     pub max_encryption_plaintext_bytes: usize,
     /// Maximum caller-owned XML bytes accepted by any document operation.
     pub max_xml_document_bytes: usize,
@@ -666,30 +682,42 @@ pub struct ResourcePolicy {
     /// documents that are held whole. A signed document is measured with its
     /// signature too, before any of it is handed over.
     pub max_streamed_document_bytes: usize,
-    /// Maximum bytes one streaming operation reads, canonicalizes and digests
-    /// in total, repeated reads and overlapping References included.
+    /// Maximum bytes one streaming operation processes in total: each reading,
+    /// decoding, canonicalization, digest, encryption and parsing of a byte
+    /// counts, repeated reads, overlapping References and every attempt to
+    /// decrypt included. A document signed as a whole takes about five times
+    /// its length.
     pub max_streaming_work_bytes: usize,
     /// Maximum bytes of one tag, comment, processing instruction or reference
     /// in a streamed document; each is held whole while it is read. Character
     /// data and CDATA sections are read in pieces and have no such bound. The
     /// signature added to a document is held to it as well.
     pub max_streamed_markup_bytes: usize,
-    /// Maximum bytes held from the start of a streamed document until its
-    /// signature is authenticated. Defaults to 16 MiB; a policy may raise it
-    /// to the absolute ceiling of 256 MiB.
+    /// Maximum bytes of a streamed document held at one time because they are
+    /// needed later: what precedes the end of a signature until that is
+    /// authenticated, what must not be written yet, the ciphertext to decrypt
+    /// and the encrypted data to be put into the document. Defaults to
+    /// 16 MiB; a policy may raise it to the absolute ceiling of 256 MiB.
     ///
     /// No signature that ends beyond it has its content taken from memory. The
     /// text of the read that passes it is held as well until the next one:
     /// what 32 KiB of the document decode to, or an XML declaration longer than
-    /// that. The IDs met up to the end of the signature are held apart from
-    /// the text, within as many bytes again.
+    /// that. The IDs met up to the end of the signature, or in all of a
+    /// document that is encrypted or decrypted, are held apart from the text,
+    /// within as many bytes again.
     pub max_streamed_prefix_bytes: usize,
     /// Maximum bytes of one `Signature` or `EncryptedData` element that a
-    /// streaming operation holds whole, ciphertext excluded and the tags of
-    /// the elements around it included. A signature is measured with its
-    /// values, before the key is used. The start tags open at any place before
-    /// the signature are held as well and may not take more either.
+    /// streaming operation holds whole, ciphertext excluded and what is held
+    /// with it, such as the tags of the elements around it and the encrypted
+    /// keys elsewhere in the document, included. A
+    /// signature is measured with its values, before the key is used. The start
+    /// tags open at any place before the signature are held as well and may not
+    /// take more either.
     pub max_streamed_element_bytes: usize,
+    /// Maximum bytes that the stores of one decryption hold together at any
+    /// time, the 16 bytes more that each 32 KiB take there included. An
+    /// operation that is given no storage has no use for it.
+    pub max_decryption_storage_bytes: usize,
     /// Maximum independently wrapped recipients.
     pub max_encryption_recipients: usize,
     /// Maximum `DataReference` and `KeyReference` entries of one `XMLEnc`
@@ -797,6 +825,9 @@ impl Default for ResourcePolicy {
     )]
     fn default() -> Self {
         Self {
+            // Published documents, such as national trusted lists, are read
+            // without configuration. The memory of the largest tree is the
+            // price; a service that has less of it sets a lower limit.
             max_xml_nodes: crate::hard_limits::XML_DOCUMENT_NODE_CEILING as usize,
             max_xml_depth: crate::hard_limits::XML_DOCUMENT_DEPTH_CEILING,
             max_xml_namespace_bindings: crate::hard_limits::XML_NAMESPACE_BINDING_CEILING,
@@ -820,6 +851,7 @@ impl Default for ResourcePolicy {
             max_streamed_markup_bytes: crate::hard_limits::STREAMED_MARKUP_BYTE_CEILING,
             max_streamed_prefix_bytes: 16 * 1024 * 1024,
             max_streamed_element_bytes: crate::hard_limits::STREAMED_ELEMENT_BYTE_CEILING,
+            max_decryption_storage_bytes: crate::hard_limits::DECRYPTION_STORAGE_BYTE_CEILING,
             max_encryption_recipients: crate::hard_limits::ENCRYPTION_RECIPIENT_CEILING,
             max_encryption_references: crate::hard_limits::ENCRYPTION_REFERENCE_CEILING,
             max_encryption_metadata_bytes: crate::hard_limits::ENCRYPTION_METADATA_BYTE_CEILING,
@@ -881,6 +913,28 @@ impl ResourcePolicy {
         self.validate_material_limits()?;
         self.validate_xpath_limits()?;
         self.validate_transform_limits()
+    }
+
+    /// The most `XMLEnc` plaintext bytes an operation takes that holds them
+    /// whole: [`max_encryption_plaintext_bytes`](Self::max_encryption_plaintext_bytes),
+    /// but never more than 12 MiB minus 32 bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::policy::ResourcePolicy;
+    ///
+    /// let mut resources = ResourcePolicy::default();
+    /// let resident = resources.max_resident_plaintext_bytes();
+    /// resources.max_encryption_plaintext_bytes = 1 << 30;
+    /// assert_eq!(resources.max_resident_plaintext_bytes(), resident);
+    /// resources.max_encryption_plaintext_bytes = 1024;
+    /// assert_eq!(resources.max_resident_plaintext_bytes(), 1024);
+    /// ```
+    #[must_use]
+    pub fn max_resident_plaintext_bytes(&self) -> usize {
+        self.max_encryption_plaintext_bytes
+            .min(crate::hard_limits::ENCRYPTION_PLAINTEXT_BYTE_CEILING)
     }
 
     fn validate_xml_limits(&self) -> Result<(), PolicyViolation> {
@@ -962,7 +1016,7 @@ impl ResourcePolicy {
         Self::within(
             resource_name::ENCRYPTION_PLAINTEXT_BYTES,
             self.max_encryption_plaintext_bytes,
-            crate::hard_limits::ENCRYPTION_PLAINTEXT_BYTE_CEILING,
+            crate::hard_limits::STREAMED_DOCUMENT_BYTE_CEILING,
         )?;
         Self::within(
             resource_name::ENCRYPTION_RECIPIENTS,
@@ -1008,6 +1062,11 @@ impl ResourcePolicy {
                 resource_name::STREAMED_ELEMENT_BYTES,
                 self.max_streamed_element_bytes,
                 crate::hard_limits::STREAMED_ELEMENT_BYTE_CEILING,
+            ),
+            (
+                resource_name::DECRYPTION_STORAGE_BYTES,
+                self.max_decryption_storage_bytes,
+                crate::hard_limits::DECRYPTION_STORAGE_BYTE_CEILING,
             ),
         ] {
             Self::within(resource, selected, ceiling)?;
@@ -3215,7 +3274,7 @@ mod tests {
                 => max_detached_payload_bytes;
             AGGREGATE_DETACHED_PAYLOAD_BYTES: limit::DETACHED_PAYLOAD_TOTAL_BYTE_CEILING
                 => max_detached_payload_total_bytes;
-            ENCRYPTION_PLAINTEXT_BYTES: limit::ENCRYPTION_PLAINTEXT_BYTE_CEILING
+            ENCRYPTION_PLAINTEXT_BYTES: limit::STREAMED_DOCUMENT_BYTE_CEILING
                 => max_encryption_plaintext_bytes;
             XML_DOCUMENT: limit::XML_DOCUMENT_BYTE_CEILING => max_xml_document_bytes;
             XML_PARSE_WORK_BYTES: limit::XML_PARSE_WORK_BYTE_CEILING => max_xml_parse_work_bytes;
@@ -3285,6 +3344,8 @@ mod tests {
             STREAMED_PREFIX_BYTES: limit::STREAMED_PREFIX_BYTE_CEILING => max_streamed_prefix_bytes;
             STREAMED_ELEMENT_BYTES: limit::STREAMED_ELEMENT_BYTE_CEILING
                 => max_streamed_element_bytes;
+            DECRYPTION_STORAGE_BYTES: limit::DECRYPTION_STORAGE_BYTE_CEILING
+                => max_decryption_storage_bytes;
         });
     }
 
@@ -3314,6 +3375,7 @@ mod tests {
             max_streamed_markup_bytes: 0,
             max_streamed_prefix_bytes: 0,
             max_streamed_element_bytes: 0,
+            max_decryption_storage_bytes: 0,
             max_encryption_recipients: 0,
             max_encryption_references: 0,
             max_encryption_metadata_bytes: 0,
