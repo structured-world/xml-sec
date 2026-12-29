@@ -16,8 +16,8 @@ use structured_pkix::error::CallbackError;
 use structured_pkix::path::{EffectiveKey, Verify};
 
 use super::{
-    CertificateSession, KeyIdentifierMatch, ProviderVerifier, RevocationVerifier,
-    check_path_revocation, crl_key_identifier_match,
+    CertificateSession, KeyIdentifierMatch, ProviderVerifier, RevocationStanding,
+    RevocationVerifier, check_path_revocation, crl_key_identifier_match,
 };
 use crate::policy::CrlIssuerAnchor;
 use crate::xmldsig::parse::{
@@ -119,9 +119,9 @@ pub(super) struct CrlAuthority<'e, 'a> {
 }
 
 /// A CRL issuer whose own revocation is being checked, and the one that check
-/// was started for. No certificate of their keys is asked for a list meanwhile:
-/// it would speak about the key that authenticates it, and the checks would not
-/// end.
+/// was started for. What a list signed by one of their keys says depends on the
+/// answer sought, so it settles nothing: the key under check does not speak
+/// about itself, and a list of an outer one is disputed ([`CrlProof`]).
 #[derive(Clone, Copy)]
 pub(super) struct VouchedIssuer<'e> {
     /// Its place among [`CrlEvidence::certificates`].
@@ -135,6 +135,15 @@ impl VouchedIssuer<'_> {
     }
 }
 
+/// A supplied list with the key that signed it.
+pub(super) struct CrlProof<'r, 'a> {
+    pub(super) list: Authenticated<'r, 'a>,
+    /// Another list revokes the signer, and that list stands only if this one
+    /// does not. A certificate this list names is then neither revoked nor
+    /// cleared.
+    pub(super) disputed: bool,
+}
+
 /// The answer of the path's own issuer about one CRL.
 enum PathIssuerAnswer<'r, 'a> {
     Authenticated(Authenticated<'r, 'a>),
@@ -142,6 +151,29 @@ enum PathIssuerAnswer<'r, 'a> {
     /// of the issuer authenticates the CRL; without one the CRL is no
     /// evidence about this path.
     NotItsOwn(Option<X509ChainError>),
+}
+
+/// The answer of the issuer's other certificates about one CRL.
+enum OtherIssuerAnswer<'r, 'a> {
+    Authenticated(CrlProof<'r, 'a>),
+    /// The key whose own standing is checked signed it.
+    KeyUnderCheck,
+    Unknown,
+}
+
+/// Which check of a CRL issuer a key is the subject of.
+enum KeyUnderCheck {
+    /// The check of the present path.
+    This,
+    /// One that led to the present path.
+    Outer,
+}
+
+/// The working key of a CRL issuer with a validated path.
+struct ValidatedKey<'a> {
+    key: EffectiveKey<'a>,
+    /// Only a disputed list revokes a certificate of the path.
+    disputed: bool,
 }
 
 impl<'a> CrlAuthority<'_, 'a> {
@@ -155,18 +187,24 @@ impl<'a> CrlAuthority<'_, 'a> {
         issuer: &'a Certificate<'a>,
         key: EffectiveKey<'a>,
         position: usize,
-    ) -> Result<Option<Authenticated<'r, 'a>>, X509ChainError>
+    ) -> Result<Option<CrlProof<'r, 'a>>, X509ChainError>
     where
         'a: 'r,
     {
         let refusal = match self.ask_path_issuer((index, crl), issuer, key, position)? {
-            PathIssuerAnswer::Authenticated(proof) => return Ok(Some(proof)),
+            PathIssuerAnswer::Authenticated(list) => {
+                return Ok(Some(CrlProof {
+                    list,
+                    disputed: false,
+                }));
+            }
             PathIssuerAnswer::NotItsOwn(refusal) => refusal,
         };
-        if let Some(proof) = self.ask_other_issuers((index, crl), issuer)? {
-            return Ok(Some(proof));
+        match self.ask_other_issuers((index, crl), issuer)? {
+            OtherIssuerAnswer::Authenticated(proof) => Ok(Some(proof)),
+            OtherIssuerAnswer::KeyUnderCheck => Ok(None),
+            OtherIssuerAnswer::Unknown => refusal.map_or(Ok(None), Err),
         }
-        refusal.map_or(Ok(None), Err)
     }
 
     fn ask_path_issuer<'r>(
@@ -212,7 +250,7 @@ impl<'a> CrlAuthority<'_, 'a> {
         &self,
         (index, crl): (usize, &'r CertificateList<'a>),
         path_issuer: &Certificate<'_>,
-    ) -> Result<Option<Authenticated<'r, 'a>>, X509ChainError>
+    ) -> Result<OtherIssuerAnswer<'r, 'a>, X509ChainError>
     where
         'a: 'r,
     {
@@ -225,12 +263,12 @@ impl<'a> CrlAuthority<'_, 'a> {
             certificates: self.session.share(),
         };
         let mut refusal = None;
+        let mut in_dispute = None;
         for (candidate_index, &candidate) in self.evidence.certificates.iter().enumerate() {
             if core::ptr::eq(candidate, path_issuer)
                 || !self
                     .session
                     .source_names_equal(crl.tbs().issuer(), candidate.tbs().subject())?
-                || self.vouches_for(candidate)?
             {
                 continue;
             }
@@ -238,19 +276,35 @@ impl<'a> CrlAuthority<'_, 'a> {
             // candidates with one operation. An answer the key alone cannot
             // give is left to the validated path.
             let standing = EffectiveKey::standing(candidate.tbs().public_key());
-            let may_have_signed = match crl_key_identifier_match(crl, candidate, self.session) {
-                Ok(KeyIdentifierMatch::Mismatch) => false,
-                Ok(KeyIdentifierMatch::Identified | KeyIdentifierMatch::Unidentified) => self
-                    .check_signature(crl, candidate, standing, self.verifier)
-                    .map_or_else(undecided, |answer| {
-                        Ok(!matches!(answer, Authentication::Rejected(_)))
-                    })?,
-                Err(error) => undecided(error)?,
+            let signed = match crl_key_identifier_match(crl, candidate, self.session) {
+                Ok(KeyIdentifierMatch::Mismatch) => continue,
+                Ok(KeyIdentifierMatch::Identified | KeyIdentifierMatch::Unidentified) => {
+                    match self.check_signature(crl, candidate, standing, self.verifier) {
+                        Ok(Authentication::Rejected(_)) => continue,
+                        Ok(Authentication::Authenticated(proof)) => Some(proof),
+                        Err(error) if error.is_execution_failure() => return Err(error),
+                        Ok(Authentication::Unsupported) | Err(_) => None,
+                    }
+                }
+                Err(error) if error.is_execution_failure() => return Err(error),
+                Err(_) => None,
             };
-            if !may_have_signed {
-                continue;
+            // The path of a key under check validated before that check began;
+            // starting over here would not end.
+            match (self.key_under_check(candidate)?, signed) {
+                (None, _) => {}
+                (Some(_), None) => continue,
+                (Some(KeyUnderCheck::This), Some(_)) => {
+                    return Ok(OtherIssuerAnswer::KeyUnderCheck);
+                }
+                (Some(KeyUnderCheck::Outer), Some(list)) => {
+                    return Ok(OtherIssuerAnswer::Authenticated(CrlProof {
+                        list,
+                        disputed: true,
+                    }));
+                }
             }
-            let key = match self.validated_key(candidate_index, index) {
+            let ValidatedKey { key, disputed } = match self.validated_key(candidate_index, index) {
                 Ok(Some(key)) => key,
                 Ok(None) => continue,
                 Err(error) if error.is_execution_failure() => return Err(error),
@@ -260,7 +314,13 @@ impl<'a> CrlAuthority<'_, 'a> {
                 }
             };
             match self.check_signature(crl, candidate, key, &strict) {
-                Ok(Authentication::Authenticated(proof)) => return Ok(Some(proof)),
+                Ok(Authentication::Authenticated(list)) => {
+                    let proof = CrlProof { list, disputed };
+                    if !disputed {
+                        return Ok(OtherIssuerAnswer::Authenticated(proof));
+                    }
+                    in_dispute.get_or_insert(proof);
+                }
                 Ok(Authentication::Rejected(_)) => {}
                 Ok(Authentication::Unsupported) => {
                     refusal.get_or_insert(X509ChainError::InvalidCrl(index));
@@ -271,22 +331,33 @@ impl<'a> CrlAuthority<'_, 'a> {
                 }
             }
         }
-        refusal.map_or(Ok(None), Err)
+        match (refusal, in_dispute) {
+            (Some(refusal), _) => Err(refusal),
+            (None, Some(proof)) => Ok(OtherIssuerAnswer::Authenticated(proof)),
+            (None, None) => Ok(OtherIssuerAnswer::Unknown),
+        }
     }
 
-    /// Whether this path is checked for the key of `candidate`, directly or
-    /// through another CRL issuer. The key signs the list, so any certificate
-    /// of it counts: a copy, or one renewed under another serial number.
-    fn vouches_for(&self, candidate: &Certificate<'_>) -> Result<bool, X509ChainError> {
+    /// Whether the revocation of `candidate`'s key is being checked. The key
+    /// signs the list, so any certificate of it counts: a copy, or one renewed
+    /// under another serial number.
+    fn key_under_check(
+        &self,
+        candidate: &Certificate<'_>,
+    ) -> Result<Option<KeyUnderCheck>, X509ChainError> {
         let Some(issuer) = &self.vouched else {
-            return Ok(false);
+            return Ok(None);
         };
-        for vouched in issuer.chain() {
+        for (outward, vouched) in issuer.chain().enumerate() {
             if self.same_key(self.evidence.certificates[vouched], candidate)? {
-                return Ok(true);
+                return Ok(Some(if outward == 0 {
+                    KeyUnderCheck::This
+                } else {
+                    KeyUnderCheck::Outer
+                }));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     fn same_key(
@@ -341,7 +412,7 @@ impl<'a> CrlAuthority<'_, 'a> {
         &self,
         candidate: usize,
         crl_index: usize,
-    ) -> Result<Option<EffectiveKey<'a>>, X509ChainError> {
+    ) -> Result<Option<ValidatedKey<'a>>, X509ChainError> {
         let certificates = &self.evidence.certificates;
         let paths = build_x509_certificate_paths_to_trusted_prefix_in(
             certificates,
@@ -378,6 +449,7 @@ impl<'a> CrlAuthority<'_, 'a> {
             }
         };
         let mut unestablished = None;
+        let mut in_dispute = None;
         for indices in paths {
             let mut path = self.session.memory().vector();
             for &index in &indices {
@@ -400,7 +472,18 @@ impl<'a> CrlAuthority<'_, 'a> {
                 Err(_) => continue,
             };
             match self.check_issuer_revocation(candidate, &path, anchor) {
-                Ok(()) => return Ok(Some(key)),
+                Ok(RevocationStanding::Clear) => {
+                    return Ok(Some(ValidatedKey {
+                        key,
+                        disputed: false,
+                    }));
+                }
+                Ok(RevocationStanding::Disputed(_)) => {
+                    in_dispute.get_or_insert(ValidatedKey {
+                        key,
+                        disputed: true,
+                    });
+                }
                 Err(error) if error.is_execution_failure() => return Err(error),
                 Err(X509ChainError::Revoked(_)) => {}
                 Err(error @ X509ChainError::MissingUtcFacts) => {
@@ -413,7 +496,7 @@ impl<'a> CrlAuthority<'_, 'a> {
                 }
             }
         }
-        unestablished.map_or(Ok(None), Err)
+        unestablished.map_or(Ok(in_dispute), Err)
     }
 
     /// RFC 5280 section 6.1.3(a)(3) for the `path` of the CRL issuer at
@@ -424,7 +507,7 @@ impl<'a> CrlAuthority<'_, 'a> {
         candidate: usize,
         path: &[&'a Certificate<'a>],
         anchor: &'a Certificate<'a>,
-    ) -> Result<(), X509ChainError> {
+    ) -> Result<RevocationStanding, X509ChainError> {
         let vouched = VouchedIssuer {
             candidate,
             outer: self.vouched.as_ref(),
@@ -463,15 +546,5 @@ impl<'a> CrlAuthority<'_, 'a> {
                 }
                 CallbackError::Callback(error) => error,
             })
-    }
-}
-
-/// A candidate the check of its key alone did not decide may have signed the
-/// list; a failure to run the check is the operation's own.
-fn undecided(error: X509ChainError) -> Result<bool, X509ChainError> {
-    if error.is_execution_failure() {
-        Err(error)
-    } else {
-        Ok(true)
     }
 }

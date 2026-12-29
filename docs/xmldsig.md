@@ -765,8 +765,9 @@ CRL, be allowed to sign CRLs, and have a valid path to the trust anchor the sign
 same name with the same key (RFC 5280 section 6.3.3 (f)). `KeyTrustPolicy::crl_issuer_anchor` admits any
 configured anchor instead; the libxmlsec1-compatible profiles select that. The supplied CRLs apply to
 the CRL issuer's path too: a revoked key authenticates no CRL, and a CRL whose issuer's status cannot be
-established refuses the path. A CRL is no evidence about the key that signed it. A CRL that none of the
-certificates signed is passed over.
+established refuses the path. A CRL is no evidence about the key that signed it. When CRL signers revoke
+each other, neither CRL is passed over: a certificate one of them lists is refused. A CRL that none of
+the certificates signed is passed over.
 A delta CRL is evaluated together with the complete CRL it binds to under RFC 5280 section 5.2.4:
 same issuer, key and scope, a critical `deltaCRLIndicator`, and a complete CRL number from
 `BaseCRLNumber` up to but excluding the delta's own. The newest bound delta decides, and its

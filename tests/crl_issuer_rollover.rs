@@ -43,9 +43,9 @@ struct CaKey {
     issuer: Issuer<'static, KeyPair>,
 }
 
-fn ca_key(params: CertificateParams, root: &Root) -> CaKey {
+fn ca_key(params: CertificateParams, by: &Issuer<'_, KeyPair>) -> CaKey {
     let key = KeyPair::generate().unwrap();
-    let certificate = params.signed_by(&key, root).unwrap();
+    let certificate = params.signed_by(&key, by).unwrap();
     CaKey {
         certificate,
         issuer: Issuer::new(params, key),
@@ -370,6 +370,84 @@ fn another_certificate_of_a_new_key_does_not_annul_its_list() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn new_keys_revoking_each_other_leave_neither_list_ignored() {
+    // Whichever list is believed voids the other, so no evidence says which
+    // key still speaks for the CA. Taking both as revoked would accept a leaf
+    // one of them lists.
+    let root = root("root");
+    let old = ca_key(ca_params(CA_NAME, CA_USAGES), &root);
+    let path = [leaf(&old.issuer), old.certificate.der().to_vec()];
+    let keys: Vec<CaKey> = [7, 8, 9]
+        .into_iter()
+        .map(|serial| ca_key(numbered_ca_params(serial), &old.issuer))
+        .collect();
+    let anchors = [root.der().to_vec()];
+    let under = |lists: &[&[u64]]| {
+        let supplied: Vec<Vec<u8>> = keys[..lists.len()]
+            .iter()
+            .map(|key| key.certificate.der().to_vec())
+            .collect();
+        let lists: Vec<Vec<u8>> = keys
+            .iter()
+            .zip(lists)
+            .map(|(key, serials)| crl_until(&key.issuer, serials, 2027))
+            .collect();
+        let lists: Vec<&[u8]> = lists.iter().map(Vec::as_slice).collect();
+        verdict_under(&path, &supplied, &lists, &options(&anchors))
+    };
+    assert_eq!(
+        under(&[&[LEAF_SERIAL, 8], &[7]]),
+        Err(X509ChainError::InvalidCrl(0))
+    );
+    assert_eq!(
+        under(&[&[8], &[LEAF_SERIAL, 7]]),
+        Err(X509ChainError::InvalidCrl(1))
+    );
+    assert_eq!(
+        under(&[&[LEAF_SERIAL, 8], &[9], &[7]]),
+        Err(X509ChainError::InvalidCrl(0)),
+        "a circle of three"
+    );
+    assert_eq!(under(&[&[8], &[7]]), Ok(()), "neither lists the leaf");
+    // Without a circle the evidence is conclusive.
+    assert_eq!(
+        under(&[&[LEAF_SERIAL, 8], &[]]),
+        Err(X509ChainError::Revoked(0))
+    );
+    assert_eq!(under(&[&[8], &[LEAF_SERIAL]]), Ok(()));
+}
+
+#[test]
+fn a_crl_signing_key_certified_by_the_ca_itself_answers_for_it() {
+    // The CA may not sign CRLs and certified a key of its name for that. The
+    // key's own list covers its certificate too, which is no reason to refuse.
+    let root = root("root");
+    let ca = ca_key(ca_params(CA_NAME, &[KeyUsagePurpose::KeyCertSign]), &root);
+    let path = [leaf(&ca.issuer), ca.certificate.der().to_vec()];
+    let signers: Vec<CaKey> = (0..2)
+        .map(|_| ca_key(ca_params(CA_NAME, &[KeyUsagePurpose::CrlSign]), &ca.issuer))
+        .collect();
+    let supplied: Vec<Vec<u8>> = signers
+        .iter()
+        .map(|signer| signer.certificate.der().to_vec())
+        .collect();
+    let anchors = [root.der().to_vec()];
+    let under = |lists: &[&[u8]]| verdict_under(&path, &supplied, lists, &options(&anchors));
+    let clean: Vec<Vec<u8>> = signers
+        .iter()
+        .map(|signer| crl(&signer.issuer, false))
+        .collect();
+    assert_eq!(under(&[&clean[0]]), Ok(()));
+    assert_eq!(under(&[&clean[0], &clean[1]]), Ok(()));
+    let revoking = crl(&signers[1].issuer, true);
+    assert_eq!(under(&[&revoking]), Err(X509ChainError::Revoked(0)));
+    assert_eq!(
+        under(&[&clean[0], &revoking]),
+        Err(X509ChainError::Revoked(0))
+    );
 }
 
 #[test]

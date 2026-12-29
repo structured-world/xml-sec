@@ -11,8 +11,8 @@ use super::x509::X509ChainError;
 use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
 
 mod crl_issuer;
-use crl_issuer::CrlAuthority;
 pub(crate) use crl_issuer::CrlEvidence;
+use crl_issuer::{CrlAuthority, CrlProof};
 
 /// A certificate path's source bytes; display projections are not authority.
 /// Both parsed public data and private borrowed pools use this same view.
@@ -579,7 +579,7 @@ pub(crate) fn verify_crls<'a>(
         allowed: options.certificate_signature_algorithms,
         edges: Some(session.edges()),
     };
-    check_path_revocation(
+    match check_path_revocation(
         path,
         &CrlAuthority {
             evidence,
@@ -590,7 +590,19 @@ pub(crate) fn verify_crls<'a>(
             session,
             vouched: None,
         },
-    )
+    )? {
+        RevocationStanding::Clear => Ok(()),
+        RevocationStanding::Disputed(index) => Err(X509ChainError::InvalidCrl(index)),
+    }
+}
+
+/// What the supplied lists say about a path none of whose certificates they
+/// conclusively revoke.
+enum RevocationStanding {
+    Clear,
+    /// The list at this index names a certificate of the path, and whether its
+    /// signer is itself revoked cannot be told.
+    Disputed(usize),
 }
 
 /// Whether the supplied lists revoke a certificate of the authenticated
@@ -598,7 +610,7 @@ pub(crate) fn verify_crls<'a>(
 fn check_path_revocation<'a>(
     path: &[&'a Certificate<'a>],
     authority: &CrlAuthority<'_, 'a>,
-) -> Result<(), X509ChainError> {
+) -> Result<RevocationStanding, X509ChainError> {
     use structured_pkix::path::EffectiveKey;
 
     let &CrlAuthority {
@@ -627,7 +639,7 @@ fn check_path_revocation<'a>(
             }
             _ => None,
         };
-        for list in lists.iter().filter(|list| !list.delta) {
+        for list in lists.iter().filter(|list| !list.disputed && !list.delta) {
             let evaluation = CrlEvaluation {
                 utc: options.utc_facts.as_ref(),
                 now,
@@ -648,7 +660,10 @@ fn check_path_revocation<'a>(
             // https://www.rfc-editor.org/rfc/rfc5280#section-6.3.3
             reasons = reasons.union(covered);
         }
-        for list in lists.iter().filter(|list| list.delta && !list.bound.get()) {
+        for list in lists
+            .iter()
+            .filter(|list| !list.disputed && list.delta && !list.bound.get())
+        {
             // A delta alone lists changes, not status (RFC 5280 §5.2.4), and it
             // may carry a revocation, so an applicable unbound one fails closed.
             let scope = list
@@ -664,11 +679,44 @@ fn check_path_revocation<'a>(
         if !reasons.is_empty() && !reasons.is_complete() {
             return Err(X509ChainError::IncompleteCrlCoverage(position));
         }
+        // What the lists say further down rests on this certificate.
+        if let Some(index) = disputed_entry(&lists, target, session)? {
+            return Ok(RevocationStanding::Disputed(index));
+        }
         issuer_key = issuer_key
             .subject(target, execution)
             .map_err(|error| session.error(error))?;
     }
-    Ok(())
+    Ok(RevocationStanding::Clear)
+}
+
+/// The source index of a disputed list that names `target`. Such a list is
+/// consulted only for what it would revoke: it cannot clear a certificate, so
+/// its freshness and reason coverage do not matter.
+fn disputed_entry<'a>(
+    lists: &[AuthenticatedCrl<'_, 'a>],
+    target: &'a Certificate<'a>,
+    session: &CertificateSession,
+) -> Result<Option<usize>, X509ChainError> {
+    use structured_pkix::crl::{EntryLookup, ScopeOutcome};
+    let execution = session.memory();
+    for list in lists.iter().filter(|list| list.disputed) {
+        let entry = list
+            .proof
+            .entry(target, execution)
+            .map_err(|error| session.error(error))?;
+        if matches!(entry, EntryLookup::Absent) {
+            continue;
+        }
+        let scope = list
+            .proof
+            .scope(target, execution)
+            .map_err(|error| session.error(error))?;
+        if matches!(scope, ScopeOutcome::Applicable(_)) {
+            return Ok(Some(list.index));
+        }
+    }
+    Ok(None)
 }
 
 /// One supplied list authenticated by the selected issuer key.
@@ -676,6 +724,8 @@ struct AuthenticatedCrl<'r, 'a> {
     /// Original embedded/inventory source index.
     index: usize,
     proof: structured_pkix::crl::Authenticated<'r, 'a>,
+    /// See [`CrlProof::disputed`].
+    disputed: bool,
     delta: bool,
     /// A delta bound to some complete list of this issuer.
     bound: Cell<bool>,
@@ -703,7 +753,10 @@ fn authenticated_crls<'r, 'a>(
         {
             continue;
         }
-        let Some(proof) = authority.authenticate((index, crl), issuer, issuer_key, position)?
+        let Some(CrlProof {
+            list: proof,
+            disputed,
+        }) = authority.authenticate((index, crl), issuer, issuer_key, position)?
         else {
             continue;
         };
@@ -718,6 +771,7 @@ fn authenticated_crls<'r, 'a>(
             .try_push(AuthenticatedCrl {
                 index,
                 proof,
+                disputed,
                 delta,
                 bound: Cell::new(false),
             })
@@ -741,7 +795,7 @@ fn newest_delta<'b, 'r, 'a>(
 ) -> Result<Option<(usize, structured_pkix::crl::BoundDelta<'b, 'r, 'a>)>, X509ChainError> {
     use structured_pkix::crl::DeltaBinding;
     let mut newest: Option<(usize, structured_pkix::crl::BoundDelta<'b, 'r, 'a>)> = None;
-    for candidate in lists.iter().filter(|list| list.delta) {
+    for candidate in lists.iter().filter(|list| !list.disputed && list.delta) {
         let binding = base
             .proof
             .bind_delta(&candidate.proof, session.memory())
