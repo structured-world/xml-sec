@@ -177,8 +177,8 @@ without it by name.
 ## Incremental Encryption
 
 `CryptoProvider::begin_encryption` returns a provider-owned `EncryptionState`. `update`
-encrypts the plaintext that comes next, and `finalize` writes what is left: padding or
-the authentication tag. Together they write the octets that `encrypt_data_with_parameters`
+encrypts the plaintext that comes next, and `finalize` writes what is left: the padding or
+the authentication tag, where the algorithm has one. Together they write the octets that `encrypt_data_with_parameters`
 returns for the same algorithm and parameters. For AES and Triple DES these begin with the
 IV or nonce that the provider generated. For ChaCha20 and ChaCha20-Poly1305 the nonce is one
 of the parameters, which the XML carries, and is not written. The output buffer of
@@ -196,9 +196,11 @@ providers RustCrypto does; AWS-LC FIPS and PKCS#11 do not, and
 
 `CryptoProvider::decrypt_stored` reads a `StoredCiphertext` in pieces, from its start as
 often as it asks, and writes the plaintext to a `PlaintextWorkspace`. The workspace is
-private to the operation, so what is written there is not released. Still, a provider
-writes nothing before it has checked an authentication tag, and checks that the
-ciphertext it then decrypts is the one it checked. A failure of either argument is
+private to the operation, so what is written there is not released. Still, for an algorithm
+with an authentication tag (AES-GCM, ChaCha20-Poly1305) a provider writes nothing before it
+has checked the tag, and checks that the ciphertext it then decrypts is the one it checked.
+The CBC algorithms and ChaCha20 have no tag: their plaintext is written as it is decrypted,
+and success says nothing about its integrity. A failure of either argument is
 `ProviderError::LentStorage`; the operation knows the cause and reports it whatever the
 provider returns.
 

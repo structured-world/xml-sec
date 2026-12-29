@@ -153,7 +153,8 @@ impl DecryptContext<'_> {
     /// [`ProviderCapability::IncrementalDecryption`](crate::provider::ProviderCapability::IncrementalDecryption),
     /// and to give out the content key. It writes the plaintext encrypted, to a
     /// store that is read by this operation alone, and no plaintext is written
-    /// to `output` before the authentication tag and the XML were accepted. An
+    /// to `output` before the authentication tag, where the algorithm has one,
+    /// and the XML were accepted. An
     /// [`Observed`](StreamedOutput::Observed) output gets nothing at all before
     /// that; a [`Staged`](StreamedOutput::Staged) one takes the unchanged bytes
     /// that precede the encrypted data while they are read, so a refused

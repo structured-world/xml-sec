@@ -288,10 +288,11 @@ ways to output the document and the second reading of a source are those of
   memory. The stores need no protection: what they get is encrypted and authenticated with keys that
   exist for this operation only, and `max_decryption_storage_bytes` of the policy limits it. What
   they held before is dropped first. The release of the plaintext stays all or nothing: none of it is
-  written to the output before the ciphertext was authenticated, the plaintext accepted as XML and the
-  limits of the policy found to suffice for writing it. A store that changes or fails after that ends the operation like a failing sink. The
-  provider has to support `ProviderCapability::IncrementalDecryption`, and an opaque
-  content key is refused, as its octets never leave the provider.
+  written to the output before the ciphertext was authenticated, where the algorithm does that, the
+  plaintext accepted as XML and the limits of the policy found to suffice for writing it. A store
+  that changes or fails after that ends the operation like a failing sink. The provider has to support
+  `ProviderCapability::IncrementalDecryption`, and an opaque content key is refused, as its octets
+  never leave the provider.
 - A `CipherReference` to a part of the document, or with other transforms than one Base64, and
   `KeyInfo` that refers to parts of the document other than encrypted keys are refused with the
   reason.
