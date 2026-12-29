@@ -301,6 +301,31 @@ fn a_stale_header_is_reported_against_a_release_without_divergences() {
     assert!(strings.starts_with("read "), "{strings}");
 }
 
+/// An oracle whose library cannot be read replaces no header, so the headers
+/// never stand beside a version module and a manifest of another build.
+#[test]
+fn an_unreadable_oracle_library_leaves_the_headers_unchanged() {
+    let prefix = tempfile::tempdir().expect("prefix");
+    let headers = super::source(prefix.path());
+    std::fs::create_dir_all(&headers).expect("oracle headers");
+    let target = tempfile::tempdir().expect("target");
+    for header in HEADERS {
+        std::fs::write(headers.join(header), "/* oracle */\n").expect("oracle header");
+        std::fs::write(target.path().join(header), "/* current */\n").expect("current header");
+    }
+    let error = super::generate(
+        prefix.path(),
+        r#"{"divergences":{},"items":[]}"#,
+        target.path(),
+    )
+    .expect_err("the library is missing");
+    assert!(error.message.starts_with("read "), "{}", error.message);
+    for header in HEADERS {
+        let kept = std::fs::read_to_string(target.path().join(header)).expect("header");
+        assert_eq!(kept, "/* current */\n", "{header}");
+    }
+}
+
 /// Against the release, a string both export must carry the same bytes; an
 /// identifier the ledger records as divergent, and one master no longer
 /// exports, are left out.

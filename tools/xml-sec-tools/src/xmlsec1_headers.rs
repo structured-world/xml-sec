@@ -715,8 +715,17 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure>
             "the headers follow libxmlsec1 master: generate them from a master build".into(),
         );
     }
-    copy(&source(&prefix), &root().join(TARGET))?;
-    for (path, text) in generated(&prefix, &ledger)? {
+    generate(&prefix, &ledger, &root().join(TARGET))
+}
+
+/// Writes the headers of the oracle under `prefix` to `target`, and every
+/// generated file.
+pub(crate) fn generate(prefix: &Path, ledger: &str, target: &Path) -> Result<(), Failure> {
+    // Read from the oracle before the first write: an oracle that cannot be
+    // read must not leave its headers beside files of another build.
+    let generated = generated(prefix, ledger)?;
+    copy(&source(prefix), target)?;
+    for (path, text) in generated {
         std::fs::write(&path, text)
             .map_err(|error| format!("write {}: {error}", path.display()))?;
     }
