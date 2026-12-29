@@ -42395,11 +42395,126 @@
     },
     {
       "kind": "internal-export",
+      "name": "xmlSecGCryptGenerateRandom",
+      "source": "include/xmlsec/gcrypt/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT int xmlSecGCryptGenerateRandom (xmlSecBufferPtr buffer, xmlSecSize size);",
+      "conditions": [
+        "#ifndef XMLSEC_GCRYPT_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
       "name": "xmlSecGetQName",
       "source": "include/xmlsec/private/xmltree.h",
       "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED xmlChar* xmlSecGetQName (xmlNodePtr node, const xmlChar* href, const xmlChar* local);",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_XMLTREE_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecGnuTLSGenerateRandom",
+      "source": "include/xmlsec/gnutls/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT int xmlSecGnuTLSGenerateRandom (xmlSecBufferPtr buffer, xmlSecSize size);",
+      "conditions": [
+        "#ifndef XMLSEC_GNUTLS_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecGnuTLSKeyDataX509GetCert",
+      "source": "include/xmlsec/gnutls/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT gnutls_x509_crt_t xmlSecGnuTLSKeyDataX509GetCert (xmlSecKeyDataPtr data, xmlSecSize pos);",
+      "conditions": [
+        "#ifndef XMLSEC_GNUTLS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecGnuTLSKeyDataX509GetCertsSize",
+      "source": "include/xmlsec/gnutls/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT xmlSecSize xmlSecGnuTLSKeyDataX509GetCertsSize (xmlSecKeyDataPtr data);",
+      "conditions": [
+        "#ifndef XMLSEC_GNUTLS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecGnuTLSKeyDataX509GetCrl",
+      "source": "include/xmlsec/gnutls/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT gnutls_x509_crl_t xmlSecGnuTLSKeyDataX509GetCrl (xmlSecKeyDataPtr data, xmlSecSize pos);",
+      "conditions": [
+        "#ifndef XMLSEC_GNUTLS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecGnuTLSKeyDataX509GetCrlsSize",
+      "source": "include/xmlsec/gnutls/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT xmlSecSize xmlSecGnuTLSKeyDataX509GetCrlsSize (xmlSecKeyDataPtr data);",
+      "conditions": [
+        "#ifndef XMLSEC_GNUTLS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecGnuTLSX509CertGetKey",
+      "source": "include/xmlsec/gnutls/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT xmlSecKeyDataPtr xmlSecGnuTLSX509CertGetKey (gnutls_x509_crt_t cert);",
+      "conditions": [
+        "#ifndef XMLSEC_GNUTLS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecGnuTLSX509StoreVerify",
+      "source": "include/xmlsec/gnutls/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT gnutls_x509_crt_t xmlSecGnuTLSX509StoreVerify (xmlSecKeyDataStorePtr store, xmlSecPtrListPtr certs, xmlSecPtrListPtr crls, xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_GNUTLS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecGnuTLSX509StoreVerifyCrl",
+      "source": "include/xmlsec/gnutls/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT int xmlSecGnuTLSX509StoreVerifyCrl (xmlSecKeyDataStorePtr store, gnutls_x509_crl_t crl, xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_GNUTLS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
       ],
       "only_in": "master",
       "classification": "internal-crypto-export",
@@ -43209,6 +43324,255 @@
     },
     {
       "kind": "internal-export",
+      "name": "xmlSecMSCngAppGetCurrentUserCertStoreName",
+      "source": "include/xmlsec/mscng/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT LPCTSTR xmlSecMSCngAppGetCurrentUserCertStoreName(void);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCNG_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCngAppGetLocalMachineCertStoreName",
+      "source": "include/xmlsec/mscng/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT LPCTSTR xmlSecMSCngAppGetLocalMachineCertStoreName(void);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCNG_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCngGenerateRandom",
+      "source": "include/xmlsec/mscng/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT int xmlSecMSCngGenerateRandom (xmlSecBufferPtr buffer, xmlSecSize size);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCNG_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCngX509FindCertBySubject",
+      "source": "include/xmlsec/mscng/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT XMLSEC_DEPRECATED PCCERT_CONTEXT xmlSecMSCngX509FindCertBySubject (HCERTSTORE store, LPTSTR wcSubject, DWORD dwCertEncodingType);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCNG_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCngX509StoreFindCert",
+      "source": "include/xmlsec/mscng/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT XMLSEC_DEPRECATED PCCERT_CONTEXT xmlSecMSCngX509StoreFindCert (xmlSecKeyDataStorePtr store, xmlChar* subjectName, xmlChar* issuerName, xmlChar* issuerSerial, xmlChar* ski, xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCNG_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCngX509StoreFindCert_ex",
+      "source": "include/xmlsec/mscng/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT XMLSEC_DEPRECATED PCCERT_CONTEXT xmlSecMSCngX509StoreFindCert_ex (xmlSecKeyDataStorePtr store, xmlChar* subjectName, xmlChar* issuerName, xmlChar* issuerSerial, xmlSecByte* ski, xmlSecSize skiSize, xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCNG_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCngX509StoreVerify",
+      "source": "include/xmlsec/mscng/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT PCCERT_CONTEXT xmlSecMSCngX509StoreVerify (xmlSecKeyDataStorePtr store, HCERTSTORE certStore, xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCNG_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCngX509StoreVerifyCrl",
+      "source": "include/xmlsec/mscng/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT int xmlSecMSCngX509StoreVerifyCrl (xmlSecKeyDataStorePtr store, PCCRL_CONTEXT crl, xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCNG_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCryptoAppGetCertStoreName",
+      "source": "include/xmlsec/mscrypto/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT LPCTSTR xmlSecMSCryptoAppGetCertStoreName (void);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCRYPTO_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCryptoCertDup",
+      "source": "include/xmlsec/mscrypto/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT PCCERT_CONTEXT xmlSecMSCryptoCertDup (PCCERT_CONTEXT pCert);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCRYPTO_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCryptoErrorsDefaultCallback",
+      "source": "include/xmlsec/mscrypto/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT void xmlSecMSCryptoErrorsDefaultCallback (const char* file, int line, const char* func, const char* errorObject, const char* errorSubject, int reason, const char* msg);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCRYPTO_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCryptoGenerateRandom",
+      "source": "include/xmlsec/mscrypto/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT int xmlSecMSCryptoGenerateRandom (xmlSecBufferPtr buffer, xmlSecSize size);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCRYPTO_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCryptoKeyDataGetDecryptKey",
+      "source": "include/xmlsec/mscrypto/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT HCRYPTKEY xmlSecMSCryptoKeyDataGetDecryptKey (xmlSecKeyDataPtr data);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCRYPTO_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCryptoKeyDataGetMSCryptoKeySpec",
+      "source": "include/xmlsec/mscrypto/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT DWORD xmlSecMSCryptoKeyDataGetMSCryptoKeySpec (xmlSecKeyDataPtr data);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCRYPTO_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCryptoKeyDataGetMSCryptoProvider",
+      "source": "include/xmlsec/mscrypto/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT HCRYPTPROV xmlSecMSCryptoKeyDataGetMSCryptoProvider (xmlSecKeyDataPtr data);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCRYPTO_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCryptoKeyDataGetMSCryptoProviderInfo",
+      "source": "include/xmlsec/mscrypto/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT PCRYPT_KEY_PROV_INFO xmlSecMSCryptoKeyDataGetMSCryptoProviderInfo(xmlSecKeyDataPtr data);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCRYPTO_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCryptoKeyDataX509GetCert",
+      "source": "include/xmlsec/mscrypto/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT PCCERT_CONTEXT xmlSecMSCryptoKeyDataX509GetCert (xmlSecKeyDataPtr data, xmlSecSize pos);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCRYPTO_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCryptoKeyDataX509GetCertsSize",
+      "source": "include/xmlsec/mscrypto/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT xmlSecSize xmlSecMSCryptoKeyDataX509GetCertsSize (xmlSecKeyDataPtr data);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCRYPTO_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCryptoKeyDataX509GetCrl",
+      "source": "include/xmlsec/mscrypto/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT PCCRL_CONTEXT xmlSecMSCryptoKeyDataX509GetCrl (xmlSecKeyDataPtr data, xmlSecSize pos);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCRYPTO_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecMSCryptoKeyDataX509GetCrlsSize",
+      "source": "include/xmlsec/mscrypto/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT xmlSecSize xmlSecMSCryptoKeyDataX509GetCrlsSize (xmlSecKeyDataPtr data);",
+      "conditions": [
+        "#ifndef XMLSEC_MSCRYPTO_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
       "name": "xmlSecNodeAddContent",
       "source": "include/xmlsec/private/xmltree.h",
       "detail": "XMLSEC_EXPORT int xmlSecNodeAddContent (xmlNodePtr node, const xmlChar* content);",
@@ -43394,6 +43758,408 @@
       "detail": "XMLSEC_EXPORT int xmlSecNodeSetWalk (xmlSecNodeSetPtr nset, xmlSecNodeSetWalkCallback walkFunc, void* data);",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_NODESET_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecNssErrorsDefaultCallback",
+      "source": "include/xmlsec/nss/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT void xmlSecNssErrorsDefaultCallback (const char* file, int line, const char* func, const char* errorObject, const char* errorSubject, int reason, const char* msg);",
+      "conditions": [
+        "#ifndef XMLSEC_NSS_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecNssGenerateRandom",
+      "source": "include/xmlsec/nss/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT int xmlSecNssGenerateRandom (xmlSecBufferPtr buffer, xmlSecSize size);",
+      "conditions": [
+        "#ifndef XMLSEC_NSS_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecNssGetInternalKeySlot",
+      "source": "include/xmlsec/nss/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT PK11SlotInfo * xmlSecNssGetInternalKeySlot (void);",
+      "conditions": [
+        "#ifndef XMLSEC_NSS_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecNssKeyDataX509GetCert",
+      "source": "include/xmlsec/nss/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT CERTCertificate* xmlSecNssKeyDataX509GetCert (xmlSecKeyDataPtr data, xmlSecSize pos);",
+      "conditions": [
+        "#ifndef XMLSEC_NSS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecNssKeyDataX509GetCertsSize",
+      "source": "include/xmlsec/nss/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT xmlSecSize xmlSecNssKeyDataX509GetCertsSize (xmlSecKeyDataPtr data);",
+      "conditions": [
+        "#ifndef XMLSEC_NSS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecNssKeyDataX509GetCrl",
+      "source": "include/xmlsec/nss/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT CERTSignedCrl* xmlSecNssKeyDataX509GetCrl (xmlSecKeyDataPtr data, xmlSecSize pos);",
+      "conditions": [
+        "#ifndef XMLSEC_NSS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecNssKeyDataX509GetCrlsSize",
+      "source": "include/xmlsec/nss/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT xmlSecSize xmlSecNssKeyDataX509GetCrlsSize (xmlSecKeyDataPtr data);",
+      "conditions": [
+        "#ifndef XMLSEC_NSS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecNssPKIKeyDataDuplicate",
+      "source": "include/xmlsec/nss/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT int xmlSecNssPKIKeyDataDuplicate (xmlSecKeyDataPtr dst, xmlSecKeyDataPtr src);",
+      "conditions": [
+        "#ifndef XMLSEC_NSS_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecNssX509CertGetKey",
+      "source": "include/xmlsec/nss/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT xmlSecKeyDataPtr xmlSecNssX509CertGetKey (CERTCertificate* cert);",
+      "conditions": [
+        "#ifndef XMLSEC_NSS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecNssX509StoreFindCert",
+      "source": "include/xmlsec/nss/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT XMLSEC_DEPRECATED CERTCertificate* xmlSecNssX509StoreFindCert(xmlSecKeyDataStorePtr store, xmlChar *subjectName, xmlChar *issuerName, xmlChar *issuerSerial, xmlChar *ski, xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_NSS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecNssX509StoreFindCert_ex",
+      "source": "include/xmlsec/nss/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT XMLSEC_DEPRECATED CERTCertificate* xmlSecNssX509StoreFindCert_ex(xmlSecKeyDataStorePtr store, xmlChar *subjectName, xmlChar *issuerName, xmlChar *issuerSerial, xmlSecByte *ski, xmlSecSize skiSize, xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_NSS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecNssX509StoreVerify",
+      "source": "include/xmlsec/nss/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT XMLSEC_DEPRECATED CERTCertificate* xmlSecNssX509StoreVerify(xmlSecKeyDataStorePtr store, CERTCertList* certs, xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_NSS_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLCreateMemBio",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT BIO* xmlSecOpenSSLCreateMemBio (void);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLCreateMemBufBio",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT BIO* xmlSecOpenSSLCreateMemBufBio (const xmlSecByte* buf, xmlSecSize bufSize);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLCreateReadFileBio",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT BIO* xmlSecOpenSSLCreateReadFileBio (const char* path);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLErrorsDefaultCallback",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT void xmlSecOpenSSLErrorsDefaultCallback (const char* file, int line, const char* func, const char* errorObject, const char* errorSubject, int reason, const char* msg);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLEvpKeyAdopt",
+      "source": "include/xmlsec/openssl/private/evp.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT xmlSecKeyDataPtr xmlSecOpenSSLEvpKeyAdopt (EVP_PKEY* pKey);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_EVP_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLEvpKeyDataAdoptEvp",
+      "source": "include/xmlsec/openssl/private/evp.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT int xmlSecOpenSSLEvpKeyDataAdoptEvp (xmlSecKeyDataPtr data, EVP_PKEY* pKey);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_EVP_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLEvpKeyDataGetEvp",
+      "source": "include/xmlsec/openssl/private/evp.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT EVP_PKEY* xmlSecOpenSSLEvpKeyDataGetEvp (xmlSecKeyDataPtr data);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_EVP_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLEvpKeyDup",
+      "source": "include/xmlsec/openssl/private/evp.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT EVP_PKEY* xmlSecOpenSSLEvpKeyDup (EVP_PKEY* pKey);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_EVP_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLGenerateRandom",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT int xmlSecOpenSSLGenerateRandom (xmlSecBufferPtr buffer, xmlSecSize size);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLKeyDataX509GetCert",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT X509* xmlSecOpenSSLKeyDataX509GetCert (xmlSecKeyDataPtr data, xmlSecSize pos);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLKeyDataX509GetCertsSize",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT xmlSecSize xmlSecOpenSSLKeyDataX509GetCertsSize (xmlSecKeyDataPtr data);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLKeyDataX509GetCrl",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT X509_CRL* xmlSecOpenSSLKeyDataX509GetCrl (xmlSecKeyDataPtr data, xmlSecSize pos);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLKeyDataX509GetCrlsSize",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT xmlSecSize xmlSecOpenSSLKeyDataX509GetCrlsSize (xmlSecKeyDataPtr data);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLKeyGetEvp",
+      "source": "include/xmlsec/openssl/private/evp.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT EVP_PKEY* xmlSecOpenSSLKeyGetEvp (xmlSecKeyPtr key);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_EVP_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLX509CertGetKey",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT xmlSecKeyDataPtr xmlSecOpenSSLX509CertGetKey (X509* cert);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLX509StoreFindCert",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT XMLSEC_DEPRECATED X509* xmlSecOpenSSLX509StoreFindCert(xmlSecKeyDataStorePtr store, xmlChar* subjectName, xmlChar* issuerName, xmlChar* issuerSerial, xmlChar* ski, xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLX509StoreFindCert_ex",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT XMLSEC_DEPRECATED X509* xmlSecOpenSSLX509StoreFindCert_ex(xmlSecKeyDataStorePtr store, xmlChar* subjectName, xmlChar* issuerName, xmlChar* issuerSerial, xmlSecByte* ski, xmlSecSize skiSize, xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLX509StoreVerify",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT X509* xmlSecOpenSSLX509StoreVerify (xmlSecKeyDataStorePtr store, STACK_OF(X509)* certs, STACK_OF(X509_CRL)* crls, xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLX509StoreVerifyCrl",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT int xmlSecOpenSSLX509StoreVerifyCrl(xmlSecKeyDataStorePtr store, X509_CRL* crl, xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecOpenSSLX509StoreVerifyKey",
+      "source": "include/xmlsec/openssl/private/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT int xmlSecOpenSSLX509StoreVerifyKey (xmlSecKeyDataStorePtr store, xmlSecKeyPtr key, xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_OPENSSL_PRIVATE_CRYPTO_H",
+        "#ifndef XMLSEC_NO_X509"
       ],
       "only_in": "master",
       "classification": "internal-crypto-export",

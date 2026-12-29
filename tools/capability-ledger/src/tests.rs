@@ -956,6 +956,15 @@ fn private_headers_declare_internal_exports() {
             "include/xmlsec/private/list.h",
             "struct _xmlSecPtrList { int size; };\nXMLSEC_EXPORT int xmlSecPtrListGet(void);\n",
         ),
+        (
+            "include/xmlsec/openssl/private/evp.h",
+            "XMLSEC_CRYPTO_EXPORT int xmlSecOpenSSLKeyGetEvp(void);\n",
+        ),
+        // An installed header is a consumer's, not an internal one.
+        (
+            "include/xmlsec/openssl/app.h",
+            "XMLSEC_CRYPTO_EXPORT int xmlSecOpenSSLAppInit(void);\n",
+        ),
     ] {
         let path = donor.path().join(path);
         fs::create_dir_all(path.parent().expect("a parent")).expect("create a directory");
@@ -970,6 +979,11 @@ fn private_headers_declare_internal_exports() {
     assert_eq!(
         found,
         [
+            (
+                "internal-export",
+                "xmlSecOpenSSLKeyGetEvp",
+                "include/xmlsec/openssl/private/evp.h"
+            ),
             (
                 "internal-export",
                 "xmlSecPtrListGet",

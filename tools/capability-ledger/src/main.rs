@@ -1308,19 +1308,42 @@ fn extract_header(donor: &Path, source: &str, items: &mut Vec<SurfaceItem>) -> R
 /// declares unstable for everyone else.
 const PRIVATE_HEADERS: &str = "include/xmlsec/private";
 
-/// Functions libxmlsec1 exports for its crypto backends from headers that are
-/// not a consumer's: those it does not install (`src/*.h`) and its private
-/// ones ([`PRIVATE_HEADERS`]). Prebuilt backend libraries link against them,
-/// so they are part of the binary surface even though no public header
-/// declares them.
+/// The directories of private headers a build has: [`PRIVATE_HEADERS`] and
+/// one beside the installed headers of each crypto backend. A build that has
+/// not made headers private has none.
+fn private_header_directories(donor: &Path) -> Result<Vec<String>, String> {
+    let mut directories = Vec::new();
+    if donor.join(PRIVATE_HEADERS).is_dir() {
+        directories.push(PRIVATE_HEADERS.to_owned());
+    }
+    let root = donor.join("include/xmlsec");
+    if !root.is_dir() {
+        return Ok(directories);
+    }
+    for entry in fs::read_dir(&root).map_err(|error| format!("read {}: {error}", root.display()))? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if entry.path().join("private").is_dir() {
+            let backend = entry
+                .file_name()
+                .into_string()
+                .map_err(|name| format!("{} is not UTF-8", name.display()))?;
+            directories.push(format!("include/xmlsec/{backend}/private"));
+        }
+    }
+    Ok(directories)
+}
+
+/// Functions libxmlsec1's libraries export from headers that are not a
+/// consumer's: those it does not install (`src/*.h`) and its private ones
+/// ([`private_header_directories`]). Prebuilt backend libraries link against
+/// the core's, so they are part of the binary surface even though no public
+/// header declares them.
 fn extract_internal_exports(donor: &Path, items: &mut Vec<SurfaceItem>) -> Result<(), String> {
     let mut headers = Vec::new();
-    for directory in ["src", PRIVATE_HEADERS] {
-        let root = donor.join(directory);
-        // Only a build that has made headers private has the directory.
-        if directory == PRIVATE_HEADERS && !root.is_dir() {
-            continue;
-        }
+    let mut directories = private_header_directories(donor)?;
+    directories.push("src".to_owned());
+    for directory in directories {
+        let root = donor.join(&directory);
         for entry in
             fs::read_dir(&root).map_err(|error| format!("read {}: {error}", root.display()))?
         {
@@ -1348,7 +1371,10 @@ fn extract_internal_exports(donor: &Path, items: &mut Vec<SurfaceItem>) -> Resul
         while index < lines.len() {
             let line = lines[index];
             let line_number = index + 1;
-            if code[index].contains("XMLSEC_EXPORT") && !line.trim_start().starts_with('#') {
+            let exported = ["XMLSEC_EXPORT", "XMLSEC_CRYPTO_EXPORT"]
+                .iter()
+                .any(|marker| code[index].contains(marker));
+            if exported && !line.trim_start().starts_with('#') {
                 let (block, end) = collect_declaration(&lines, index)
                     .map_err(|error| format!("parse export at {source}:{line_number}: {error}"))?;
                 if block.contains("_EXPORT_VAR") {
