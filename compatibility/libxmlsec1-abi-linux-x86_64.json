@@ -5845,6 +5845,7 @@
     },
     {
       "name": "xmlSecSetExternalEntityLoader",
+      "only_in": "release",
       "returns": {
         "kind": "value"
       }
@@ -15418,7 +15419,8 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecSetExternalEntityLoader"
+          "name": "xmlSecSetExternalEntityLoader",
+          "only_in": "release"
         },
         {
           "declaration": "export-function",
