@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/structured-world/xml-sec/compare/xml-sec-xades-v0.11.0...xml-sec-xades-v0.12.0) - 2026-12-30
+
+### Added
+
+- *(xmldsig)* [**breaking**] sign and verify while reading ([#621](https://github.com/structured-world/xml-sec/pull/621))
+
 ## [0.11.0](https://github.com/structured-world/xml-sec/compare/xml-sec-xades-v0.1.0...xml-sec-xades-v0.11.0) - 2026-12-26
 
 ### Added

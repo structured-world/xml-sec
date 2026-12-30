@@ -1,0 +1,45 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.12.0](https://github.com/structured-world/xml-sec/compare/xml-sec-xslt-v0.1.1...xml-sec-xslt-v0.12.0) - 2026-12-30
+
+### Added
+
+- *(xslt)* package the engine on its own ([#638](https://github.com/structured-world/xml-sec/pull/638))
+- *(xmlsec1)* [**breaking**] stylesheet resources through the caller's callbacks ([#591](https://github.com/structured-world/xml-sec/pull/591))
+- *(ledger)* classify every item from what the implementation does ([#548](https://github.com/structured-world/xml-sec/pull/548))
+- build the oracles from their newest release and follow libxmlsec1 to 1f65a530 ([#541](https://github.com/structured-world/xml-sec/pull/541))
+- *(xmlsec1)* [**breaking**] ML-KEM key transport and HMAC signatures in the C library ([#496](https://github.com/structured-world/xml-sec/pull/496))
+- *(xmldsig)* [**breaking**] execute the XSLT transform ([#254](https://github.com/structured-world/xml-sec/pull/254))
+- *(dsig)* fund scoped reference queries ([#235](https://github.com/structured-world/xml-sec/pull/235))
+- *(xslt)* enforce resolver grants ([#195](https://github.com/structured-world/xml-sec/pull/195))
+- add policy-gated legacy algorithms ([#183](https://github.com/structured-world/xml-sec/pull/183))
+- *(keys)* add caller-owned key inventory ([#170](https://github.com/structured-world/xml-sec/pull/170))
+- *(xslt)* implement standalone XSLT engine
+- *(xmlsec1)* [**breaking**] follow master's klass registries ([#644](https://github.com/structured-world/xml-sec/pull/644))
+- *(xmlsec1)* [**breaking**] follow libxmlsec1 master ([#637](https://github.com/structured-world/xml-sec/pull/637))
+- *(xmlenc)* [**breaking**] encrypt and decrypt while reading ([#634](https://github.com/structured-world/xml-sec/pull/634))
+- *(xmlsec1)* follow libxmlsec1 1.3.14 and the 1.4 API ([#633](https://github.com/structured-world/xml-sec/pull/633))
+- *(xmldsig)* [**breaking**] sign and verify while reading ([#621](https://github.com/structured-world/xml-sec/pull/621))
+
+### Fixed
+
+- *(xslt)* skip unused function registry setup ([#288](https://github.com/structured-world/xml-sec/pull/288))
+
+### Performance
+
+- *(xslt)* evaluate XPath without rebuilding its context per call ([#374](https://github.com/structured-world/xml-sec/pull/374))
+- *(xslt)* node paths without a sibling scan inside XPath functions ([#372](https://github.com/structured-world/xml-sec/pull/372))
+- *(xslt)* run a 16384-item transform within default limits ([#366](https://github.com/structured-world/xml-sec/pull/366))
+- *(xslt)* resolve per-call static work once ([#297](https://github.com/structured-world/xml-sec/pull/297))
+- *(xslt)* add phase and reuse measurements ([#260](https://github.com/structured-world/xml-sec/pull/260))
+
+### Refactored
+
+- *(xslt)* qualify compiler and runtime ([#293](https://github.com/structured-world/xml-sec/pull/293))
