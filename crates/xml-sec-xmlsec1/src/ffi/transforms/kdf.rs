@@ -22,11 +22,12 @@ use super::super::policy::{OperationPolicy, Pinned, Side, with_document_policy};
 use super::super::tree::XmlNode;
 use super::super::{contain, strings, symkeys};
 use super::builtin::klass;
-use super::ctx::{Limit, operation_side, run_budget, run_policy, run_scope};
+use super::ctx::{Limit, operation_side, registered_klass, run_budget, run_policy, run_scope};
 use super::{
     OPERATION_DECRYPT, OPERATION_ENCRYPT, STATUS_FINISHED, STATUS_NONE, STATUS_WORKING,
-    USAGE_KEY_DERIVATION_METHOD, WithContext, XmlSecKeyReq, XmlSecTransform, XmlSecTransformCtx,
-    XmlSecTransformKlass, valid, xmlSecTransformDefaultPopBin, xmlSecTransformDefaultPushBin,
+    USAGE_DIGEST_METHOD, USAGE_KEY_DERIVATION_METHOD, USAGE_SIGNATURE_METHOD, WithContext,
+    XmlSecKeyReq, XmlSecTransform, XmlSecTransformCtx, XmlSecTransformKlass, valid,
+    xmlSecTransformDefaultPopBin, xmlSecTransformDefaultPushBin,
 };
 
 /// `xmlSecKeyUsageKeyDerive`.
@@ -37,6 +38,9 @@ struct Kdf {
     /// The parameters the `KeyDerivationMethod` names, with the side whose
     /// policy they were read under.
     method: Option<(KeyDerivationMethod, Side)>,
+    /// The digest or PRF klass a read method uses, null-terminated; empty
+    /// before.
+    extra_algorithms: [*const XmlSecTransformKlass; 2],
     /// The key's binary value, from `setKey`.
     secret: Option<Zeroizing<Vec<u8>>>,
 }
@@ -55,6 +59,7 @@ const fn kdf_klass(name: &'static [u8], href: &'static [u8]) -> XmlSecTransformK
         push_bin: Some(xmlSecTransformDefaultPushBin),
         pop_bin: Some(xmlSecTransformDefaultPopBin),
         execute: Some(execute),
+        get_extra_algorithms: Some(extra_algorithms),
         ..klass(
             size_of::<WithContext<Kdf>>(),
             name.as_ptr(),
@@ -165,6 +170,7 @@ unsafe extern "C" fn initialize(transform: *mut XmlSecTransform) -> c_int {
             }
             (&raw mut (*transform.cast::<WithContext<Kdf>>()).context).write(Kdf {
                 method: None,
+                extra_algorithms: [std::ptr::null(); 2],
                 secret: None,
             });
         }
@@ -229,6 +235,33 @@ pub(super) fn parse_method(
     })
 }
 
+/// The registered klass of the digest (`ConcatKDF`) or the HMAC PRF (PBKDF2,
+/// HKDF) `method` derives with; the reason otherwise.
+pub(super) fn digest_klass(
+    method: &KeyDerivationMethod,
+) -> Result<*const XmlSecTransformKlass, String> {
+    let usage = if method.algorithm() == "http://www.w3.org/2009/xmlenc11#ConcatKDF" {
+        USAGE_DIGEST_METHOD
+    } else {
+        USAGE_SIGNATURE_METHOD
+    };
+    registered_klass(method.digest(), usage)
+}
+
+/// `getExtraAlgorithms`: the digest or PRF klass of the method read.
+unsafe extern "C" fn extra_algorithms(
+    transform: *mut XmlSecTransform,
+) -> *const *const XmlSecTransformKlass {
+    contain(std::ptr::null(), || {
+        let here = here!("xmlSecOpenSSLKdfGetExtraAlgorithms");
+        // SAFETY: the dispatcher passes a transform.
+        let Some((_, _, kdf)) = (unsafe { object(transform, here) }) else {
+            return std::ptr::null();
+        };
+        kdf.extra_algorithms.as_ptr()
+    })
+}
+
 /// The read `method` under the policy of `side`, `operation`: a method read
 /// before its operation was known is read again from its element `node`;
 /// `None` after a report at `here`.
@@ -289,19 +322,24 @@ unsafe extern "C" fn read_node(
         let Some((pinned, side)) = (unsafe { scope(object, ctx, here) }) else {
             return -1;
         };
-        match parse_method(node, pinned.of(side)) {
-            Ok(method) => {
+        // The digest or PRF is resolved as it is read, as libxmlsec1's reader
+        // resolves it; the reader then checks that the context enables it, and
+        // whether the policy admits it is decided when the transform runs.
+        let read = parse_method(node, pinned.of(side))
+            .map_err(|error| (errors::R_INVALID_TRANSFORM, error))
+            .and_then(|method| {
+                digest_klass(&method)
+                    .map(|digest| (method, digest))
+                    .map_err(|error| (errors::R_INVALID_ALGORITHM, error))
+            });
+        match read {
+            Ok((method, digest)) => {
+                kdf.extra_algorithms = [digest, std::ptr::null()];
                 kdf.method = Some((method, side));
                 0
             }
-            Err(error) => {
-                errors::report(
-                    here,
-                    name_of(object),
-                    std::ptr::null(),
-                    errors::R_INVALID_TRANSFORM,
-                    &error,
-                );
+            Err((reason, error)) => {
+                errors::report(here, name_of(object), std::ptr::null(), reason, &error);
                 -1
             }
         }

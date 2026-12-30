@@ -21,7 +21,8 @@ use super::keysmngr::{
     XmlSecKeyStore, XmlSecKeyStoreKlass, XmlSecKeysMngr, xmlSecKeysMngrAdoptDataStore,
     xmlSecKeysMngrGetDataStore,
 };
-use super::list::{XmlSecPtrList, xmlSecPtrListAdd, xmlSecPtrListEmpty};
+use super::list::{xmlSecPtrListAdd, xmlSecPtrListEmpty};
+use super::registry;
 use super::transforms::ctx::{PreExecuteCallback, XmlSecTransformCtx};
 use super::transforms::{
     self, OPERATION_NONE, STATUS_NONE, XmlSecTransform, XmlSecTransformKlass,
@@ -33,7 +34,7 @@ use super::xmldsig::{
     self, ORIGIN_SIGNED_INFO, STATUS_UNKNOWN, XmlSecDSigCtx, XmlSecDSigReferenceCtx, not_run,
     xmlSecDSigCtxEnableReferenceTransform,
 };
-use super::xmlenc::{self, MODE_ENCRYPTED_DATA, MODE_ENCRYPTED_KEY, XmlSecEncCtx};
+use super::xmlenc::{self, MODE_ENCRYPTED_DATA, MODE_ENCRYPTED_KEY, XmlSecEncCtx, kept};
 use super::{contain, free, malloc};
 
 /// Getters of the members of one structure. `name -> type = fallback, member;`
@@ -223,42 +224,53 @@ macro_rules! named {
 use list_getters;
 pub(super) use {getters, named, setters};
 
-/// The items of `list` as an array ending in null, which the caller releases
-/// with `xmlFree`; null when the allocation fails. A null item is left out and
-/// a null `list` has no items.
-///
-/// # Safety
-/// `list` is null or an initialized list.
-unsafe fn items_array(list: *const XmlSecPtrList, here: Here) -> *mut *const c_void {
-    // SAFETY: by the caller's contract `used` items are stored at `data`,
-    // which is null when there are none.
-    let items = unsafe {
-        match list.as_ref() {
-            Some(list) if !list.data.is_null() => {
-                std::slice::from_raw_parts(list.data.cast::<*const c_void>(), list.used)
-            }
-            _ => &[],
-        }
-    };
-    let kept = items.iter().filter(|item| !item.is_null());
-    // The items are in memory with their null end or without one item less, so
-    // their size does not overflow.
-    let size = (kept.clone().count() + 1) * size_of::<*const c_void>();
-    let array = malloc(size).cast::<*const c_void>();
+/// `klasses` as an array ending in null, which the caller releases with
+/// `xmlFree`, after `order` arranged them; null when the allocation fails. A
+/// null klass is left out.
+fn klass_array<K>(
+    klasses: impl Iterator<Item = *const K> + Clone,
+    here: Here,
+    order: impl FnOnce(&mut [*const K]),
+) -> *mut *const K {
+    let kept = klasses.filter(|klass| !klass.is_null());
+    let count = kept.clone().count();
+    // The klasses are in memory with their null end or without one item less,
+    // so their size does not overflow.
+    let size = (count + 1) * size_of::<*const K>();
+    let array = malloc(size).cast::<*const K>();
     if array.is_null() {
         errors::malloc_failed(here, std::ptr::null(), size);
         return array;
     }
-    let end = kept.fold(array, |slot, item| {
-        // SAFETY: the array has a slot for each kept item and the end.
+    let end = kept.fold(array, |slot, klass| {
+        // SAFETY: the array has a slot for each kept klass and the end.
         unsafe {
-            slot.write(*item);
+            slot.write(klass);
             slot.add(1)
         }
     });
-    // SAFETY: the slot after the last item.
-    unsafe { end.write(std::ptr::null()) };
+    // SAFETY: the slot after the last klass; the ones before it are written.
+    unsafe {
+        end.write(std::ptr::null());
+        order(std::slice::from_raw_parts_mut(array, count));
+    }
     array
+}
+
+/// The klasses of a registry as [`klass_array`] gives them, ordered by name as
+/// libxmlsec1 orders them.
+///
+/// # Safety
+/// `klasses` are null or registered klasses, which are named.
+unsafe fn registered_array<K>(
+    klasses: impl Iterator<Item = *const K> + Clone,
+    here: Here,
+    name: fn(&K) -> *const u8,
+) -> *mut *const K {
+    klass_array(klasses, here, |klasses| {
+        // SAFETY: by the caller's contract; null ones are left out.
+        unsafe { registry::sort_by_name(klasses, name) };
+    })
 }
 
 getters! { XmlSecKey, c"key != NULL";
@@ -480,8 +492,8 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataIdsFindByName(
     })
 }
 
-/// `xmlSecKeyDataIdsGetAllRegistered`: an array ending in null the caller
-/// releases with `xmlFree`.
+/// `xmlSecKeyDataIdsGetAllRegistered`: an array ordered by name and ending in
+/// null, which the caller releases with `xmlFree`.
 ///
 /// # Safety
 /// No other thread registers key data meanwhile.
@@ -491,12 +503,15 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataIdsGetAllRegistered() -> *mut *cons
     contain(null_mut(), || {
         let here = here!("xmlSecKeyDataIdsGetAllRegistered");
         // SAFETY: the library's list of klasses.
-        unsafe { items_array(xmlSecKeyDataIdsGet(), here).cast() }
+        unsafe {
+            let klasses = registry::items(xmlSecKeyDataIdsGet()).iter().copied();
+            registered_array(klasses, here, |klass: &XmlSecKeyDataKlass| klass.name)
+        }
     })
 }
 
-/// `xmlSecKeyDataIdsGetAllEnabled`: an array ending in null the caller
-/// releases with `xmlFree`.
+/// `xmlSecKeyDataIdsGetAllEnabled`: an array ordered by name and ending in
+/// null, which the caller releases with `xmlFree`.
 ///
 /// # Safety
 /// No other thread registers key data meanwhile.
@@ -505,7 +520,12 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataIdsGetAllEnabled() -> *mut *const X
     contain(null_mut(), || {
         let here = here!("xmlSecKeyDataIdsGetAllEnabled");
         // SAFETY: the library's list of klasses.
-        unsafe { items_array(xmlSecKeyDataIdsGetEnabled(), here).cast() }
+        unsafe {
+            let klasses = registry::items(xmlSecKeyDataIdsGetEnabled())
+                .iter()
+                .copied();
+            registered_array(klasses, here, |klass: &XmlSecKeyDataKlass| klass.name)
+        }
     })
 }
 
@@ -584,7 +604,87 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxSetEncCtxTransformCtxFlags(
     })
 }
 
-/// `xmlSecKeyInfoCtxAddEnabledKeyData`.
+/// `xmlSecKeyInfoCtxAddEncCtxEnabledTransform`: enables a transform for the
+/// decryption of an `EncryptedKey`, in the encryption context there is and in
+/// one created later; one already enabled is not added again.
+///
+/// # Safety
+/// `ctx` is null or initialized; `id` is null or a klass.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxAddEncCtxEnabledTransform(
+    ctx: *mut XmlSecKeyInfoCtx,
+    id: *const XmlSecTransformKlass,
+) -> c_int {
+    contain(-1, || {
+        check!(
+            !ctx.is_null(),
+            "xmlSecKeyInfoCtxAddEncCtxEnabledTransform",
+            c"keyInfoCtx != NULL",
+            -1
+        );
+        check!(
+            !id.is_null(),
+            "xmlSecKeyInfoCtxAddEncCtxEnabledTransform",
+            c"transformId != xmlSecTransformIdUnknown",
+            -1
+        );
+        let here = here!("xmlSecKeyInfoCtxAddEncCtxEnabledTransform");
+        // SAFETY: a live context and a klass.
+        if unsafe { kept::enable_transform(ctx, id, here) } {
+            0
+        } else {
+            -1
+        }
+    })
+}
+
+/// `xmlSecKeyInfoCtxClearEncCtxEnabledTransforms`: the decryption of an
+/// `EncryptedKey` may use every enabled transform again.
+///
+/// # Safety
+/// `ctx` is null or initialized.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxClearEncCtxEnabledTransforms(
+    ctx: *mut XmlSecKeyInfoCtx,
+) -> c_int {
+    contain(-1, || {
+        check!(
+            !ctx.is_null(),
+            "xmlSecKeyInfoCtxClearEncCtxEnabledTransforms",
+            c"keyInfoCtx != NULL",
+            -1
+        );
+        // SAFETY: a live context.
+        unsafe { kept::clear_transforms(ctx) };
+        0
+    })
+}
+
+/// `xmlSecKeyInfoCtxGetEncCtxEnabledTransforms`: an array ending in null the
+/// caller releases with `xmlFree`.
+///
+/// # Safety
+/// `ctx` is null or initialized.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxGetEncCtxEnabledTransforms(
+    ctx: *mut XmlSecKeyInfoCtx,
+) -> *mut *const XmlSecTransformKlass {
+    contain(null_mut(), || {
+        let here = here!("xmlSecKeyInfoCtxGetEncCtxEnabledTransforms");
+        check!(
+            !ctx.is_null(),
+            "xmlSecKeyInfoCtxGetEncCtxEnabledTransforms",
+            c"keyInfoCtx != NULL",
+            null_mut()
+        );
+        // SAFETY: a live context.
+        let klasses = unsafe { kept::enabled_transforms(ctx) };
+        klass_array(klasses.iter().copied(), here, |_| ())
+    })
+}
+
+/// `xmlSecKeyInfoCtxAddEnabledKeyData`: a klass already there is not added
+/// again.
 ///
 /// # Safety
 /// `ctx` is null or initialized; `id` is null or a klass.
@@ -616,9 +716,12 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxAddEnabledKeyData(
             -1
         );
         // SAFETY: a live context's list of klasses.
-        if unsafe { xmlSecPtrListAdd(&raw mut (*ctx).enabled_key_data, id.cast_mut().cast()) } < 0 {
-            errors::internal(here, null(), c"xmlSecPtrListAdd");
-            return -1;
+        unsafe {
+            let list = &raw mut (*ctx).enabled_key_data;
+            if !registry::holds(list, id) && xmlSecPtrListAdd(list, id.cast_mut().cast()) < 0 {
+                errors::internal(here, (*id).name.cast(), c"xmlSecPtrListAdd(enabledKeyData)");
+                return -1;
+            }
         }
         0
     })
@@ -663,7 +766,8 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxGetEnabledKeyData(
             null_mut()
         );
         // SAFETY: a live context's list of klasses.
-        unsafe { items_array(&raw const (*ctx).enabled_key_data, here).cast() }
+        let klasses = unsafe { registry::items(&raw const (*ctx).enabled_key_data) };
+        klass_array(klasses.iter().copied(), here, |_| ())
     })
 }
 
@@ -882,7 +986,8 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxEnabledTransformsGetAll(
             null_mut()
         );
         // SAFETY: a live context's list of klasses.
-        unsafe { items_array(&raw const (*ctx).enabled_transforms, here).cast() }
+        let klasses = unsafe { registry::items(&raw const (*ctx).enabled_transforms) };
+        klass_array(klasses.iter().copied(), here, |_| ())
     })
 }
 
@@ -949,8 +1054,8 @@ pub(crate) unsafe extern "C" fn xmlSecTransformIdsFindByName(
     })
 }
 
-/// `xmlSecTransformIdsGetRegistered`: an array ending in null the caller
-/// releases with `xmlFree`.
+/// `xmlSecTransformIdsGetRegistered`: an array ordered by name and ending in
+/// null, which the caller releases with `xmlFree`.
 ///
 /// # Safety
 /// No other thread registers a transform meanwhile.
@@ -960,7 +1065,24 @@ pub(crate) unsafe extern "C" fn xmlSecTransformIdsGetRegistered() -> *mut *const
     contain(null_mut(), || {
         let here = here!("xmlSecTransformIdsGetRegistered");
         // SAFETY: the library's list of klasses.
-        unsafe { items_array(xmlSecTransformIdsGet(), here).cast() }
+        unsafe {
+            let klasses = registry::items(xmlSecTransformIdsGet()).iter().copied();
+            registered_array(klasses, here, |klass: &XmlSecTransformKlass| klass.name)
+        }
+    })
+}
+
+/// `xmlSecTransformIdsGetEnabled`: an array ordered by name and ending in
+/// null, which the caller releases with `xmlFree`.
+///
+/// # Safety
+/// No other thread registers a transform meanwhile.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecTransformIdsGetEnabled() -> *mut *const XmlSecTransformKlass {
+    contain(null_mut(), || {
+        let here = here!("xmlSecTransformIdsGetEnabled");
+        // SAFETY: the library's klasses.
+        unsafe { registered_array(transforms::enabled_ids(), here, |klass| klass.name) }
     })
 }
 
@@ -1232,7 +1354,8 @@ pub(crate) unsafe extern "C" fn xmlSecDSigCtxEnabledReferenceTransformsGetAll(
             null_mut()
         );
         // SAFETY: a live context and its list of klasses, or null.
-        unsafe { items_array((*ctx).enabled_reference_transforms, here).cast() }
+        let klasses = unsafe { registry::items((*ctx).enabled_reference_transforms) };
+        klass_array(klasses.iter().copied(), here, |_| ())
     })
 }
 

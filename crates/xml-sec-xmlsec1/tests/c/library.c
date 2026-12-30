@@ -143,11 +143,10 @@ int main(void) {
     printf("sha256 klass: %p\n", (void *)xmlSecTransformSha256GetKlass());
     printf("pwd callback: %p\n", xmlSecCryptoAppGetDefaultPwdCallback());
 
-    before = xmlSecPtrListGetSize(xmlSecTransformIdsGet());
+    before = xsTestTransformCount();
     printf("register: %d\n", xmlSecCryptoDLFunctionsRegisterKeyDataAndTransforms(table));
-    printf("registered: %d last=%s\n", (int)(xmlSecPtrListGetSize(xmlSecTransformIdsGet()) - before),
-           xmlSecTransformKlassGetName((xmlSecTransformId)xmlSecPtrListGetItem(
-               xmlSecTransformIdsGet(), xmlSecPtrListGetSize(xmlSecTransformIdsGet()) - 1)));
+    printf("registered: %d sha1=%d\n", (int)(xsTestTransformCount() - before),
+           xsTestTransformRegistered(xmlSecTransformSha1GetKlass()));
     printf("register null: %d\n", xmlSecCryptoDLFunctionsRegisterKeyDataAndTransforms(NULL));
 
     printf("shutdown: %d\n", xmlSecShutdown());

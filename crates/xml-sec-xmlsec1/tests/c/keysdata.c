@@ -169,37 +169,30 @@ int main(void) {
 
     printf("ids init: %d\n", xmlSecKeyDataIdsInit());
     fflush(stdout);
-    xmlSecKeyDataIdListDebugDump(xmlSecKeyDataIdsGet(), stdout);
-    xmlSecKeyDataIdListDebugDump(xmlSecKeyDataIdsGetEnabled(), stdout);
-    xmlSecKeyDataIdListDebugXmlDump(xmlSecKeyDataIdsGetEnabled(), stdout);
-    fflush(stdout);
+    /* The registries are lists in the release only. */
+    XS_RELEASE_DUMPS(xmlSecKeyDataIdListDebugDump(xmlSecKeyDataIdsGet(), stdout);
+                     xmlSecKeyDataIdListDebugDump(xmlSecKeyDataIdsGetEnabled(), stdout);
+                     xmlSecKeyDataIdListDebugXmlDump(xmlSecKeyDataIdsGetEnabled(), stdout));
 
     printf("register: %d disabled: %d\n", xmlSecKeyDataIdsRegister(&binaryKlass),
            xmlSecKeyDataIdsRegisterDisabled(&plainKlass));
     printf("find: %d %d %d %d\n",
-           xmlSecKeyDataIdListFind(xmlSecKeyDataIdsGet(), &binaryKlass),
-           xmlSecKeyDataIdListFind(xmlSecKeyDataIdsGetEnabled(), &plainKlass),
-           xmlSecKeyDataIdListFind(xmlSecKeyDataIdsGet(), &plainKlass),
-           xmlSecKeyDataIdListFind(xmlSecKeyDataIdsGet(), xmlSecKeyDataNameId));
+           xsTestDataRegistered(&binaryKlass), xsTestDataEnabled(&plainKlass),
+           xsTestDataRegistered(&plainKlass), xsTestDataRegistered(xmlSecKeyDataNameId));
     printf("by node: %s %s %s\n",
-           name_of(xmlSecKeyDataIdListFindByNode(xmlSecKeyDataIdsGet(), BAD_CAST "KeyName",
-                                                 BAD_CAST "http://www.w3.org/2000/09/xmldsig#",
-                                                 xmlSecKeyDataUsageKeyInfoNodeRead)),
-           name_of(xmlSecKeyDataIdListFindByNode(xmlSecKeyDataIdsGet(), BAD_CAST "TestBinary",
-                                                 BAD_CAST "urn:test", xmlSecKeyDataUsageKeyInfoNodeRead)),
-           name_of(xmlSecKeyDataIdListFindByNode(xmlSecKeyDataIdsGet(), BAD_CAST "TestBinary",
-                                                 BAD_CAST "urn:test", xmlSecKeyDataUsageKeyValueNodeRead)));
+           name_of(xsTestDataByNode(BAD_CAST "KeyName", BAD_CAST "http://www.w3.org/2000/09/xmldsig#",
+                                    xmlSecKeyDataUsageKeyInfoNodeRead)),
+           name_of(xsTestDataByNode(BAD_CAST "TestBinary", BAD_CAST "urn:test",
+                                    xmlSecKeyDataUsageKeyInfoNodeRead)),
+           name_of(xsTestDataByNode(BAD_CAST "TestBinary", BAD_CAST "urn:test",
+                                    xmlSecKeyDataUsageKeyValueNodeRead)));
     printf("by href: %s %s\n",
-           name_of(xmlSecKeyDataIdListFindByHref(xmlSecKeyDataIdsGet(),
-                                                 BAD_CAST "http://www.w3.org/2001/04/xmlenc#EncryptedKey",
-                                                 xmlSecKeyDataUsageAny)),
-           name_of(xmlSecKeyDataIdListFindByHref(xmlSecKeyDataIdsGet(), BAD_CAST "urn:none",
-                                                 xmlSecKeyDataUsageAny)));
+           name_of(xsTestDataByHref(BAD_CAST "http://www.w3.org/2001/04/xmlenc#EncryptedKey",
+                                    xmlSecKeyDataUsageAny)),
+           name_of(xsTestDataByHref(BAD_CAST "urn:none", xmlSecKeyDataUsageAny)));
     printf("by name: %s %s\n",
-           name_of(xmlSecKeyDataIdListFindByName(xmlSecKeyDataIdsGetEnabled(), BAD_CAST "test-binary",
-                                                 xmlSecKeyDataUsageAny)),
-           name_of(xmlSecKeyDataIdListFindByName(xmlSecKeyDataIdsGetEnabled(), BAD_CAST "key-value",
-                                                 xmlSecKeyDataUsageAny)));
+           name_of(xsTestEnabledDataByName(BAD_CAST "test-binary", xmlSecKeyDataUsageAny)),
+           name_of(xsTestEnabledDataByName(BAD_CAST "key-value", xmlSecKeyDataUsageAny)));
 
     /* objects of the binary klass through every dispatcher */
     data = xmlSecKeyDataCreate(&binaryKlass);
@@ -332,7 +325,7 @@ int main(void) {
     printf(" %d\n", xmlSecImportGetPersistKey());
 
     xmlSecKeyDataIdsShutdown();
-    printf("after shutdown: %d\n", (int)xmlSecPtrListGetSize(xmlSecKeyDataIdsGet()));
+    printf("after shutdown: %d\n", (int)xsTestDataCount());
     printf("done\n");
     return 0;
 }

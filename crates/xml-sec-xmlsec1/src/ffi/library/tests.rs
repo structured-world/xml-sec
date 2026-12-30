@@ -230,6 +230,92 @@ fn default_crypto_loads_the_builtin_table() {
     }
 }
 
+/// The crypto library's initialization registers the weak and superseded
+/// algorithms disabled, as libxmlsec1 master does, and every other one
+/// enabled; registering one of them again enables it for the program.
+#[test]
+fn weak_algorithms_are_registered_disabled() {
+    use crate::ffi::accessors::{xmlSecTransformIdsGetEnabled, xmlSecTransformIdsGetRegistered};
+    use crate::ffi::registry::tests::names;
+    use crate::ffi::transforms::{xmlSecTransformIdsIsEnabled, xmlSecTransformIdsRegister};
+    own_process();
+    // SAFETY: nothing else runs; the klasses are the built-in table's.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        // libxmlsec1 master's list; the build's features decide which of them
+        // are registered at all.
+        let weak = [
+            "camellia128-cbc",
+            "camellia192-cbc",
+            "camellia256-cbc",
+            "chacha20",
+            "dsa-sha1",
+            "dsa-sha256",
+            "ecdsa-ripemd160",
+            "ecdsa-sha1",
+            "ecdsa-sha224",
+            "ecdsa-sha3-224",
+            "gostr34102001-gostr3411",
+            "gostr3411",
+            "hmac-md5",
+            "hmac-ripemd160",
+            "hmac-sha1",
+            "hmac-sha224",
+            "kw-tripledes",
+            "md5",
+            "ripemd160",
+            "rsa-1_5",
+            "rsa-md5",
+            "rsa-pss-sha1",
+            "rsa-pss-sha224",
+            "rsa-pss-sha3-224",
+            "rsa-ripemd160",
+            "rsa-sha1",
+            "rsa-sha224",
+            "sha1",
+            "sha224",
+            "sha3-224",
+            "tripledes-cbc",
+            "x25519",
+            "x448",
+        ];
+        let enabled = names(xmlSecTransformIdsGetEnabled(), |klass| klass.name);
+        let registered = names(xmlSecTransformIdsGetRegistered(), |klass| klass.name);
+        for name in &registered {
+            assert_eq!(
+                enabled.contains(name),
+                !weak.contains(&name.as_str()),
+                "{name}"
+            );
+        }
+        // A name misspelled above would pass as one the build leaves out.
+        for name in weak {
+            let left_out = match name {
+                "gostr34102001-gostr3411" | "gostr3411" => true,
+                "ecdsa-ripemd160" | "hmac-md5" | "hmac-ripemd160" | "kw-tripledes" | "md5"
+                | "ripemd160" | "rsa-1_5" | "rsa-md5" | "rsa-ripemd160" | "tripledes-cbc" => {
+                    !cfg!(feature = "legacy-algorithms")
+                }
+                _ => false,
+            };
+            assert_eq!(
+                registered.iter().any(|held| held == name),
+                !left_out,
+                "{name}"
+            );
+        }
+        assert!(enabled.iter().any(|name| name == "dh-es"));
+        let sha1 = crate::ffi::crypto::xmlSecTransformSha1GetKlass();
+        assert_eq!(xmlSecTransformIdsIsEnabled(sha1), 0);
+        assert_eq!(xmlSecTransformIdsRegister(sha1), 0);
+        assert_eq!(xmlSecTransformIdsIsEnabled(sha1), 1);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
 /// Before the library list is initialized, looking a library up or unloading
 /// one fails with libxmlsec1's single internal-error report, with no error
 /// object, rather than a failed list check followed by a library created

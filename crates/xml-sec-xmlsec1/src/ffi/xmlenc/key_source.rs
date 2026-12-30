@@ -1,6 +1,5 @@
 //! The `KeyInfo` child a read derived, agreed, decapsulated or recovered its
-//! key by, with the octets it yielded, kept in the read context's `reserved1`
-//! until the decryption reading with that context takes the key: the core
+//! key by, with the octets it yielded, kept with the read context until the decryption reading with that context takes the key: the core
 //! takes a derived, agreed or decapsulated key for that element alone, and
 //! decides by the element's `ReferenceList` what its key opens. A signature
 //! operation takes an ML-KEM `EncryptedKey` its read decapsulated, or its
@@ -19,6 +18,7 @@ use super::super::keysdata::{BINARY_SIZE, xmlSecKeyDataBinaryValueGetBuffer};
 use super::super::policy::{self, Side, with_document_policy};
 use super::super::transforms::ciphers::HeldKey;
 use super::super::tree::XmlNode;
+use super::kept;
 
 /// The element a key came from, as the core reads it among the descriptors
 /// of an `EncryptedData`'s `KeyInfo`.
@@ -332,12 +332,7 @@ fn admits(
 /// `ctx` is an initialized context.
 pub(super) unsafe fn record(ctx: *mut XmlSecKeyInfoCtx, source: Option<KeySource>) {
     // SAFETY: by the caller's contract.
-    unsafe {
-        forget(ctx);
-        if let Some(source) = source {
-            (*ctx).reserved1 = Box::into_raw(Box::new(source)).cast();
-        }
-    }
+    drop(unsafe { kept::replace_source(ctx, source) });
 }
 
 /// Forgets the source the read with `ctx` recorded.
@@ -345,15 +340,8 @@ pub(super) unsafe fn record(ctx: *mut XmlSecKeyInfoCtx, source: Option<KeySource
 /// # Safety
 /// `ctx` is an initialized context.
 pub(crate) unsafe fn forget(ctx: *mut XmlSecKeyInfoCtx) {
-    // SAFETY: by the caller's contract; the slot is null or a recorded
-    // source, released once.
-    unsafe {
-        let slot = (*ctx).reserved1;
-        if !slot.is_null() {
-            drop(Box::from_raw(slot.cast::<KeySource>()));
-            (*ctx).reserved1 = std::ptr::null_mut();
-        }
-    }
+    // SAFETY: by the caller's contract.
+    drop(unsafe { take(ctx) });
 }
 
 /// The ML-KEM `EncryptedKey` the read or write with `ctx` recorded `key`'s
@@ -390,11 +378,7 @@ pub(crate) unsafe fn take_encapsulation(
 ///
 /// # Safety
 /// `ctx` is an initialized context.
-pub(super) unsafe fn take(ctx: *mut XmlSecKeyInfoCtx) -> Option<Box<KeySource>> {
-    // SAFETY: by the caller's contract; the slot is null or a recorded
-    // source, whose ownership moves to the caller.
-    unsafe {
-        let slot = std::mem::replace(&mut (*ctx).reserved1, std::ptr::null_mut());
-        (!slot.is_null()).then(|| Box::from_raw(slot.cast::<KeySource>()))
-    }
+pub(super) unsafe fn take(ctx: *mut XmlSecKeyInfoCtx) -> Option<KeySource> {
+    // SAFETY: by the caller's contract.
+    unsafe { kept::replace_source(ctx, None) }
 }

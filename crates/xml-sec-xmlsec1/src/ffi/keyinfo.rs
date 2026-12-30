@@ -21,9 +21,10 @@ use super::keys::{
 };
 use super::keysdata::{
     XmlSecKeyDataKlass, data_valid, xmlSecKeyDataIdListDebugDump, xmlSecKeyDataIdListDebugXmlDump,
-    xmlSecKeyDataIdListFind, xmlSecKeyDataIdListFindByNode, xmlSecKeyDataIdListGetKlass,
-    xmlSecKeyDataIdsGetEnabled, xmlSecKeyDataNameGetKlass, xmlSecKeyDataValueGetKlass,
-    xmlSecKeyDataXmlRead, xmlSecKeyDataXmlWrite,
+    xmlSecKeyDataIdListFind, xmlSecKeyDataIdListFindByHref, xmlSecKeyDataIdListFindByNode,
+    xmlSecKeyDataIdListGetKlass, xmlSecKeyDataIdsGet, xmlSecKeyDataIdsGetEnabled,
+    xmlSecKeyDataNameGetKlass, xmlSecKeyDataValueGetKlass, xmlSecKeyDataXmlRead,
+    xmlSecKeyDataXmlWrite,
 };
 use super::keysmngr::{XmlSecKeysMngr, xmlSecKeysMngrFindKey};
 use super::list::{
@@ -39,19 +40,20 @@ use super::transforms::{
     },
 };
 use super::tree::{XmlNode, nodes, xmlStrEqual};
-use super::xmlenc::key_source;
 use super::xmlenc::{
-    MODE_ENCRYPTED_KEY, XmlSecEncCtx, xmlSecEncCtxCopyUserPref, xmlSecEncCtxDebugDump,
-    xmlSecEncCtxDebugXmlDump, xmlSecEncCtxDestroy, xmlSecEncCtxReset,
+    MODE_ENCRYPTED_KEY, XmlSecEncCtx, kept, key_source, xmlSecEncCtxCopyUserPref,
+    xmlSecEncCtxDebugDump, xmlSecEncCtxDebugXmlDump, xmlSecEncCtxDestroy, xmlSecEncCtxReset,
 };
 use super::xmltree::{
     key_name_content, xmlSecAddChild, xmlSecGetNextElementNode, xmlSecGetNodeNsHref,
     xmlSecIsEmptyNode, xmlSecNodeEncodeAndSetContent,
 };
-use super::{contain, free, malloc, policy, write_stream};
+use super::{contain, free, malloc, policy, registry, write_stream};
 
 mod references;
 pub(crate) use references::read_side;
+#[cfg(test)]
+mod enabled_tests;
 #[cfg(test)]
 mod tests;
 pub(crate) use references::{
@@ -353,26 +355,115 @@ unsafe fn klass_name(id: *const XmlSecKeyDataKlass) -> *const std::ffi::c_char {
     unsafe { id.as_ref() }.map_or(std::ptr::null(), |klass| klass.name.cast())
 }
 
-/// The klass of the child `node` with usage `usage`, from the context's
-/// enabled list when it has one and from the registry's enabled subset
-/// otherwise.
+/// The registered klass an element or identifier names, as a context may use
+/// it.
+#[derive(Clone, Copy)]
+enum Named {
+    /// No registered klass has the name.
+    Unknown,
+    /// A registered klass the context does not enable.
+    Disabled(*const XmlSecKeyDataKlass),
+    /// A registered klass the context enables.
+    Enabled(*const XmlSecKeyDataKlass),
+}
+
+/// The klass `id` found in the registry, null for none, as `ctx` may use it:
+/// the klasses the context enables decide, or the registry's enabled ones
+/// when it names none.
+///
+/// # Safety
+/// `ctx` is a context; `id` is null or a klass.
+unsafe fn named(ctx: *mut XmlSecKeyInfoCtx, id: *const XmlSecKeyDataKlass) -> Named {
+    if id.is_null() {
+        return Named::Unknown;
+    }
+    // SAFETY: by the caller's contract; the registry has a fixed address.
+    let enabled = unsafe {
+        let own = &raw mut (*ctx).enabled_key_data;
+        if xmlSecPtrListGetSize(own) > 0 {
+            registry::holds(own, id)
+        } else {
+            registry::holds(xmlSecKeyDataIdsGetEnabled(), id)
+        }
+    };
+    if enabled {
+        Named::Enabled(id)
+    } else {
+        Named::Disabled(id)
+    }
+}
+
+/// The klass of the child `node` with usage `usage`.
 ///
 /// # Safety
 /// `ctx` is a context; `node` a live element.
-unsafe fn child_klass(
-    ctx: *mut XmlSecKeyInfoCtx,
-    node: *mut XmlNode,
-    usage: c_uint,
-) -> *const XmlSecKeyDataKlass {
+unsafe fn child_klass(ctx: *mut XmlSecKeyInfoCtx, node: *mut XmlNode, usage: c_uint) -> Named {
     // SAFETY: by the caller's contract; the registry has a fixed address.
     unsafe {
-        let list = &raw mut (*ctx).enabled_key_data;
-        let list = if xmlSecPtrListGetSize(list) > 0 {
-            list
+        let id = xmlSecKeyDataIdListFindByNode(
+            xmlSecKeyDataIdsGet(),
+            xsNodeName(node),
+            xmlSecGetNodeNsHref(node),
+            usage,
+        );
+        named(ctx, id)
+    }
+}
+
+/// The klass identified by `href` with usage `usage`.
+///
+/// # Safety
+/// `ctx` is a context; `href` is NUL-terminated.
+unsafe fn href_klass(ctx: *mut XmlSecKeyInfoCtx, href: *const u8, usage: c_uint) -> Named {
+    // SAFETY: by the caller's contract; the registry has a fixed address.
+    unsafe {
+        let id = xmlSecKeyDataIdListFindByHref(xmlSecKeyDataIdsGet(), href, usage);
+        named(ctx, id)
+    }
+}
+
+/// Reports the child `node` a caller stops on: a klass that is not enabled by
+/// its name, any other element as unexpected in `object`.
+///
+/// # Safety
+/// `node` is a live element; `object` is null or NUL-terminated.
+unsafe fn child_refused(
+    here: errors::Here,
+    node: *mut XmlNode,
+    named: Named,
+    object: *const std::ffi::c_char,
+) {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        if let Named::Disabled(id) = named {
+            errors::other(here, errors::R_KEYDATA_DISABLED, klass_name(id), None);
         } else {
-            xmlSecKeyDataIdsGetEnabled()
-        };
-        xmlSecKeyDataIdListFindByNode(list, xsNodeName(node), xmlSecGetNodeNsHref(node), usage)
+            errors::unexpected_node(here, node, object);
+        }
+    }
+}
+
+/// Whether the child `node` of `key_info`, whose klass `named` is not enabled,
+/// is passed over as the lax schema has it; `false`, after a report under the
+/// `KeyInfo` element, when the caller stops on such a child.
+///
+/// # Safety
+/// `key_info` and `node` are live elements; `ctx` is a context.
+unsafe fn passed_over(
+    here: errors::Here,
+    key_info: *mut XmlNode,
+    node: *mut XmlNode,
+    named: Named,
+    ctx: *mut XmlSecKeyInfoCtx,
+) -> bool {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        if (*ctx).flags & FLAGS_STOP_ON_UNKNOWN_CHILD == 0 {
+            return true;
+        }
+        let parent = std::ffi::CString::new(node_name(key_info)).unwrap_or_default();
+        child_refused(here, node, named, parent.as_ptr());
+        false
     }
 }
 
@@ -460,18 +551,15 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoNodeRead(
                     );
                     return -1;
                 }
-                let data_id = child_klass(ctx, cur, USAGE_KEY_INFO_NODE_READ);
-                if data_id.is_null() {
-                    // The lax schema skips an unknown child silently; one that
-                    // stops on it reports it under the KeyInfo element, as
-                    // libxmlsec1 does.
-                    if (*ctx).flags & FLAGS_STOP_ON_UNKNOWN_CHILD != 0 {
-                        let parent =
-                            std::ffi::CString::new(node_name(key_info_node)).unwrap_or_default();
-                        errors::unexpected_node(here, cur, parent.as_ptr());
+                let named = child_klass(ctx, cur, USAGE_KEY_INFO_NODE_READ);
+                let Named::Enabled(data_id) = named else {
+                    if !passed_over(here, key_info_node, cur, named, ctx) {
                         return -1;
                     }
-                } else if xmlSecKeyDataXmlRead(data_id, key.cast(), cur.cast(), ctx.cast()) < 0 {
+                    cur = xmlSecGetNextElementNode(nodes::next(cur));
+                    continue;
+                };
+                if xmlSecKeyDataXmlRead(data_id, key.cast(), cur.cast(), ctx.cast()) < 0 {
                     errors::internal_with(
                         here,
                         klass_name(data_id),
@@ -525,17 +613,15 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoNodeWrite(
         unsafe {
             let mut cur = xmlSecGetNextElementNode(nodes::first_child(key_info_node));
             while !cur.is_null() {
-                let data_id = child_klass(ctx, cur, USAGE_KEY_INFO_NODE_WRITE);
-                if data_id.is_null() {
-                    // As on the read path: skipped silently unless the caller
-                    // stops on it.
-                    if (*ctx).flags & FLAGS_STOP_ON_UNKNOWN_CHILD != 0 {
-                        let parent =
-                            std::ffi::CString::new(node_name(key_info_node)).unwrap_or_default();
-                        errors::unexpected_node(here, cur, parent.as_ptr());
+                let named = child_klass(ctx, cur, USAGE_KEY_INFO_NODE_WRITE);
+                let Named::Enabled(data_id) = named else {
+                    if !passed_over(here, key_info_node, cur, named, ctx) {
                         return -1;
                     }
-                } else if xmlSecKeyDataXmlWrite(data_id, key.cast(), cur.cast(), ctx.cast()) < 0 {
+                    cur = xmlSecGetNextElementNode(nodes::next(cur));
+                    continue;
+                };
+                if xmlSecKeyDataXmlWrite(data_id, key.cast(), cur.cast(), ctx.cast()) < 0 {
                     errors::internal_with(
                         here,
                         klass_name(data_id),
@@ -703,7 +789,7 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxFinalize(ctx: *mut XmlSecKeyInfo
             // A read's guard releases its pin on return, so none is left
             // here; the slot is emptied the same way should one be.
             policy::release(&raw mut context.reserved0);
-            key_source::forget(ctx);
+            kept::release(ctx);
             ctx.cast::<u8>()
                 .write_bytes(0, size_of::<XmlSecKeyInfoCtx>());
         }
@@ -816,6 +902,7 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxCopyUserPref(
             to.certs_verification_time = from.certs_verification_time;
             to.certs_verification_depth = from.certs_verification_depth;
             to.max_x509_data_children = from.max_x509_data_children;
+            kept::copy_transforms(dst, src);
             // As libxmlsec1 does, the settings of an encryption context go to
             // the one the destination already has. A source without one has
             // none to give: the destination's stay, which its owner may have
@@ -828,6 +915,11 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxCopyUserPref(
                     return -1;
                 }
                 (*held).mode = MODE_ENCRYPTED_KEY;
+            }
+            // After the encryption context's own list was copied, which the
+            // klasses enabled through the source replace.
+            if !kept::apply(dst, here) {
+                return -1;
             }
         }
         0
@@ -1261,8 +1353,8 @@ pub(crate) unsafe extern "C" fn value_xml_read(
             if skipped_key_value(ctx, cur) {
                 return 0;
             }
-            let data_id = child_klass(ctx, cur, USAGE_KEY_VALUE_NODE_READ);
-            if !data_id.is_null() {
+            let named = child_klass(ctx, cur, USAGE_KEY_VALUE_NODE_READ);
+            if let Named::Enabled(data_id) = named {
                 if xmlSecKeyDataXmlRead(data_id, key.cast(), cur.cast(), ctx.cast()) < 0 {
                     // Reported for the klass of the child that failed.
                     errors::internal_with(
@@ -1274,7 +1366,7 @@ pub(crate) unsafe extern "C" fn value_xml_read(
                     return -1;
                 }
             } else if (*ctx).flags & FLAGS_KEYVALUE_STOP_ON_UNKNOWN_CHILD != 0 {
-                errors::unexpected_node(here, cur, object);
+                child_refused(here, cur, named, object);
                 return -1;
             }
             let next = xmlSecGetNextElementNode(nodes::next(cur));
@@ -1373,7 +1465,7 @@ pub(crate) unsafe extern "C" fn value_xml_write(
                 return 0;
             }
             // An enabled list admits the value klass inside the element, as
-            // when it is read (`child_klass`): a klass the list leaves out is
+            // when it is read (`named`): a klass the list leaves out is
             // never written, so a key requirement that admits symmetric keys
             // cannot export a disabled secret.
             let enabled = &raw mut (*ctx).enabled_key_data;

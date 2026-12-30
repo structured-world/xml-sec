@@ -393,6 +393,12 @@ fn a_chacha_encryption_writes_parameters_its_decryption_reads() {
         );
         assert_eq!(crate::ffi::crypto::xmlSecCryptoAppInit(std::ptr::null()), 0);
         assert_eq!(crate::ffi::crypto::xmlSecCryptoInit(), 0);
+        // ChaCha20 without a tag is registered disabled.
+        let chacha20 = crate::ffi::crypto::xmlSecTransformChaCha20GetKlass();
+        assert_eq!(
+            crate::ffi::transforms::xmlSecTransformIdsRegister(chacha20),
+            0
+        );
     }
     let key = chacha_key(&[0x88; 32]);
     let method = |children: &str| {

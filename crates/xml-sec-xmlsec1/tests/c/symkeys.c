@@ -150,8 +150,7 @@ int main(void) {
         }
         printf("camellia and chacha20 transform getters: %d\n", linked);
     }
-    printf("registered aes: %d\n",
-           xmlSecKeyDataIdListFind(xmlSecKeyDataIdsGet(), xmlSecKeyDataAesId));
+    printf("registered aes: %d\n", xsTestDataRegistered(xmlSecKeyDataAesId));
 
     /* Generating: whole bytes of random data, a symmetric key. */
     key = xmlSecKeyGenerate(xmlSecKeyDataAesId, 128, xmlSecKeyDataTypeSymmetric);

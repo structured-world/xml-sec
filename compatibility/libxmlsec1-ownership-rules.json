@@ -31,9 +31,9 @@
     },
     {
       "id": "registered-klass-lookups",
-      "names": ["xmlSecTransformIdsFindByHref", "xmlSecTransformIdsFindByName", "xmlSecKeyDataIdsFindByName", "xmlSecKeyDataIdsFindEnabledByHref", "xmlSecKeyDataIdsFindEnabledByNode", "xmlSecEnabledKeyDataFindByHref", "xmlSecEnabledKeyDataFindByNode"],
+      "names": ["xmlSecTransformIdsFindByHref", "xmlSecTransformIdsFindByName", "xmlSecKeyDataIdsFindByName", "xmlSecKeyDataIdsFindByHref", "xmlSecKeyDataIdsFindByNode"],
       "returns": {"kind": "static"},
-      "rationale": "Lookups in the process-wide registries and in a list of enabled key data return the klass itself, which is static (transforms.c, keysdata.c)."
+      "rationale": "Lookups in the process-wide registries return the klass itself, which is static (transforms.c, keysdata.c)."
     },
     {
       "id": "klass-of-object",
@@ -49,7 +49,7 @@
     },
     {
       "id": "pointer-arrays",
-      "names": ["xmlSecPtrListGetAll", "xmlSecPtrHashSetGetAll", "xmlSecTransformIdsGetRegistered", "xmlSecKeyDataIdsGetAllRegistered", "xmlSecKeyDataIdsGetAllEnabled", "xmlSecKeyInfoCtxGetEnabledKeyData", "xmlSecTransformCtxEnabledTransformsGetAll", "xmlSecDSigCtxEnabledReferenceTransformsGetAll", "xmlSecDSigCtxEnabledSignatureTransformsGetAll"],
+      "names": ["xmlSecPtrListGetAll", "xmlSecPtrHashSetGetAll", "xmlSecTransformIdsGetRegistered", "xmlSecTransformIdsGetEnabled", "xmlSecKeyDataIdsGetAllRegistered", "xmlSecKeyDataIdsGetAllEnabled", "xmlSecKeyInfoCtxGetEnabledKeyData", "xmlSecKeyInfoCtxGetEncCtxEnabledTransforms", "xmlSecTransformCtxEnabledTransformsGetAll", "xmlSecDSigCtxEnabledReferenceTransformsGetAll", "xmlSecDSigCtxEnabledSignatureTransformsGetAll"],
       "returns": {"kind": "owned", "release": "xmlFree"},
       "rationale": "A NULL-terminated array allocated with xmlMalloc for the caller, who frees the array and not the items it names (list.c, hashset.c, transforms.c, keysdata.c, keyinfo.c, xmldsig.c)."
     },
@@ -94,6 +94,18 @@
       "names": ["xmlSecDSigCtxGetFailureReasonString", "xmlSecEncCtxGetFailureReasonString", "xmlSecDSigCtxGetStatusString", "xmlSecErrorsGetMsg"],
       "returns": {"kind": "static"},
       "rationale": "String literals from static tables."
+    },
+    {
+      "id": "mask-digest-href",
+      "names": ["xmlSecTransformMgf1HrefGetDigestHref"],
+      "returns": {"kind": "static"},
+      "rationale": "One of the library's constant algorithm identifiers (transform_helpers.c)."
+    },
+    {
+      "id": "extra-algorithms",
+      "names": ["xmlSecTransformGetExtraAlgorithms"],
+      "returns": {"kind": "borrowed", "owner": "$first"},
+      "rationale": "The klass method returns the NULL-terminated array it keeps in the transform's own context (transforms.c, openssl/kt_rsa.c, openssl/kdf.c); the klasses it names are static."
     },
     {
       "id": "deprecated-stubs",
@@ -252,6 +264,27 @@
       "rationale": "An in/out cursor moved forward within the caller's string as it is parsed (x509_helpers.c); nothing is allocated."
     },
     {
+      "id": "digest-klass-lookups",
+      "names": ["xmlSecTransformConcatKdfParamsGetExtraAlgorithms", "xmlSecTransformRsaOaepParamsGetExtraAlgorithms"],
+      "parameter": "digestId",
+      "gives": {"kind": "static"},
+      "rationale": "The registered klass of the digest, which is static (transform_helpers.c)."
+    },
+    {
+      "id": "mask-digest-klass-lookup",
+      "names": ["xmlSecTransformRsaOaepParamsGetExtraAlgorithms"],
+      "parameter": "mgf1Id",
+      "gives": {"kind": "static"},
+      "rationale": "The registered klass of the mask generation digest, which is static (transform_helpers.c)."
+    },
+    {
+      "id": "prf-klass-lookups",
+      "names": ["xmlSecTransformHkdfParamsGetExtraAlgorithms", "xmlSecTransformPbkdf2ParamsGetExtraAlgorithms"],
+      "parameter": "prfId",
+      "gives": {"kind": "static"},
+      "rationale": "The registered klass of the HMAC a derivation uses, which is static (transform_helpers.c)."
+    },
+    {
       "id": "id-attribute-names",
       "names": ["xmlSecAddIDs", "xmlSecAddIDsWithNs", "xmlSecAddIDsWithNodeName"],
       "parameter": "ids",
@@ -319,7 +352,7 @@
   "unmarked_exports": [
     {
       "id": "openssl-backend-private",
-      "names": ["xmlSecOpenSSLGenerateRandomBytes", "xmlSecOpenSSLKeyDataX509GetCerts", "xmlSecOpenSSLKeyDataX509GetCrls", "xmlSecOpenSSLKeyValueRsaCheckKeyType", "xmlSecOpenSSLX509Asn1TimeToTime", "xmlSecOpenSSLX509CertLoadBIO", "xmlSecOpenSSLX509CrlLoadBIO", "xmlSecOpenSSLX509FindCertCtxFinalize", "xmlSecOpenSSLX509FindCertCtxInitialize", "xmlSecOpenSSLX509FindCertCtxInitializeFromValue", "xmlSecOpenSSLX509FindCertCtxMatch", "xmlSecOpenSSLX509FindKeyByValue", "xmlSecOpenSSLX509GetDigestFromAlgorithm", "xmlSecOpenSSLX509NameToString", "xmlSecOpenSSLX509StoreFindCertByValue", "xmlSecOpenSSLEvpGetProviderQuery"],
+      "names": ["xmlSecOpenSSLGenerateRandomBytes", "xmlSecOpenSSLKeyDataX509GetCerts", "xmlSecOpenSSLKeyDataX509GetCrls", "xmlSecOpenSSLKeyValueRsaCheckKeyType", "xmlSecOpenSSLX509Asn1TimeToTime", "xmlSecOpenSSLX509CertLoadBIO", "xmlSecOpenSSLX509CrlLoadBIO", "xmlSecOpenSSLX509FindCertCtxFinalize", "xmlSecOpenSSLX509FindCertCtxInitialize", "xmlSecOpenSSLX509FindCertCtxInitializeFromValue", "xmlSecOpenSSLX509FindCertCtxMatch", "xmlSecOpenSSLX509FindKeyByValue", "xmlSecOpenSSLX509GetDigestFromAlgorithm", "xmlSecOpenSSLX509NameToString", "xmlSecOpenSSLX509StoreFindCertByValue", "xmlSecOpenSSLEvpGetProviderQuery", "xmlSecOpenSSLGetDigest"],
       "rationale": "Helpers shared between the OpenSSL backend's own source files, declared without XMLSEC_CRYPTO_EXPORT in src/openssl/private.h and src/openssl/openssl_compat.h, which are not installed. They are exported only because the library is linked without a symbol visibility list; every caller is inside libxmlsec1-openssl."
     },
     {

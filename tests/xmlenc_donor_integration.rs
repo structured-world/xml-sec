@@ -791,6 +791,33 @@ fn decrypts_direct_pbkdf2_and_hkdf_donor_plaintexts() {
 }
 
 #[test]
+fn decrypts_direct_concatkdf_donor_plaintext() {
+    // The content key comes straight from the named master key by ConcatKDF
+    // over SHA-256, no agreement involved: OtherInfo is the document's
+    // AlgorithmID, PartyUInfo and PartyVInfo with their padding octet removed
+    // (XML Encryption 1.1 section 5.4.1), so a different reading of them
+    // fails the AES-GCM tag.
+    use xml_sec::xmlenc::{DataEncryptionAlgorithm, DerivedKeyDecryptor, DerivedKeyInput};
+    let name = "enc_concatkdf_sha256_aes256gcm";
+    let xml = std::fs::read_to_string(format!("{VECTOR_DIR}/{name}.xml")).unwrap();
+    let secret =
+        zeroize::Zeroizing::new(std::fs::read(format!("{VECTOR_DIR}/concatkdf-ikm.bin")).unwrap());
+    let parsed = parse_encrypted_data(&xml).unwrap();
+    let method = parsed.derived_keys[0].method.as_ref().unwrap();
+    let resolver = DerivedKeyDecryptor::content(
+        method,
+        DerivedKeyInput::Secret(&secret),
+        DataEncryptionAlgorithm::Aes256Gcm,
+    )
+    .master_key_name("concatkdf-ikm");
+    assert_eq!(
+        DecryptContext::new(&resolver).decrypt(&xml).unwrap().output,
+        DecryptedContent::Bytes(std::fs::read(format!("{VECTOR_DIR}/{name}.data")).unwrap()),
+    );
+    completed_vector(VECTOR_DIR, name, CorpusOutcome::Decrypted);
+}
+
+#[test]
 fn decrypts_hkdf_with_only_the_prf_parameter() {
     // Omitted salt/info/output length must use the specified HKDF defaults,
     // not require the fully populated descriptors used by the other vectors.
@@ -1107,6 +1134,40 @@ fn decrypts_xmlsec1_direct_aes_keyname_vectors() {
     }
 }
 
+#[test]
+fn decrypts_ciphertext_a_base64_transform_takes_from_the_document() {
+    // Base64 is the first transform of the reference, so it reads the text of
+    // the selected nodes: of the whole document, whose text around the
+    // EncryptedData is the ciphertext, or of an element with a child in the
+    // middle of its Base64 text. Neither is canonicalized first.
+    let keys = read_aes_keys(Path::new(KEY_INVENTORY));
+    let resolver = SymmetricKeyDecryptor::new(keys["test-aes256"].clone());
+    let ids = [xml_sec::IdAttributeRegistration::global("Id")];
+    for name in [
+        "enc-aes256gcm-cipherref-id-base64",
+        "enc-aes256gcm-cipherref-xpointer-base64",
+    ] {
+        let xml = std::fs::read_to_string(format!("{VECTOR_DIR}/{name}.xml")).unwrap();
+        let expected = std::fs::read(format!("{VECTOR_DIR}/{name}.data")).unwrap();
+        let document = xml_sec::XmlDocument::parse(xml).unwrap();
+        let encrypted = document
+            .with_view(|view| {
+                let node = view.document().descendants().find(|node| {
+                    node.has_tag_name(("http://www.w3.org/2001/04/xmlenc#", "EncryptedData"))
+                });
+                view.identity_of(node.unwrap())
+            })
+            .unwrap();
+        let decrypted = DecryptContext::new(&resolver)
+            .id_attributes(&ids)
+            .decrypt_in_document(&document, encrypted)
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+            .output;
+        assert_eq!(decrypted, DecryptedContent::Bytes(expected), "{name}");
+        completed_vector(VECTOR_DIR, name, CorpusOutcome::Decrypted);
+    }
+}
+
 #[cfg(feature = "legacy-algorithms")]
 #[test]
 fn decrypts_aleksey_legacy_direct_and_reference_shapes() {
@@ -1227,6 +1288,7 @@ fn decrypts_aleksey_rsa_oaep_document_vectors() {
     let private_key =
         RsaPrivateKey::from_pkcs8_pem(&pem).expect("tracked Aleksey RSA key must be PKCS#8 PEM");
     for name in [
+        "enc-aes256-kt-rsa_oaep_enc11_sha256-params",
         "enc-aes256-kt-rsa_oaep_enc11_sha512_mgf1_sha512",
         "enc-aes256-kt-rsa_oaep_sha1",
         "enc-aes256-kt-rsa_oaep_sha1-params",
@@ -1339,10 +1401,11 @@ fn decrypts_iso_latin1_element_and_content_donor_documents() {
 
 #[cfg(feature = "legacy-algorithms")]
 #[test]
-fn decrypts_rsa15_documents_with_certificate_selector_metadata() {
+fn decrypts_rsa15_documents_whatever_selector_names_the_key() {
     // The donor decrypt invocation supplies this private key explicitly.
     // X509 metadata is not an authorization source: these cases demonstrate
     // decryption with a caller-selected key, not certificate trust validation.
+    // One document names its key with a KeyName instead.
     use xml_sec::policy::DecryptionPolicy;
     use xml_sec::xmlenc::KeyTransportAlgorithm;
     let pem = std::fs::read_to_string("tests/fixtures/keys/rsa/rsa-4096-key.pem").unwrap();
@@ -1362,6 +1425,7 @@ fn decrypts_rsa15_documents_with_certificate_selector_metadata() {
     let context = DecryptContext::new(&resolver).policy(policy);
     let c14n = C14nAlgorithm::new(C14nMode::Inclusive1_0, false);
     for name in [
+        "enc-aes256-kt-rsa_1_5",
         "enc_rsa_1_5_x509_subject_name",
         "enc_rsa_1_5_x509_issuer_name_serial",
         "enc_rsa_1_5_x509_ski",
@@ -3280,14 +3344,16 @@ fn complete_corpora_execute_every_vector_exactly_once() {
     decrypts_ecdh_hkdf_and_pbkdf2_donor_plaintexts();
     decrypts_direct_pbkdf2_and_hkdf_donor_plaintexts();
     decrypts_hkdf_with_only_the_prf_parameter();
+    decrypts_direct_concatkdf_donor_plaintext();
     decrypts_dh_es_concatkdf_with_pinned_domain_and_parties();
     classifies_all_pinned_xdh_concat_and_hkdf_vectors();
     decrypts_xmlsec1_direct_aes_keyname_vectors();
+    decrypts_ciphertext_a_base64_transform_takes_from_the_document();
     decrypts_aleksey_legacy_direct_and_reference_shapes();
     decrypts_aleksey_rsa_oaep_document_vectors();
     decrypts_each_recipient_in_the_two_transport_key_vector();
     decrypts_iso_latin1_element_and_content_donor_documents();
-    decrypts_rsa15_documents_with_certificate_selector_metadata();
+    decrypts_rsa15_documents_whatever_selector_names_the_key();
     decrypts_oaep_documents_with_two_recipients_and_large_input();
     legacy_oaep_donor_hashes_require_permission_then_decrypt();
     for name in ml_kem_corpus::execute(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))) {

@@ -1155,6 +1155,11 @@ fn qualify_xmlsec1(
     if !differing.is_empty() {
         return Err(differing.join("\n").into());
     }
+    let mut ours = ours;
+    if build == "release" {
+        // The port of an example enables what the release does (`port.h`).
+        ours.push(RELEASE_DEFINE.to_owned());
+    }
     examples::qualify(
         host,
         prefix,
@@ -1168,8 +1173,8 @@ fn qualify_xmlsec1(
     )
 }
 
-/// The define a program is built with against a release oracle: it leaves
-/// out the scenarios whose behavior libxmlsec1 master changed since its
+/// The define a comparison with a release oracle builds with. In a program it
+/// leaves out the scenarios whose behavior libxmlsec1 master changed since its
 /// newest release, and the functions it added (`XS_MASTER_BEHAVIOR` in the
 /// programs' `tree.h`).
 const RELEASE_DEFINE: &str = "-DXS_ORACLE_RELEASE";

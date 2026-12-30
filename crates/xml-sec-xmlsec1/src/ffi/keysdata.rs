@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use super::buffer::XmlSecBuffer;
 use super::errors::{self, check, here};
 use super::keys::TYPE_UNKNOWN;
-use super::list::{XmlSecPtrList, XmlSecPtrListKlass, xmlSecPtrListAdd, xmlSecPtrListFinalize};
+use super::list::{XmlSecPtrList, XmlSecPtrListKlass, xmlSecPtrListFinalize};
+use super::registry::{self, Claim, Rules};
 use super::strings::{
     xmlSecDSig11Ns, xmlSecDSigNs, xmlSecEnc11Ns, xmlSecEncNs, xmlSecHrefDerivedKey,
     xmlSecHrefEncryptedKey, xmlSecNameAgreementMethod, xmlSecNameDerivedKey,
@@ -296,43 +297,97 @@ unsafe fn registrable(id: *const XmlSecKeyDataKlass, here: errors::Here) -> bool
     false
 }
 
-/// `xmlSecKeyDataIdsRegister`: registers `id` and enables it; a failure to
-/// enable it takes it back out of the registry.
+/// How a key-data klass is registered: its `Algorithm`, element and name each
+/// find one klass.
+const RULES: Rules<XmlSecKeyDataKlass> = Rules {
+    add: here!("xmlSecIndexedKeyDataIdsAdd"),
+    taken: errors::R_KEY_DATA_ALREADY_EXIST,
+    claims: &[
+        Claim {
+            here: here!("xmlSecIndexedKeyDataIdsIndexByHref"),
+            step: c"xmlSecIndexedKeyDataIdsIndexByHref",
+            // SAFETY: klass texts are null or NUL-terminated.
+            shared: |new, held| unsafe { registry::same_text(new.href, held.href) },
+            // SAFETY: as above.
+            refusal: |new| unsafe { format!("duplicate key data href: {}", klass_text(new.href)) },
+        },
+        Claim {
+            here: here!("xmlSecIndexedKeyDataIdsIndexByNode"),
+            step: c"xmlSecIndexedKeyDataIdsIndexByNode",
+            // SAFETY: as above; two absent namespaces are equal.
+            shared: |new, held| unsafe {
+                registry::same_text(new.data_node_name, held.data_node_name)
+                    && xmlStrEqual(new.data_node_ns, held.data_node_ns) != 0
+            },
+            // SAFETY: as above.
+            refusal: |new| unsafe {
+                format!(
+                    "duplicate key data node: {} (ns={})",
+                    klass_text(new.data_node_name),
+                    klass_text(new.data_node_ns)
+                )
+            },
+        },
+        Claim {
+            here: here!("xmlSecIndexedKeyDataIdsIndexByName"),
+            step: c"xmlSecIndexedKeyDataIdsIndexByName",
+            // SAFETY: as above.
+            shared: |new, held| unsafe { registry::same_text(new.name, held.name) },
+            // SAFETY: as above.
+            refusal: |new| unsafe { format!("duplicate key data name: {}", klass_text(new.name)) },
+        },
+    ],
+};
+
+/// Adds `id` to the registry and, when `enable`, to its enabled subset; a
+/// klass already there stays as it is. A klass that cannot be enabled stays
+/// registered, as libxmlsec1 leaves it.
+///
+/// # Safety
+/// As [`xmlSecKeyDataIdsRegister`].
+unsafe fn register(id: *const XmlSecKeyDataKlass, enable: bool, here: errors::Here) -> c_int {
+    // SAFETY: by the caller's contract; the registries have fixed addresses.
+    unsafe {
+        if !registrable(id, here) {
+            return -1;
+        }
+        let name = (*id).name.cast();
+        if !registry::add(xmlSecKeyDataIdsGet(), id, name, &RULES) {
+            errors::internal(
+                here,
+                name,
+                c"xmlSecIndexedKeyDataIdsAdd(&xmlSecAllKeyDataIds)",
+            );
+            return -1;
+        }
+        if enable && !registry::add(xmlSecKeyDataIdsGetEnabled(), id, name, &RULES) {
+            errors::internal(
+                here,
+                name,
+                c"xmlSecIndexedKeyDataIdsAdd(&xmlSecEnabledKeyDataIds)",
+            );
+            return -1;
+        }
+    }
+    0
+}
+
+/// `xmlSecKeyDataIdsRegister`: registers `id` and enables it. Another klass
+/// with its name, identifier or element is refused.
 ///
 /// # Safety
 /// Called during initialization; `id` is a klass that outlives the
 /// registration.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn xmlSecKeyDataIdsRegister(id: *const XmlSecKeyDataKlass) -> c_int {
-    contain(-1, || {
-        let here = here!("xmlSecKeyDataIdsRegister");
-        // SAFETY: by the caller's contract.
-        if !unsafe { registrable(id, here) } {
-            return -1;
-        }
-        // SAFETY: the registries have fixed addresses; the klass is static.
-        unsafe {
-            let name = (*id).name.cast();
-            let all = xmlSecKeyDataIdsGet();
-            if xmlSecPtrListAdd(all, id.cast_mut().cast()) < 0 {
-                errors::internal(here, name, c"xmlSecPtrListAdd(&xmlSecAllKeyDataIds)");
-                return -1;
-            }
-            if xmlSecPtrListAdd(xmlSecKeyDataIdsGetEnabled(), id.cast_mut().cast()) < 0 {
-                errors::internal(here, name, c"xmlSecPtrListAdd(&xmlSecEnabledKeyDataIds)");
-                // The klass was just appended: it is the last item.
-                let last = super::list::xmlSecPtrListGetSize(all) - 1;
-                if super::list::xmlSecPtrListRemove(all, last) < 0 {
-                    errors::internal(here, name, c"xmlSecPtrListRemove(&xmlSecAllKeyDataIds)");
-                }
-                return -1;
-            }
-        }
-        0
+    // SAFETY: by the caller's contract.
+    contain(-1, || unsafe {
+        register(id, true, here!("xmlSecKeyDataIdsRegister"))
     })
 }
 
-/// `xmlSecKeyDataIdsRegisterDisabled`: registers `id` without enabling it.
+/// `xmlSecKeyDataIdsRegisterDisabled`: registers `id` without enabling it; a
+/// klass that is enabled stays so.
 ///
 /// # Safety
 /// As [`xmlSecKeyDataIdsRegister`].
@@ -340,23 +395,28 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataIdsRegister(id: *const XmlSecKeyDat
 pub(crate) unsafe extern "C" fn xmlSecKeyDataIdsRegisterDisabled(
     id: *const XmlSecKeyDataKlass,
 ) -> c_int {
+    // SAFETY: by the caller's contract.
+    contain(-1, || unsafe {
+        register(id, false, here!("xmlSecKeyDataIdsRegisterDisabled"))
+    })
+}
+
+/// `xmlSecKeyDataIdsIsEnabled`: 1 when `id` is registered and enabled, 0 when
+/// not, -1 for null.
+///
+/// # Safety
+/// `id` is null or a klass.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecKeyDataIdsIsEnabled(id: *const XmlSecKeyDataKlass) -> c_int {
     contain(-1, || {
-        // SAFETY: by the caller's contract.
-        if !unsafe { registrable(id, here!("xmlSecKeyDataIdsRegisterDisabled")) } {
-            return -1;
-        }
-        // SAFETY: the registry has a fixed address; the klass is static.
-        unsafe {
-            if xmlSecPtrListAdd(xmlSecKeyDataIdsGet(), id.cast_mut().cast()) < 0 {
-                errors::internal(
-                    here!("xmlSecKeyDataIdsRegisterDisabled"),
-                    (*id).name.cast(),
-                    c"xmlSecPtrListAdd(&xmlSecAllKeyDataIds)",
-                );
-                return -1;
-            }
-        }
-        0
+        check!(
+            !id.is_null(),
+            "xmlSecKeyDataIdsIsEnabled",
+            c"id != xmlSecKeyDataIdUnknown",
+            -1
+        );
+        // SAFETY: the registry has a fixed address.
+        c_int::from(unsafe { registry::holds(xmlSecKeyDataIdsGetEnabled(), id) })
     })
 }
 

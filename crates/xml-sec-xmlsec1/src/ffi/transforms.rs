@@ -19,9 +19,10 @@ use super::buffer::{
 use super::errors::{self, check, here};
 use super::list::{
     XmlSecPtrList, XmlSecPtrListKlass, xmlSecPtrListAdd, xmlSecPtrListFinalize,
-    xmlSecPtrListGetItem,
+    xmlSecPtrListGetItem, xmlSecPtrListRemove,
 };
 use super::nodeset::{XmlSecNodeSet, xmlSecNodeSetDestroy};
+use super::registry::{self, Claim, Rules};
 use super::tree::xmlStrEqual;
 use super::{ALLOC_MODE_DOUBLE, contain, free, malloc, write_stream};
 use xml_sec::policy::{EmptyDigestInput, PolicyViolation};
@@ -158,6 +159,8 @@ pub(crate) type PopXmlMethod = Option<
 >;
 pub(crate) type ExecuteMethod =
     Option<unsafe extern "C" fn(*mut XmlSecTransform, c_int, *mut XmlSecTransformCtx) -> c_int>;
+pub(crate) type ExtraAlgorithmsMethod =
+    Option<unsafe extern "C" fn(*mut XmlSecTransform) -> *const *const XmlSecTransformKlass>;
 
 /// `xmlSecTransformKlass`.
 #[repr(C)]
@@ -180,7 +183,10 @@ pub(crate) struct XmlSecTransformKlass {
     pub(crate) push_xml: PushXmlMethod,
     pub(crate) pop_xml: PopXmlMethod,
     pub(crate) execute: ExecuteMethod,
-    pub(crate) reserved0: *mut c_void,
+    /// libxmlsec1 master's `getExtraAlgorithms`, the `reserved0` of 1.3 that
+    /// its programs leave null: the null-terminated klasses a transform uses
+    /// besides its own, or null.
+    pub(crate) get_extra_algorithms: ExtraAlgorithmsMethod,
     pub(crate) reserved1: *mut c_void,
 }
 
@@ -375,6 +381,11 @@ pub(crate) const fn zero_list() -> XmlSecPtrList {
 
 /// Every registered transform klass.
 static ALL_TRANSFORM_IDS: Global<XmlSecPtrList> = Global::new(zero_list());
+
+/// The registered transform klasses that are not enabled. The others are: a
+/// caller may append a klass to the registry itself, which libxmlsec1 1.3
+/// enables by its presence there.
+static DISABLED_TRANSFORM_IDS: Global<XmlSecPtrList> = Global::new(zero_list());
 
 /// The transform-ids list klass: items are klasses, neither duplicated nor
 /// destroyed.
@@ -648,17 +659,15 @@ pub(crate) unsafe extern "C" fn xmlSecTransformIdsInit() -> c_int {
         let here = here!("xmlSecTransformIdsInit");
         // SAFETY: the registry has a fixed address and is not in use.
         unsafe {
-            if super::list::initialize_registry(
-                xmlSecTransformIdsGet(),
-                xmlSecTransformIdListGetKlass(),
-            ) < 0
-            {
-                errors::internal(
-                    here,
-                    std::ptr::null(),
-                    c"xmlSecPtrListInitialize(xmlSecTransformIdListId)",
-                );
-                return -1;
+            for registry in [xmlSecTransformIdsGet(), DISABLED_TRANSFORM_IDS.get()] {
+                if super::list::initialize_registry(registry, xmlSecTransformIdListGetKlass()) < 0 {
+                    errors::internal(
+                        here,
+                        std::ptr::null(),
+                        c"xmlSecPtrListInitialize(xmlSecTransformIdListId)",
+                    );
+                    return -1;
+                }
             }
             if xmlSecTransformIdsRegisterDefault() < 0 {
                 errors::internal(here, std::ptr::null(), c"xmlSecTransformIdsRegisterDefault");
@@ -681,12 +690,84 @@ pub(crate) unsafe extern "C" fn xmlSecTransformIdsInit() -> c_int {
 pub(crate) unsafe extern "C" fn xmlSecTransformIdsShutdown() {
     contain((), || {
         xslt::shutdown();
-        // SAFETY: the registry has a fixed address.
-        unsafe { xmlSecPtrListFinalize(xmlSecTransformIdsGet()) };
+        // SAFETY: the registries have fixed addresses.
+        unsafe {
+            xmlSecPtrListFinalize(xmlSecTransformIdsGet());
+            xmlSecPtrListFinalize(DISABLED_TRANSFORM_IDS.get());
+        }
     });
 }
 
-/// `xmlSecTransformIdsRegister`: adds `id` at the end of the registry.
+/// How a transform klass is registered: its `Algorithm` and name each find
+/// one klass.
+const RULES: Rules<XmlSecTransformKlass> = Rules {
+    add: here!("xmlSecIndexedTransformIdsAdd"),
+    taken: errors::R_INVALID_DATA,
+    claims: &[
+        Claim {
+            here: here!("xmlSecIndexedTransformIdsIndexByHref"),
+            step: c"xmlSecIndexedTransformIdsIndexByHref",
+            // SAFETY: klass texts are null or NUL-terminated.
+            shared: |new, held| unsafe { registry::same_text(new.href, held.href) },
+            // SAFETY: as above.
+            refusal: |new| unsafe { format!("duplicate transform href: {}", klass_text(new.href)) },
+        },
+        Claim {
+            here: here!("xmlSecIndexedTransformIdsIndexByName"),
+            step: c"xmlSecIndexedTransformIdsIndexByName",
+            // SAFETY: as above.
+            shared: |new, held| unsafe { registry::same_text(new.name, held.name) },
+            // SAFETY: as above.
+            refusal: |new| unsafe { format!("duplicate transform name: {}", klass_text(new.name)) },
+        },
+    ],
+};
+
+/// Whether `id` is a klass the registry may hold, reporting the first of
+/// libxmlsec1's registration assertions it fails.
+///
+/// # Safety
+/// `id` is null or a klass.
+unsafe fn registrable(id: *const XmlSecTransformKlass, here: errors::Here) -> bool {
+    // SAFETY: a klass by the caller's contract.
+    let failed = match unsafe { id.as_ref() } {
+        None => c"id != xmlSecTransformIdUnknown",
+        Some(klass) if klass.klass_size < size_of::<XmlSecTransformKlass>() => {
+            c"id->klassSize >= sizeof(xmlSecTransformKlass)"
+        }
+        Some(klass) if klass.obj_size < size_of::<XmlSecTransform>() => {
+            c"id->objSize >= sizeof(xmlSecTransform)"
+        }
+        Some(klass) if klass.name.is_null() => c"id->name != NULL",
+        Some(_) => return true,
+    };
+    errors::assertion(here, failed);
+    false
+}
+
+/// Adds `id` to the registry, reporting a refusal as libxmlsec1's step does.
+///
+/// # Safety
+/// `id` is a klass that outlives its registration.
+unsafe fn add_registered(id: *const XmlSecTransformKlass, here: errors::Here) -> bool {
+    // SAFETY: by the caller's contract; the registry has a fixed address.
+    unsafe {
+        let name = (*id).name.cast();
+        let added = registry::add(xmlSecTransformIdsGet(), id, name, &RULES);
+        if !added {
+            errors::internal(
+                here,
+                name,
+                c"xmlSecIndexedTransformIdsAdd(&xmlSecAllTransformIds)",
+            );
+        }
+        added
+    }
+}
+
+/// `xmlSecTransformIdsRegister`: adds `id` at the end of the registry and
+/// enables it; a klass already there is not added again. Another klass with
+/// its name or identifier is refused.
 ///
 /// # Safety
 /// `id` is null or a klass that outlives its registration; the registry is
@@ -696,39 +777,125 @@ pub(crate) unsafe extern "C" fn xmlSecTransformIdsRegister(
     id: *const XmlSecTransformKlass,
 ) -> c_int {
     contain(-1, || {
+        let here = here!("xmlSecTransformIdsRegister");
+        // SAFETY: by the caller's contract; the registries have fixed
+        // addresses.
+        unsafe {
+            if !registrable(id, here) || !add_registered(id, here) {
+                return -1;
+            }
+            if !unmark_disabled(id, here) {
+                return -1;
+            }
+        }
+        0
+    })
+}
+
+/// Takes `id` out of the disabled klasses, if it is among them.
+///
+/// # Safety
+/// `id` is a klass; the registry is not read concurrently.
+unsafe fn unmark_disabled(id: *const XmlSecTransformKlass, here: errors::Here) -> bool {
+    let disabled = DISABLED_TRANSFORM_IDS.get();
+    // SAFETY: by the caller's contract; the registry has a fixed address.
+    unsafe {
+        let position = registry::items(disabled)
+            .iter()
+            .position(|held| *held == id);
+        if let Some(position) = position
+            && xmlSecPtrListRemove(disabled, position) < 0
+        {
+            errors::internal(here, (*id).name.cast(), c"xmlSecPtrListRemove");
+            return false;
+        }
+    }
+    true
+}
+
+/// `xmlSecTransformIdsRegisterDisabled`: registers `id` without enabling it: a
+/// document reaches it only through a context that enables it. A klass that is
+/// enabled stays so.
+///
+/// # Safety
+/// As for [`xmlSecTransformIdsRegister`].
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecTransformIdsRegisterDisabled(
+    id: *const XmlSecTransformKlass,
+) -> c_int {
+    contain(-1, || {
+        let here = here!("xmlSecTransformIdsRegisterDisabled");
+        // SAFETY: by the caller's contract; the registries have fixed
+        // addresses.
+        unsafe {
+            if !registrable(id, here) {
+                return -1;
+            }
+            if registry::holds(xmlSecTransformIdsGet(), id) {
+                return 0;
+            }
+            // Marked first: a klass that is registered is never enabled by a
+            // failure to mark it.
+            let disabled = DISABLED_TRANSFORM_IDS.get();
+            let marked = !registry::holds(disabled, id);
+            if marked && xmlSecPtrListAdd(disabled, id.cast_mut().cast()) < 0 {
+                errors::internal(here, (*id).name.cast(), c"xmlSecPtrListAdd");
+                return -1;
+            }
+            if !add_registered(id, here) {
+                // The registry does not hold the refused klass, so its caller
+                // may release it: a mark left behind would disable whatever
+                // klass takes its address or its caller lists later. The
+                // refusal's report may have marked other klasses since, so
+                // the mark is found again. A failure to take it is reported
+                // and the registration has failed either way.
+                if marked {
+                    unmark_disabled(id, here);
+                }
+                return -1;
+            }
+        }
+        0
+    })
+}
+
+/// The registered klasses that are enabled, in the registry's order.
+///
+/// # Safety
+/// The registries are not changed while the klasses are read.
+pub(crate) unsafe fn enabled_ids() -> impl Iterator<Item = *const XmlSecTransformKlass> + Clone {
+    // SAFETY: by the caller's contract; the registries have fixed addresses.
+    let (all, disabled) = unsafe {
+        (
+            registry::items(xmlSecTransformIdsGet()),
+            registry::items(DISABLED_TRANSFORM_IDS.get()),
+        )
+    };
+    all.iter().copied().filter(|id| !disabled.contains(id))
+}
+
+/// `xmlSecTransformIdsIsEnabled`: 1 when `id` is registered and enabled, 0
+/// when not, -1 for null.
+///
+/// # Safety
+/// `id` is null or a klass.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecTransformIdsIsEnabled(
+    id: *const XmlSecTransformKlass,
+) -> c_int {
+    contain(-1, || {
         check!(
             !id.is_null(),
-            "xmlSecTransformIdsRegister",
+            "xmlSecTransformIdsIsEnabled",
             c"id != xmlSecTransformIdUnknown",
             -1
         );
-        // SAFETY: `id` is a klass.
-        let name = unsafe { (*id).name }.cast();
-        // A klass the registry holds is not stored again, as libxmlsec1
-        // does: the registry is never trimmed and lookups scan it.
-        // SAFETY: the registry has a fixed address; items are klasses.
-        match unsafe { xmlSecTransformIdListFind(xmlSecTransformIdsGet(), id) } {
-            1 => return 0,
-            found if found < 0 => {
-                errors::internal(
-                    here!("xmlSecTransformIdsRegister"),
-                    name,
-                    c"xmlSecTransformIdListFind",
-                );
-                return -1;
-            }
-            _ => {}
-        }
-        // SAFETY: as above.
-        if unsafe { xmlSecPtrListAdd(xmlSecTransformIdsGet(), id.cast_mut().cast()) } < 0 {
-            errors::internal(
-                here!("xmlSecTransformIdsRegister"),
-                name,
-                c"xmlSecPtrListAdd",
-            );
-            return -1;
-        }
-        0
+        // SAFETY: the registries have fixed addresses.
+        let enabled = unsafe {
+            !registry::holds(DISABLED_TRANSFORM_IDS.get(), id)
+                && registry::holds(xmlSecTransformIdsGet(), id)
+        };
+        c_int::from(enabled)
     })
 }
 

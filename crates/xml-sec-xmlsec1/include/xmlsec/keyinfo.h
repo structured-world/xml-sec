@@ -335,7 +335,10 @@ XMLSEC_EXPORT int xmlSecKeyInfoCtxSetCertsVerificationTime(xmlSecKeyInfoCtxPtr k
 XMLSEC_EXPORT int xmlSecKeyInfoCtxSetMaxX509DataChildren(xmlSecKeyInfoCtxPtr keyInfoCtx, xmlSecSize maxX509DataChildren);
 #endif /* ifndef XMLSEC_NO_X509 */
 #ifndef XMLSEC_NO_XMLENC
+XMLSEC_EXPORT int xmlSecKeyInfoCtxAddEncCtxEnabledTransform(xmlSecKeyInfoCtxPtr keyInfoCtx, xmlSecTransformId transformId);
+XMLSEC_EXPORT int xmlSecKeyInfoCtxClearEncCtxEnabledTransforms(xmlSecKeyInfoCtxPtr keyInfoCtx);
 XMLSEC_EXPORT xmlSecEncCtxPtr xmlSecKeyInfoCtxGetEncCtx(xmlSecKeyInfoCtxPtr keyInfoCtx);
+XMLSEC_EXPORT xmlSecTransformId* xmlSecKeyInfoCtxGetEncCtxEnabledTransforms(xmlSecKeyInfoCtxPtr keyInfoCtx);
 XMLSEC_EXPORT unsigned int xmlSecKeyInfoCtxGetEncCtxTransformCtxFlags(xmlSecKeyInfoCtxPtr keyInfoCtx);
 XMLSEC_EXPORT int xmlSecKeyInfoCtxGetMaxEncryptedKeyLevel(xmlSecKeyInfoCtxPtr keyInfoCtx);
 XMLSEC_EXPORT int xmlSecKeyInfoCtxSetEncCtxTransformCtxFlags(xmlSecKeyInfoCtxPtr keyInfoCtx, unsigned int encCtxTransformCtxFlags);

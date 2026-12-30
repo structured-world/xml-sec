@@ -1,4 +1,5 @@
-use super::{Case, Check, cases, check, compare, port};
+use super::{Case, Check, Outcome, cases, check, compare, port, refusal};
+use std::process::ExitStatus;
 
 /// The port renames each libxml2 tree call and each file read to the call
 /// of the library or of `port.h` with the same parameters, and puts
@@ -133,13 +134,69 @@ fn a_program_without_libxml2_is_refused() {
 /// difference even though every line reads the same.
 #[test]
 fn outputs_differing_only_in_a_final_newline_do_not_agree() {
-    assert!(compare("same-line", "<root/>\n", "<root/>\n").is_ok());
-    let error = compare("final-newline", "<root/>\n", "<root/>").expect_err("a difference");
+    let printed = |text: &str| Outcome::Printed(text.to_owned());
+    assert!(compare("same-line", &printed("<root/>\n"), &printed("<root/>\n")).is_ok());
+    let error = compare("final-newline", &printed("<root/>\n"), &printed("<root/>"))
+        .expect_err("a difference");
     assert!(
         error.message.contains("line endings or a final newline"),
         "{}",
         error.message
     );
+}
+
+/// The status of a program that exited with `code`.
+fn exited(code: u8) -> ExitStatus {
+    #[cfg(unix)]
+    return std::os::unix::process::ExitStatusExt::from_raw(i32::from(code) << 8);
+    #[cfg(windows)]
+    return std::os::windows::process::ExitStatusExt::from_raw(u32::from(code));
+}
+
+/// What a library that found the disabled transform `name` at `place` reports.
+fn report(place: &str, name: &str) -> String {
+    format!(
+        "func=xmlSecTransformNodeRead:file={place}:obj={name}:subj=unknown:error=35:transform is disabled:href=urn:{name}\n\
+         func=xmlSecDSigCtxSign:file={place}:obj=unknown:subj=unknown:error=1:xmlsec library function failed: \n\
+         Error: signature failed\n"
+    )
+}
+
+/// An example that reports a disabled transform and then crashes, or exits
+/// with another code than the oracle's, did not refuse as the oracle did.
+#[test]
+fn a_crash_after_the_report_is_no_refusal() {
+    let text = report("transforms.c:line=1", "rsa-sha1");
+    let refused = refusal(exited(1), &text).expect("a refusal");
+    let other = refusal(exited(3), &text).expect("a refusal");
+    assert!(compare("code", &refused, &other).is_err());
+    assert_eq!(refusal(exited(0), &text), None);
+    // SIGSEGV; Windows reports a crash as an exit code, compared above.
+    #[cfg(unix)]
+    assert_eq!(
+        refusal(std::os::unix::process::ExitStatusExt::from_raw(11), &text),
+        None
+    );
+}
+
+/// Two failures agree only over the same disabled transforms, wherever in its
+/// own source each library found them; a failure for another reason is none.
+#[test]
+fn refusals_agree_over_the_same_disabled_transform() {
+    let refused =
+        |place: &str, name: &str| refusal(exited(1), &report(place, name)).expect("a refusal");
+    let theirs = refused("transforms.c:line=1", "rsa-sha1");
+    assert!(compare("same", &theirs, &refused("ctx.rs:line=2", "rsa-sha1")).is_ok());
+    assert!(compare("other", &theirs, &refused("ctx.rs:line=2", "sha1")).is_err());
+    assert!(
+        compare(
+            "printed",
+            &theirs,
+            &Outcome::Printed("<root/>\n".to_owned())
+        )
+        .is_err()
+    );
+    assert_eq!(refusal(exited(1), "Error: signature failed\n"), None);
 }
 
 /// The shape of the donor's Makefile: targets, their recipe lines, a quoted

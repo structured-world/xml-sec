@@ -77,6 +77,9 @@ The product is built in two layers, and every change states which one it touches
    profiles and policy values. They decide no acceptance, parse no security structure
    themselves and keep no policy constant or private policy of their own. A behavior they
    need is added to the core first (Rust API, profile or policy field), then exposed.
+   The klasses a libxmlsec1 registry or context enables are part of that mapping: the
+   selection holds klasses, a caller's own without a core algorithm included, and only
+   takes some away. What it leaves is admitted or refused by the operation's policy.
 
 ## `no_std + alloc` Compatibility Gate (CRITICAL)
 

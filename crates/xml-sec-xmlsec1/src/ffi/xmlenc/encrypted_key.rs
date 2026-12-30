@@ -36,6 +36,7 @@ use super::super::transforms::{
 use super::super::tree::{XmlNode, nodes};
 use super::super::xmltree::{trimmed_content, xmlSecFindChild};
 use super::super::{contain, free};
+use super::kept;
 use super::key_source::{self, Candidate, Descriptor};
 use super::{
     MODE_ENCRYPTED_KEY, XmlSecEncCtx, process, xmlSecEncCtxCreate, xmlSecEncCtxDestroy,
@@ -194,6 +195,9 @@ unsafe fn clear_user_lists(ctx: *mut XmlSecKeyInfoCtx) {
         xmlSecPtrListEmpty(&raw mut (*ctx).enabled_key_data);
         xmlSecPtrListEmpty(&raw mut (*ctx).retrieval_method_ctx.enabled_transforms);
         xmlSecPtrListEmpty(&raw mut (*ctx).key_info_reference_ctx.enabled_transforms);
+        if !kept::enabled_transforms(ctx).is_empty() {
+            kept::clear_transforms(ctx);
+        }
     }
 }
 
@@ -274,6 +278,9 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxCreateEncCtx(ctx: *mut XmlSecKey
                     context.enc_ctx = std::ptr::null_mut();
                     return -1;
                 }
+            }
+            if !kept::apply(ctx, here) {
+                return -1;
             }
         }
         0
