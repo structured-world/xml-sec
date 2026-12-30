@@ -220,6 +220,25 @@ pub(crate) fn qualify(
             &["clippy", "--all-targets", "--", "-D", "warnings"],
         ),
         step("tests", "cargo", &["nextest", "run"]),
+        // Without `std` the engine compiles its ordered lookup tables instead of
+        // the hash tables, which no step with the default features reaches.
+        step(
+            "lints without default features",
+            "cargo",
+            &[
+                "clippy",
+                "--all-targets",
+                "--no-default-features",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        ),
+        step(
+            "tests without default features",
+            "cargo",
+            &["nextest", "run", "--no-default-features"],
+        ),
         step("documentation examples", "cargo", &["test", "--doc"]),
     ];
     steps.extend(EXAMPLES.map(|name| step(name, "cargo", &["run", "--example", name])));

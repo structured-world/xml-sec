@@ -248,6 +248,8 @@ fn everything_after_packaging_runs_in_the_unpacked_archive() {
             "cargo metadata --format-version 1 --all-features",
             "cargo clippy --all-targets -- -D warnings",
             "cargo nextest run",
+            "cargo clippy --all-targets --no-default-features -- -D warnings",
+            "cargo nextest run --no-default-features",
             "cargo test --doc",
             "cargo run --example resources",
             "cargo run --example transform",
@@ -263,7 +265,9 @@ fn a_failed_step_ends_the_qualification_with_its_status() {
         ("cargo package", 1),
         ("cargo metadata", 2),
         ("cargo nextest", 4),
-        ("rustup run", 9),
+        ("cargo clippy --all-targets --no-default-features", 5),
+        ("cargo nextest run --no-default-features", 6),
+        ("rustup run", 11),
     ] {
         let mut recorder = Recorder::new(Some(fail), metadata(&Value::Null));
         assert_eq!(qualified(&mut recorder).unwrap_err().code, 37, "{fail}");

@@ -85,7 +85,9 @@ command copies the tracked sources, examples, contract tests and notices into
 there. Everything after that works on the unpacked archive: its dependency graph
 must come from the registry and hold no other package of this repository, its
 lints, unit and contract tests, documentation examples and example programs must
-pass, and the contract tests also run on the toolchain its `rust-version` names.
+pass. The lints and tests run again without default features, where the engine
+uses ordered lookup tables instead of hash tables, and the contract tests also run
+on the toolchain its `rust-version` names.
 The oracle corpus and the tests that read it stay in the repository. The command
 publishes nothing.
 
