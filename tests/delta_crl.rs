@@ -293,6 +293,55 @@ fn delta_without_a_complete_list_is_refused() {
     );
 }
 
+/// Another key of `root`, certified by it under `serial`.
+fn further_key(root: &Issuer, serial: u64) -> Issuer {
+    let mut params = CertificateParams::new(Vec::new()).unwrap();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "delta root");
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    params.serial_number = Some(SerialNumber::from(serial));
+    CertifiedIssuer::signed_by(params, KeyPair::generate().unwrap(), root).unwrap()
+}
+
+#[test]
+fn lists_of_a_signer_in_dispute_are_evaluated_like_any_other() {
+    // Two further keys of the CA revoke each other, so either may still speak
+    // for it. What its lists would refuse were it valid is refused, which is
+    // more than the certificates they name: an unusable list may hide one.
+    let root = root_named("delta root");
+    let (first, second) = (further_key(&root, 0x61), further_key(&root, 0x62));
+    let other = entry(0x62, None);
+    let hold = || entry(LEAF_SERIAL, Some(RevocationReason::CertificateHold));
+    let removal = || entry(LEAF_SERIAL, Some(RevocationReason::RemoveFromCrl));
+    let complete = list(&first, 3, current(), vec![other.clone()]);
+    let on_hold = list(&first, 3, current(), vec![other, hold()]);
+    let partial = extended(&first, &complete, [reasons_scope(Reasons::KeyCompromise)]);
+    let answer = list(&second, 3, current(), vec![entry(0x61, None)]);
+    let under = |lists: &[&Vec<u8>]| {
+        let mut info = leaf_chain(&root, lists.iter().copied().cloned().collect());
+        info.crls.push(answer.clone());
+        info.certificates
+            .extend([first.der().to_vec(), second.der().to_vec()]);
+        verify(&info, &root)
+    };
+    let refused = Err(X509ChainError::InvalidCrl(0));
+    let update = |base, window, revoked| delta(&first, u64::from(base) + 1, base, window, revoked);
+
+    assert_eq!(under(&[&complete]), Ok(()));
+    assert_eq!(under(&[&on_hold]), refused);
+    assert_eq!(under(&[&partial]), refused, "some reasons only");
+    let bound = |revoked| update(3, current(), revoked);
+    assert_eq!(under(&[&complete, &bound(Vec::new())]), Ok(()));
+    assert_eq!(under(&[&complete, &bound(vec![hold()])]), refused);
+    assert_eq!(under(&[&on_hold, &bound(vec![removal()])]), Ok(()));
+    let expired = update(3, expired(), Vec::new());
+    assert_eq!(under(&[&complete, &expired]), refused, "expired delta");
+    let unbound = update(5, current(), Vec::new());
+    assert_eq!(under(&[&complete, &unbound]), refused, "unbound delta");
+}
+
 #[test]
 fn delta_that_cannot_bind_its_complete_list_is_refused() {
     // RFC 5280 5.2.4: baseCRLNumber <= complete number < delta number.

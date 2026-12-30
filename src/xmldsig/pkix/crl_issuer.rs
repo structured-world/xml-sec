@@ -138,10 +138,10 @@ impl VouchedIssuer<'_> {
 /// A supplied list with the key that signed it.
 pub(super) struct CrlProof<'r, 'a> {
     pub(super) list: Authenticated<'r, 'a>,
-    /// Another list revokes the signer, and that list stands only if this one
-    /// does not. A certificate this list names is then neither revoked nor
-    /// cleared.
-    pub(super) disputed: bool,
+    /// The signer's certificate when another list revokes the signer, and that
+    /// list stands only if this one does not. What this list says then neither
+    /// revokes nor clears a certificate.
+    pub(super) disputed: Option<&'a Certificate<'a>>,
 }
 
 /// The answer of the path's own issuer about one CRL.
@@ -199,7 +199,7 @@ impl<'a> CrlAuthority<'_, 'a> {
             PathIssuerAnswer::Authenticated(list) => {
                 return Ok(Some(CrlProof {
                     list,
-                    disputed: false,
+                    disputed: None,
                 }));
             }
             PathIssuerAnswer::NotItsOwn(refusal) => refusal,
@@ -304,7 +304,7 @@ impl<'a> CrlAuthority<'_, 'a> {
                 (Some(KeyUnderCheck::Outer), Some(list)) => {
                     return Ok(OtherIssuerAnswer::Authenticated(CrlProof {
                         list,
-                        disputed: true,
+                        disputed: Some(candidate),
                     }));
                 }
             }
@@ -319,7 +319,10 @@ impl<'a> CrlAuthority<'_, 'a> {
             };
             match self.check_signature(crl, candidate, key, &strict) {
                 Ok(Authentication::Authenticated(list)) => {
-                    let proof = CrlProof { list, disputed };
+                    let proof = CrlProof {
+                        list,
+                        disputed: disputed.then_some(candidate),
+                    };
                     if !disputed {
                         return Ok(OtherIssuerAnswer::Authenticated(proof));
                     }
@@ -364,7 +367,7 @@ impl<'a> CrlAuthority<'_, 'a> {
         Ok(None)
     }
 
-    fn same_key(
+    pub(super) fn same_key(
         &self,
         left: &Certificate<'_>,
         right: &Certificate<'_>,

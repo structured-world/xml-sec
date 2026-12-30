@@ -766,8 +766,9 @@ same name with the same key (RFC 5280 section 6.3.3 (f)). `KeyTrustPolicy::crl_i
 configured anchor instead; the libxmlsec1-compatible profiles select that. The supplied CRLs apply to
 the CRL issuer's path too: a revoked key authenticates no CRL, and a CRL whose issuer's status cannot be
 established refuses the path. A CRL is no evidence about the key that signed it. When CRL signers revoke
-each other, neither CRL is passed over: a certificate one of them lists is refused. A CRL that none of
-the certificates signed is passed over.
+each other, neither signer's CRLs are passed over: what they would refuse were their signer valid is
+refused, a certificate they list as well as an expired CRL or a delta CRL without its complete CRL. A
+CRL that none of the certificates signed is passed over.
 A delta CRL is evaluated together with the complete CRL it binds to under RFC 5280 section 5.2.4:
 same issuer, key and scope, a critical `deltaCRLIndicator`, and a complete CRL number from
 `BaseCRLNumber` up to but excluding the delta's own. The newest bound delta decides, and its

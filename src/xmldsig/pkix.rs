@@ -600,8 +600,9 @@ pub(crate) fn verify_crls<'a>(
 /// conclusively revoke.
 enum RevocationStanding {
     Clear,
-    /// The list at this index names a certificate of the path, and whether its
-    /// signer is itself revoked cannot be told.
+    /// The lists of one signer, the first of them at this index, do not clear a
+    /// certificate of the path, and whether the signer is itself revoked cannot
+    /// be told.
     Disputed(usize),
 }
 
@@ -652,12 +653,8 @@ fn check_certificate_revocation<'a>(
         session,
         ..
     } = authority;
-    let execution = session.memory();
-    let now = options.verification_time.into();
-    let issuer = path[position + 1];
     let target = path[position];
-    let mut reasons = structured_pkix::crl::Reasons::NONE;
-    let lists = authenticated_crls(crls, issuer, issuer_key, position, authority)?;
+    let lists = authenticated_crls(crls, path[position + 1], issuer_key, position, authority)?;
     // An issuing certificate under the chain model answers for the
     // issuance of the certificate below it.
     let issuance = match (options.validity_model, position.checked_sub(1)) {
@@ -666,15 +663,52 @@ fn check_certificate_revocation<'a>(
         }
         _ => None,
     };
-    for list in lists.iter().filter(|list| !list.disputed && !list.delta) {
+    let context = CrlContext {
+        utc: options.utc_facts.as_ref(),
+        now: options.verification_time.into(),
+        position,
+        issued: issuance,
+    };
+    let none = structured_pkix::crl::Reasons::NONE;
+    let settled = evaluate_lists(&lists, None, none, target, context, session)?;
+    // Each signer in dispute is either valid, and its lists count beside the
+    // settled ones, or revoked, and they do not. The settled lists alone accept
+    // the certificate, so it stands if it does with the signer's lists as well.
+    // Signers in dispute are never taken together: not all of them are valid.
+    for (index, list) in lists.iter().enumerate() {
+        if list.disputed_group != Some(index) {
+            continue;
+        }
+        match evaluate_lists(&lists, Some(index), settled, target, context, session) {
+            Ok(_) => {}
+            Err(error @ X509ChainError::MissingUtcFacts) => return Err(error),
+            Err(error) if error.is_execution_failure() => return Err(error),
+            Err(_) => return Ok(RevocationStanding::Disputed(list.index)),
+        }
+    }
+    Ok(RevocationStanding::Clear)
+}
+
+/// The reasons for which the lists of one `group` (see
+/// [`AuthenticatedCrl::disputed_group`]) establish that `target` is not
+/// revoked, beside those already `covered`. A revocation, an unusable list and
+/// incomplete coverage are errors.
+fn evaluate_lists<'a>(
+    lists: &[AuthenticatedCrl<'_, 'a>],
+    group: Option<usize>,
+    covered: structured_pkix::crl::Reasons,
+    target: &'a Certificate<'a>,
+    context: CrlContext<'_>,
+    session: &CertificateSession,
+) -> Result<structured_pkix::crl::Reasons, X509ChainError> {
+    let mut reasons = covered;
+    let members = || lists.iter().filter(|list| list.disputed_group == group);
+    for list in members().filter(|list| !list.delta) {
         let evaluation = CrlEvaluation {
-            utc: options.utc_facts.as_ref(),
-            now,
+            context,
             index: list.index,
-            position,
-            issued: issuance,
         };
-        let covered = match newest_delta(list, &lists, session)? {
+        let covered = match newest_delta(list, lists, session)? {
             Some((delta, pair)) => delta_reasons(pair, target, delta, evaluation, session)?,
             None => crl_reasons(&list.proof, target, evaluation, session)?,
         };
@@ -687,15 +721,12 @@ fn check_certificate_revocation<'a>(
         // https://www.rfc-editor.org/rfc/rfc5280#section-6.3.3
         reasons = reasons.union(covered);
     }
-    for list in lists
-        .iter()
-        .filter(|list| !list.disputed && list.delta && !list.bound.get())
-    {
+    for list in members().filter(|list| list.delta && !list.bound.get()) {
         // A delta alone lists changes, not status (RFC 5280 §5.2.4), and it
         // may carry a revocation, so an applicable unbound one fails closed.
         let scope = list
             .proof
-            .scope(target, execution)
+            .scope(target, session.memory())
             .map_err(|error| session.error(error))?;
         if matches!(scope, structured_pkix::crl::ScopeOutcome::Applicable(_)) {
             return Err(X509ChainError::InvalidCrl(list.index));
@@ -704,41 +735,9 @@ fn check_certificate_revocation<'a>(
     // The existing policy validates supplied applicable lists, rather than
     // requiring callers to provide a list for every path certificate.
     if !reasons.is_empty() && !reasons.is_complete() {
-        return Err(X509ChainError::IncompleteCrlCoverage(position));
+        return Err(X509ChainError::IncompleteCrlCoverage(context.position));
     }
-    Ok(match disputed_entry(&lists, target, session)? {
-        Some(index) => RevocationStanding::Disputed(index),
-        None => RevocationStanding::Clear,
-    })
-}
-
-/// The source index of a disputed list that names `target`. Such a list is
-/// consulted only for what it would revoke: it cannot clear a certificate, so
-/// its freshness and reason coverage do not matter.
-fn disputed_entry<'a>(
-    lists: &[AuthenticatedCrl<'_, 'a>],
-    target: &'a Certificate<'a>,
-    session: &CertificateSession,
-) -> Result<Option<usize>, X509ChainError> {
-    use structured_pkix::crl::{EntryLookup, ScopeOutcome};
-    let execution = session.memory();
-    for list in lists.iter().filter(|list| list.disputed) {
-        let entry = list
-            .proof
-            .entry(target, execution)
-            .map_err(|error| session.error(error))?;
-        if matches!(entry, EntryLookup::Absent) {
-            continue;
-        }
-        let scope = list
-            .proof
-            .scope(target, execution)
-            .map_err(|error| session.error(error))?;
-        if matches!(scope, ScopeOutcome::Applicable(_)) {
-            return Ok(Some(list.index));
-        }
-    }
-    Ok(None)
+    Ok(reasons)
 }
 
 /// One supplied list authenticated by the selected issuer key.
@@ -747,7 +746,10 @@ struct AuthenticatedCrl<'r, 'a> {
     index: usize,
     proof: structured_pkix::crl::Authenticated<'r, 'a>,
     /// See [`CrlProof::disputed`].
-    disputed: bool,
+    disputed: Option<&'a Certificate<'a>>,
+    /// For a disputed list, the place in the pool of the first list signed with
+    /// the same key: the lists of one signer stand or fall together.
+    disputed_group: Option<usize>,
     delta: bool,
     /// A delta bound to some complete list of this issuer.
     bound: Cell<bool>,
@@ -765,7 +767,7 @@ fn authenticated_crls<'r, 'a>(
 ) -> Result<OwnedVec<AuthenticatedCrl<'r, 'a>>, X509ChainError> {
     let session = authority.session;
     let execution = session.memory();
-    let mut lists = execution.vector();
+    let mut lists = execution.vector::<AuthenticatedCrl<'r, 'a>>();
     for (index, crl) in crls.iter().enumerate() {
         if !crl
             .tbs()
@@ -789,11 +791,25 @@ fn authenticated_crls<'r, 'a>(
             .get(structured_pkix::oid::DELTA_CRL_INDICATOR, execution)
             .map_err(|error| session.error(error))?
             .is_some();
+        let mut disputed_group = None;
+        if let Some(signer) = disputed {
+            let mut first = lists.len();
+            for (place, list) in lists.iter().enumerate() {
+                if let Some(earlier) = list.disputed
+                    && authority.same_key(earlier, signer)?
+                {
+                    first = place;
+                    break;
+                }
+            }
+            disputed_group = Some(first);
+        }
         lists
             .try_push(AuthenticatedCrl {
                 index,
                 proof,
                 disputed,
+                disputed_group,
                 delta,
                 bound: Cell::new(false),
             })
@@ -817,7 +833,10 @@ fn newest_delta<'b, 'r, 'a>(
 ) -> Result<Option<(usize, structured_pkix::crl::BoundDelta<'b, 'r, 'a>)>, X509ChainError> {
     use structured_pkix::crl::DeltaBinding;
     let mut newest: Option<(usize, structured_pkix::crl::BoundDelta<'b, 'r, 'a>)> = None;
-    for candidate in lists.iter().filter(|list| !list.disputed && list.delta) {
+    for candidate in lists
+        .iter()
+        .filter(|list| list.disputed_group == base.disputed_group && list.delta)
+    {
         let binding = base
             .proof
             .bind_delta(&candidate.proof, session.memory())
@@ -893,16 +912,22 @@ fn crl_key_identifier_match(
     })
 }
 
-/// The operation facts one authenticated CRL is evaluated under.
+/// The operation facts the CRLs about one certificate are evaluated under.
 #[derive(Clone, Copy)]
-struct CrlEvaluation<'u> {
+struct CrlContext<'u> {
     utc: Option<&'u structured_pkix::temporal::LeapTable<'u>>,
     now: structured_pkix::temporal::Reading,
-    index: usize,
     position: usize,
-    /// Under the chain model, when the issuer this list speaks for issued its
+    /// Under the chain model, when the issuer these lists speak for issued its
     /// subordinate in the path.
     issued: Option<crate::policy::Instant>,
+}
+
+/// The evaluation of the authenticated CRL at `index`.
+#[derive(Clone, Copy)]
+struct CrlEvaluation<'u> {
+    context: CrlContext<'u>,
+    index: usize,
 }
 
 /// The caller's UTC history, a fact and no implicit clock/table default: `None`
@@ -914,8 +939,8 @@ fn required_utc<'u, 'a>(
     session: &CertificateSession,
 ) -> Result<Option<&'u structured_pkix::temporal::LeapTable<'u>>, X509ChainError> {
     use structured_pkix::crl::ScopeOutcome;
-    if evaluation.utc.is_some() {
-        return Ok(evaluation.utc);
+    if evaluation.context.utc.is_some() {
+        return Ok(evaluation.context.utc);
     }
     match proof
         .scope(target, session.memory())
@@ -943,7 +968,7 @@ fn crl_reasons<'a>(
         .evaluate(
             target,
             &Evaluation {
-                now: evaluation.now,
+                now: evaluation.context.now,
                 utc,
                 execution,
                 origin: SourceOrigin::Cached,
@@ -987,7 +1012,7 @@ fn delta_reasons<'a>(
         .evaluate(
             target,
             &Evaluation {
-                now: evaluation.now,
+                now: evaluation.context.now,
                 utc,
                 execution,
                 origin: SourceOrigin::Cached,
@@ -1064,10 +1089,10 @@ fn validate_delta_entry(
             entry,
             source(origin),
             RevocationCheck {
-                now: evaluation.now,
+                now: evaluation.context.now,
                 utc,
-                position: evaluation.position,
-                issued: evaluation.issued,
+                position: evaluation.context.position,
+                issued: evaluation.context.issued,
             },
             session,
         ),
@@ -1171,10 +1196,10 @@ fn validate_complete_crl(
                 entry,
                 index,
                 RevocationCheck {
-                    now: evaluation.now,
+                    now: evaluation.context.now,
                     utc,
-                    position: evaluation.position,
-                    issued: evaluation.issued,
+                    position: evaluation.context.position,
+                    issued: evaluation.context.issued,
                 },
                 session,
             )?;
