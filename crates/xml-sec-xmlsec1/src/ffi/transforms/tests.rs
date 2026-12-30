@@ -208,6 +208,109 @@ fn a_klass_is_registered_once() {
     }
 }
 
+#[test]
+fn a_disabled_transform_is_used_only_by_a_context_that_enables_it() {
+    use super::{
+        XmlSecTransformKlass, xmlSecTransformIdsIsEnabled, xmlSecTransformIdsRegister,
+        xmlSecTransformIdsRegisterDisabled,
+    };
+    use crate::ffi::accessors::{
+        xmlSecTransformCtxEnabledTransformsAdd, xmlSecTransformIdsGetEnabled,
+    };
+    use crate::ffi::registry::tests::{names, record_reports, reports};
+    record_reports();
+    // SAFETY: the registry and the context are this test's alone; the klass
+    // is leaked, as a registered one must outlive its registration.
+    unsafe {
+        assert_eq!(xmlSecTransformIdsInit(), 0);
+        let klass: *const XmlSecTransformKlass = Box::leak(Box::new(XmlSecTransformKlass {
+            name: c"added".as_ptr().cast(),
+            href: c"urn:added".as_ptr().cast(),
+            ..*base64()
+        }));
+        let enabled = || {
+            let listed = names(xmlSecTransformIdsGetEnabled(), |klass| klass.name);
+            (
+                xmlSecTransformIdsIsEnabled(klass),
+                listed.iter().any(|name| name == "added"),
+            )
+        };
+        let ctx = xmlSecTransformCtxCreate();
+        let href = c"urn:added".as_ptr().cast();
+        let here = crate::ffi::errors::here!("test");
+        let used = move || !super::ctx::enabled_klass(href, (*klass).usage, ctx, here).is_null();
+        assert_eq!(enabled(), (0, false), "not registered");
+        assert!(!used());
+        assert_eq!(
+            reports(),
+            ["test||xmlSecTransformIdsFindByHref|1|href=urn:added"]
+        );
+
+        let size = xmlSecPtrListGetSize(xmlSecTransformIdsGet());
+        for _ in 0..2 {
+            assert_eq!(xmlSecTransformIdsRegisterDisabled(klass), 0);
+            assert_eq!(xmlSecPtrListGetSize(xmlSecTransformIdsGet()), size + 1);
+            assert_eq!(enabled(), (0, false), "registered disabled");
+        }
+        assert!(!used());
+        assert_eq!(
+            reports(),
+            [format!(
+                "test|added||{}|href=urn:added",
+                crate::ffi::errors::R_TRANSFORM_DISABLED
+            )]
+        );
+        assert_eq!(xmlSecTransformCtxEnabledTransformsAdd(ctx, klass), 0);
+        assert!(used());
+        crate::ffi::list::xmlSecPtrListEmpty(&raw mut (*ctx).enabled_transforms);
+
+        assert_eq!(xmlSecTransformIdsRegister(klass), 0);
+        assert_eq!(enabled(), (1, true));
+        assert!(used());
+        // Registering an enabled klass as disabled does not take it away.
+        assert_eq!(xmlSecTransformIdsRegisterDisabled(klass), 0);
+        assert_eq!(enabled(), (1, true));
+        assert_eq!(xmlSecPtrListGetSize(xmlSecTransformIdsGet()), size + 1);
+        xmlSecTransformCtxDestroy(ctx);
+
+        assert_eq!(xmlSecTransformIdsIsEnabled(std::ptr::null()), -1);
+        assert_eq!(xmlSecTransformIdsRegisterDisabled(std::ptr::null()), -1);
+    }
+}
+
+#[test]
+fn a_klass_the_registry_cannot_describe_is_refused() {
+    use super::XmlSecTransformKlass;
+    crate::ffi::tests::own_process();
+    // SAFETY: the registry is this test's alone; the klasses are refused
+    // before they are kept.
+    unsafe {
+        assert_eq!(xmlSecTransformIdsInit(), 0);
+        let size = xmlSecPtrListGetSize(xmlSecTransformIdsGet());
+        for klass in [
+            XmlSecTransformKlass {
+                klass_size: size_of::<XmlSecTransformKlass>() - 1,
+                ..*mem_buf()
+            },
+            XmlSecTransformKlass {
+                obj_size: size_of::<super::XmlSecTransform>() - 1,
+                ..*mem_buf()
+            },
+            XmlSecTransformKlass {
+                name: std::ptr::null(),
+                ..*mem_buf()
+            },
+        ] {
+            assert_eq!(super::xmlSecTransformIdsRegister(&raw const klass), -1);
+            assert_eq!(
+                super::xmlSecTransformIdsRegisterDisabled(&raw const klass),
+                -1
+            );
+        }
+        assert_eq!(xmlSecPtrListGetSize(xmlSecTransformIdsGet()), size);
+    }
+}
+
 /// The registry holds libxmlsec1's defaults in its order, and lookups by
 /// href and name respect the usage mask.
 #[test]
@@ -234,6 +337,7 @@ fn registry_holds_the_defaults_in_order() {
                 "xpath2",
                 "xpointer",
                 "xpointer-legacy",
+                "Visa3DHackTransform",
                 "relationship",
                 "xslt",
             ]
@@ -804,6 +908,7 @@ fn base64_input_is_bounded_per_run() {
 /// it out, selected while the list is empty or names it.
 #[test]
 fn a_fragment_needs_the_xpointer_transform_enabled() {
+    crate::ffi::tests::own_process();
     let xml = b"<r/>";
     // SAFETY: the document and contexts are used while live.
     unsafe {
@@ -828,6 +933,10 @@ fn a_fragment_needs_the_xpointer_transform_enabled() {
             xmlSecTransformCtxDestroy(ctx);
             status
         };
+        // A context without a list of its own takes the registry's, where the
+        // transform is only once the registry is filled.
+        assert_eq!(set(&[]), -1);
+        assert_eq!(xmlSecTransformIdsInit(), 0);
         assert_eq!(set(&[]), 0);
         assert_eq!(set(&[super::xpath::xpointer()]), 0);
         assert_eq!(set(&[super::xpath::xpath()]), -1);
@@ -891,6 +1000,8 @@ fn supplied_bytes_stay_reserved_until_read() {
 /// an `XPointer` shorthand cannot name, still select.
 #[test]
 fn bare_fragment_cannot_break_out_of_the_id_literal() {
+    crate::ffi::tests::own_process();
+    crate::ffi::registry::tests::start();
     let xml = b"<r/>";
     // SAFETY: the document and contexts are used while live.
     unsafe {

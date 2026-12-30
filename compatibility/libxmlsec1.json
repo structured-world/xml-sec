@@ -222,6 +222,11 @@
       "rationale": "The built-in provider table has no klass of this kind, so its getter reports libxmlsec1's missing-method error and returns null: no provider implements GOST.",
       "evidence": "c-library-surface"
     },
+    "planned-cli-commands": {
+      "outcome": "planned",
+      "rationale": "No release has this command yet; the xmlsec1 command of this project follows the newest release and refuses it as unknown.",
+      "evidence": "native-cli-tests"
+    },
     "planned-cli-options": {
       "outcome": "planned",
       "rationale": "No command implements this libxmlsec1 option yet; the command refuses it, as not applicable when it parses the name, as unsupported otherwise.",
@@ -277,7 +282,7 @@
     "master-command-options": {
       "only_in": "master",
       "followed": false,
-      "rationale": "An option master added to its command; the xmlsec1 command of this project follows the newest release."
+      "rationale": "A command or option master added to its command-line tool; the xmlsec1 command of this project follows the newest release."
     },
     "master-private-surface": {
       "only_in": "master",
@@ -302,7 +307,7 @@
     "release-command-options": {
       "only_in": "release",
       "followed": true,
-      "rationale": "An option master removed from its command; the xmlsec1 command of this project follows the newest release, which has it."
+      "rationale": "A command or option master removed from its command-line tool; the xmlsec1 command of this project follows the newest release, which has it."
     },
     "release-public-surface": {
       "only_in": "release",
@@ -24649,6 +24654,24 @@
     },
     {
       "kind": "cli-command",
+      "name": "--check-enabled-key-data",
+      "source": "apps/xmlsec.c",
+      "detail": "if((strcmp(cmd, \"check-enabled-key-data\") == 0) || (strcmp(cmd, \"--check-enabled-key-data\") == 0)) {",
+      "only_in": "master",
+      "classification": "planned-cli-commands",
+      "divergence": "master-command-options"
+    },
+    {
+      "kind": "cli-command",
+      "name": "--check-enabled-transforms",
+      "source": "apps/xmlsec.c",
+      "detail": "if((strcmp(cmd, \"check-enabled-transforms\") == 0) || (strcmp(cmd, \"--check-enabled-transforms\") == 0)) {",
+      "only_in": "master",
+      "classification": "planned-cli-commands",
+      "divergence": "master-command-options"
+    },
+    {
+      "kind": "cli-command",
       "name": "--check-key-data",
       "source": "apps/xmlsec.c",
       "detail": "if((strcmp(cmd, \"check-key-data\") == 0) || (strcmp(cmd, \"--check-key-data\") == 0)) {",
@@ -24694,7 +24717,27 @@
       "name": "--keys",
       "source": "apps/xmlsec.c",
       "detail": "if((strcmp(cmd, \"keys\") == 0) || (strcmp(cmd, \"--keys\") == 0)) {",
-      "classification": "native-cli-commands"
+      "only_in": "release",
+      "classification": "native-cli-commands",
+      "divergence": "release-command-options"
+    },
+    {
+      "kind": "cli-command",
+      "name": "--list-enabled-key-data",
+      "source": "apps/xmlsec.c",
+      "detail": "if((strcmp(cmd, \"list-enabled-key-data\") == 0) || (strcmp(cmd, \"--list-enabled-key-data\") == 0)) {",
+      "only_in": "master",
+      "classification": "planned-cli-commands",
+      "divergence": "master-command-options"
+    },
+    {
+      "kind": "cli-command",
+      "name": "--list-enabled-transforms",
+      "source": "apps/xmlsec.c",
+      "detail": "if((strcmp(cmd, \"list-enabled-transforms\") == 0) || (strcmp(cmd, \"--list-enabled-transforms\") == 0)) {",
+      "only_in": "master",
+      "classification": "planned-cli-commands",
+      "divergence": "master-command-options"
     },
     {
       "kind": "cli-command",
@@ -24730,6 +24773,24 @@
       "source": "apps/xmlsec.c",
       "detail": "if((strcmp(cmd, \"version\") == 0) || (strcmp(cmd, \"--version\") == 0)) {",
       "classification": "native-cli-commands"
+    },
+    {
+      "kind": "cli-command",
+      "name": "check-enabled-key-data",
+      "source": "apps/xmlsec.c",
+      "detail": "if((strcmp(cmd, \"check-enabled-key-data\") == 0) || (strcmp(cmd, \"--check-enabled-key-data\") == 0)) {",
+      "only_in": "master",
+      "classification": "planned-cli-commands",
+      "divergence": "master-command-options"
+    },
+    {
+      "kind": "cli-command",
+      "name": "check-enabled-transforms",
+      "source": "apps/xmlsec.c",
+      "detail": "if((strcmp(cmd, \"check-enabled-transforms\") == 0) || (strcmp(cmd, \"--check-enabled-transforms\") == 0)) {",
+      "only_in": "master",
+      "classification": "planned-cli-commands",
+      "divergence": "master-command-options"
     },
     {
       "kind": "cli-command",
@@ -24778,7 +24839,27 @@
       "name": "keys",
       "source": "apps/xmlsec.c",
       "detail": "if((strcmp(cmd, \"keys\") == 0) || (strcmp(cmd, \"--keys\") == 0)) {",
-      "classification": "native-cli-commands"
+      "only_in": "release",
+      "classification": "native-cli-commands",
+      "divergence": "release-command-options"
+    },
+    {
+      "kind": "cli-command",
+      "name": "list-enabled-key-data",
+      "source": "apps/xmlsec.c",
+      "detail": "if((strcmp(cmd, \"list-enabled-key-data\") == 0) || (strcmp(cmd, \"--list-enabled-key-data\") == 0)) {",
+      "only_in": "master",
+      "classification": "planned-cli-commands",
+      "divergence": "master-command-options"
+    },
+    {
+      "kind": "cli-command",
+      "name": "list-enabled-transforms",
+      "source": "apps/xmlsec.c",
+      "detail": "if((strcmp(cmd, \"list-enabled-transforms\") == 0) || (strcmp(cmd, \"--list-enabled-transforms\") == 0)) {",
+      "only_in": "master",
+      "classification": "planned-cli-commands",
+      "divergence": "master-command-options"
     },
     {
       "kind": "cli-command",
@@ -24981,10 +25062,28 @@
     },
     {
       "kind": "cli-option",
+      "name": "--enabled-enc-transforms",
+      "source": "apps/xmlsec.c",
+      "detail": "static xmlSecAppCmdLineParam enabledEncTransformsParam = { xmlSecAppCmdLineTopicKeysMngr, \"--enabled-enc-transforms\", NULL, \"--enabled-enc-transforms <list>\" \"\\n\\tcomma-separated list of transforms to enable for <EncryptionMethod>,\" \"\\n\\t<AgreementMethod> and <KeyDerivationMethod> elements inside <dsig:KeyInfo/>\" \"\\n\\t(<EncryptedKey/>, <DerivedKey/> and <AgreementMethod/>). When set, only\" \"\\n\\tthe listed transforms are enabled for those methods; by default, all\" \"\\n\\tglobally enabled transforms are used.\" \"\\n\\tUse \\\"--list-transforms\\\" to view transform names.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
+      "only_in": "master",
+      "classification": "planned-cli-options",
+      "divergence": "master-command-options"
+    },
+    {
+      "kind": "cli-option",
       "name": "--enabled-key-data",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledKeyDataParam = { xmlSecAppCmdLineTopicKeysMngr, \"--enabled-key-data\", NULL, \"--enabled-key-data <list>\" \"\\n\\tcomma-separated list of key-data types to enable.\" \"\\n\\tExample:\" \"\\n\\t  rsa,key-value,x509  -> populates <RSAKeyValue> and keeps <X509Data>\" \"\\n\\t                         when <KeyValue/> and <X509Data/> placeholders\" \"\\n\\t                         are present in the template.\" \"\\n\\tUse \\\"--list-key-data\\\" to view the full list of registered key data klasses.\" \"\\n\\tBy default, all registered key data are enabled.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "classification": "native-cli-behavior-options"
+    },
+    {
+      "kind": "cli-option",
+      "name": "--enabled-key-info-reference-transforms",
+      "source": "apps/xmlsec.c",
+      "detail": "static xmlSecAppCmdLineParam enabledKeyInfoReferenceTransformsParam = { xmlSecAppCmdLineTopicKeysMngr, \"--enabled-key-info-reference-transforms\", NULL, \"--enabled-key-info-reference-transforms <list>\" \"\\n\\tcomma-separated list of transforms to enable for <dsig:Transform/>\" \"\\n\\telements inside the <dsig:Transforms/> child of <dsig11:KeyInfoReference/>.\" \"\\n\\tWhen set, only the listed transforms are enabled for the KeyInfoReference\" \"\\n\\ttransform chain; by default, all globally enabled transforms are used.\" \"\\n\\tUse \\\"--list-transforms\\\" to view transform names.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
+      "only_in": "master",
+      "classification": "planned-cli-options",
+      "divergence": "master-command-options"
     },
     {
       "kind": "cli-option",
@@ -24999,6 +25098,15 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledRefUrisParam = { xmlSecAppCmdLineTopicDSigCommon, \"--enabled-reference-uris\", NULL, \"--enabled-reference-uris <list>\" \"\\n\\tcomma separated list of the following values:\" \"\\n\\t\\\"empty\\\", \\\"same-doc\\\", \\\"local\\\", \\\"remote\\\", \\\"any\\\" to restrict possible URI\" \"\\n\\tattribute values for the <dsig:Reference> element\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "classification": "native-cli-behavior-options"
+    },
+    {
+      "kind": "cli-option",
+      "name": "--enabled-retrieval-method-transforms",
+      "source": "apps/xmlsec.c",
+      "detail": "static xmlSecAppCmdLineParam enabledRetrievalMethodTransformsParam = { xmlSecAppCmdLineTopicKeysMngr, \"--enabled-retrieval-method-transforms\", NULL, \"--enabled-retrieval-method-transforms <list>\" \"\\n\\tcomma-separated list of transforms to enable for <dsig:Transform/>\" \"\\n\\telements inside the <dsig:Transforms/> child of <dsig:RetrievalMethod/>.\" \"\\n\\tWhen set, only the listed transforms are enabled for the RetrievalMethod\" \"\\n\\ttransform chain; by default, all globally enabled transforms are used.\" \"\\n\\tUse \\\"--list-transforms\\\" to view transform names.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
+      "only_in": "master",
+      "classification": "planned-cli-options",
+      "divergence": "master-command-options"
     },
     {
       "kind": "cli-option",
@@ -25075,7 +25183,9 @@
       "name": "--keys-file",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam keysFileParam = { xmlSecAppCmdLineTopicKeysMngr, \"--keys-file\", \"-k\", \"--keys-file <file>\" \"\\n\\tload keys from XML file\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
-      "classification": "native-cli-provider-options"
+      "only_in": "release",
+      "classification": "native-cli-provider-options",
+      "divergence": "release-command-options"
     },
     {
       "kind": "cli-option",
@@ -29952,6 +30062,18 @@
     },
     {
       "kind": "export-function",
+      "name": "xmlSecKeyDataIdsIsEnabled",
+      "source": "include/xmlsec/keysdata.h",
+      "detail": "XMLSEC_EXPORT int xmlSecKeyDataIdsIsEnabled(xmlSecKeyDataId id);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYSDATA_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "export-function",
       "name": "xmlSecKeyDataIdsRegister",
       "source": "include/xmlsec/keysdata.h",
       "detail": "XMLSEC_EXPORT int xmlSecKeyDataIdsRegister(xmlSecKeyDataId id);",
@@ -30506,11 +30628,37 @@
     },
     {
       "kind": "export-function",
+      "name": "xmlSecKeyInfoCtxAddEncCtxEnabledTransform",
+      "source": "include/xmlsec/keyinfo.h",
+      "detail": "XMLSEC_EXPORT int xmlSecKeyInfoCtxAddEncCtxEnabledTransform(xmlSecKeyInfoCtxPtr keyInfoCtx, xmlSecTransformId transformId);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYINFO_H",
+        "#ifndef XMLSEC_NO_XMLENC"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "export-function",
       "name": "xmlSecKeyInfoCtxClearEnabledKeyData",
       "source": "include/xmlsec/keyinfo.h",
       "detail": "XMLSEC_EXPORT int xmlSecKeyInfoCtxClearEnabledKeyData(xmlSecKeyInfoCtxPtr keyInfoCtx);",
       "conditions": [
         "#ifndef XMLSEC_KEYINFO_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecKeyInfoCtxClearEncCtxEnabledTransforms",
+      "source": "include/xmlsec/keyinfo.h",
+      "detail": "XMLSEC_EXPORT int xmlSecKeyInfoCtxClearEncCtxEnabledTransforms(xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYINFO_H",
+        "#ifndef XMLSEC_NO_XMLENC"
       ],
       "only_in": "master",
       "classification": "binary-c-surface",
@@ -30669,6 +30817,19 @@
       "name": "xmlSecKeyInfoCtxGetEncCtx",
       "source": "include/xmlsec/keyinfo.h",
       "detail": "XMLSEC_EXPORT xmlSecEncCtxPtr xmlSecKeyInfoCtxGetEncCtx(xmlSecKeyInfoCtxPtr keyInfoCtx);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYINFO_H",
+        "#ifndef XMLSEC_NO_XMLENC"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecKeyInfoCtxGetEncCtxEnabledTransforms",
+      "source": "include/xmlsec/keyinfo.h",
+      "detail": "XMLSEC_EXPORT xmlSecTransformId* xmlSecKeyInfoCtxGetEncCtxEnabledTransforms(xmlSecKeyInfoCtxPtr keyInfoCtx);",
       "conditions": [
         "#ifndef XMLSEC_KEYINFO_H",
         "#ifndef XMLSEC_NO_XMLENC"
@@ -34819,6 +34980,18 @@
     },
     {
       "kind": "export-function",
+      "name": "xmlSecTransformIdsGetEnabled",
+      "source": "include/xmlsec/transforms.h",
+      "detail": "XMLSEC_EXPORT xmlSecTransformId* xmlSecTransformIdsGetEnabled(void);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORMS_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "export-function",
       "name": "xmlSecTransformIdsGetRegistered",
       "source": "include/xmlsec/transforms.h",
       "detail": "XMLSEC_EXPORT xmlSecTransformId* xmlSecTransformIdsGetRegistered(void);",
@@ -34843,6 +35016,18 @@
     },
     {
       "kind": "export-function",
+      "name": "xmlSecTransformIdsIsEnabled",
+      "source": "include/xmlsec/transforms.h",
+      "detail": "XMLSEC_EXPORT int xmlSecTransformIdsIsEnabled(xmlSecTransformId id);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORMS_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "export-function",
       "name": "xmlSecTransformIdsRegister",
       "source": "include/xmlsec/transforms.h",
       "detail": "XMLSEC_EXPORT int xmlSecTransformIdsRegister(xmlSecTransformId id);",
@@ -34864,6 +35049,18 @@
       "only_in": "release",
       "classification": "binary-c-surface",
       "divergence": "release-public-surface"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecTransformIdsRegisterDisabled",
+      "source": "include/xmlsec/transforms.h",
+      "detail": "XMLSEC_EXPORT int xmlSecTransformIdsRegisterDisabled(xmlSecTransformId id);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORMS_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
     },
     {
       "kind": "export-function",
@@ -42174,138 +42371,6 @@
     },
     {
       "kind": "internal-export",
-      "name": "xmlSecEnabledKeyDataAdd",
-      "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT int xmlSecEnabledKeyDataAdd (xmlSecEnabledKeyDataPtr list, xmlSecKeyDataId dataId);",
-      "conditions": [
-        "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-private-surface"
-    },
-    {
-      "kind": "internal-export",
-      "name": "xmlSecEnabledKeyDataClear",
-      "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT int xmlSecEnabledKeyDataClear (xmlSecEnabledKeyDataPtr list);",
-      "conditions": [
-        "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-private-surface"
-    },
-    {
-      "kind": "internal-export",
-      "name": "xmlSecEnabledKeyDataCopy",
-      "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT int xmlSecEnabledKeyDataCopy (xmlSecEnabledKeyDataPtr dst, xmlSecEnabledKeyDataPtr src);",
-      "conditions": [
-        "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-private-surface"
-    },
-    {
-      "kind": "internal-export",
-      "name": "xmlSecEnabledKeyDataCreate",
-      "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT xmlSecEnabledKeyDataPtr xmlSecEnabledKeyDataCreate(void);",
-      "conditions": [
-        "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-private-surface"
-    },
-    {
-      "kind": "internal-export",
-      "name": "xmlSecEnabledKeyDataDestroy",
-      "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT void xmlSecEnabledKeyDataDestroy (xmlSecEnabledKeyDataPtr list);",
-      "conditions": [
-        "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-private-surface"
-    },
-    {
-      "kind": "internal-export",
-      "name": "xmlSecEnabledKeyDataFinalize",
-      "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT void xmlSecEnabledKeyDataFinalize (xmlSecEnabledKeyDataPtr list);",
-      "conditions": [
-        "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-private-surface"
-    },
-    {
-      "kind": "internal-export",
-      "name": "xmlSecEnabledKeyDataFindByHref",
-      "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT xmlSecKeyDataId xmlSecEnabledKeyDataFindByHref (xmlSecEnabledKeyDataPtr list, const xmlChar* href, xmlSecKeyDataUsage usage);",
-      "conditions": [
-        "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-private-surface"
-    },
-    {
-      "kind": "internal-export",
-      "name": "xmlSecEnabledKeyDataFindByNode",
-      "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT xmlSecKeyDataId xmlSecEnabledKeyDataFindByNode (xmlSecEnabledKeyDataPtr list, const xmlChar* nodeName, const xmlChar* nodeNs, xmlSecKeyDataUsage usage);",
-      "conditions": [
-        "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-private-surface"
-    },
-    {
-      "kind": "internal-export",
-      "name": "xmlSecEnabledKeyDataGetList",
-      "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT xmlSecPtrListPtr xmlSecEnabledKeyDataGetList (xmlSecEnabledKeyDataPtr list);",
-      "conditions": [
-        "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-private-surface"
-    },
-    {
-      "kind": "internal-export",
-      "name": "xmlSecEnabledKeyDataInitialize",
-      "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT int xmlSecEnabledKeyDataInitialize (xmlSecEnabledKeyDataPtr list);",
-      "conditions": [
-        "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-private-surface"
-    },
-    {
-      "kind": "internal-export",
-      "name": "xmlSecEnabledKeyDataIsEmpty",
-      "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT int xmlSecEnabledKeyDataIsEmpty (xmlSecEnabledKeyDataPtr list);",
-      "conditions": [
-        "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-private-surface"
-    },
-    {
-      "kind": "internal-export",
       "name": "xmlSecEncCtxAgreementMethodGenerate",
       "source": "include/xmlsec/private/xmlenc.h",
       "detail": "XMLSEC_EXPORT xmlSecKeyPtr xmlSecEncCtxAgreementMethodGenerate (xmlSecEncCtxPtr encCtx, xmlSecKeyDataId keyId, xmlNodePtr node, xmlSecKeyInfoCtxPtr keyInfoCtx);",
@@ -42912,7 +42977,7 @@
       "kind": "internal-export",
       "name": "xmlSecKeyDataIdListFind",
       "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT int xmlSecKeyDataIdListFind (xmlSecPtrListPtr list, xmlSecKeyDataId dataId);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecKeyDataIdListFind (xmlSecPtrListPtr list, xmlSecKeyDataId dataId);",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
       ],
@@ -42970,9 +43035,9 @@
     },
     {
       "kind": "internal-export",
-      "name": "xmlSecKeyDataIdsFindEnabledByHref",
+      "name": "xmlSecKeyDataIdsFindByHref",
       "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataIdsFindEnabledByHref (const xmlChar* href, xmlSecKeyDataUsage usage);",
+      "detail": "XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataIdsFindByHref (const xmlChar* href, xmlSecKeyDataUsage usage);",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
       ],
@@ -42982,9 +43047,9 @@
     },
     {
       "kind": "internal-export",
-      "name": "xmlSecKeyDataIdsFindEnabledByNode",
+      "name": "xmlSecKeyDataIdsFindByNode",
       "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataIdsFindEnabledByNode (const xmlChar* nodeName, const xmlChar* nodeNs, xmlSecKeyDataUsage usage);",
+      "detail": "XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataIdsFindByNode (const xmlChar* nodeName, const xmlChar* nodeNs, xmlSecKeyDataUsage usage);",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
       ],
@@ -42996,7 +43061,7 @@
       "kind": "internal-export",
       "name": "xmlSecKeyDataIdsGet",
       "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT xmlSecPtrListPtr xmlSecKeyDataIdsGet (void);",
+      "detail": "XMLSEC_EXPORT xmlSecPtrHashSetPtr xmlSecKeyDataIdsGet (void);",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
       ],
@@ -43008,7 +43073,7 @@
       "kind": "internal-export",
       "name": "xmlSecKeyDataIdsGetEnabled",
       "source": "include/xmlsec/private/keydata.h",
-      "detail": "XMLSEC_EXPORT xmlSecPtrListPtr xmlSecKeyDataIdsGetEnabled (void);",
+      "detail": "XMLSEC_EXPORT xmlSecPtrHashSetPtr xmlSecKeyDataIdsGetEnabled (void);",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_KEYDATA_H"
       ],
@@ -44429,6 +44494,18 @@
     },
     {
       "kind": "internal-export",
+      "name": "xmlSecPtrHashSetAppend",
+      "source": "include/xmlsec/private/hashset.h",
+      "detail": "XMLSEC_EXPORT int xmlSecPtrHashSetAppend (xmlSecPtrHashSetPtr dst, xmlSecPtrHashSetPtr src);",
+      "conditions": [
+        "#ifndef XMLSEC_PRIVATE_HASHSET_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
       "name": "xmlSecPtrHashSetClear",
       "source": "include/xmlsec/private/hashset.h",
       "detail": "XMLSEC_EXPORT void xmlSecPtrHashSetClear (xmlSecPtrHashSetPtr set);",
@@ -45429,18 +45506,6 @@
     },
     {
       "kind": "internal-export",
-      "name": "xmlSecTransformCtxEnabledTransformsIsEnabled",
-      "source": "include/xmlsec/private/transforms_ctx.h",
-      "detail": "XMLSEC_EXPORT int xmlSecTransformCtxEnabledTransformsIsEnabled (xmlSecTransformCtxPtr ctx, xmlSecTransformId transformId);",
-      "conditions": [
-        "#ifndef XMLSEC_PRIVATE_TRANSFORMS_CTX_H"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-private-surface"
-    },
-    {
-      "kind": "internal-export",
       "name": "xmlSecTransformCtxExecute",
       "source": "include/xmlsec/private/transforms_ctx.h",
       "detail": "XMLSEC_EXPORT int xmlSecTransformCtxExecute (xmlSecTransformCtxPtr ctx, xmlDocPtr doc);",
@@ -45468,6 +45533,18 @@
       "name": "xmlSecTransformCtxInitialize",
       "source": "include/xmlsec/private/transforms_ctx.h",
       "detail": "XMLSEC_EXPORT int xmlSecTransformCtxInitialize (xmlSecTransformCtxPtr ctx);",
+      "conditions": [
+        "#ifndef XMLSEC_PRIVATE_TRANSFORMS_CTX_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecTransformCtxIsTransformEnabled",
+      "source": "include/xmlsec/private/transforms_ctx.h",
+      "detail": "XMLSEC_EXPORT int xmlSecTransformCtxIsTransformEnabled (xmlSecTransformCtxPtr ctx, xmlSecTransformId transformId);",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_TRANSFORMS_CTX_H"
       ],
@@ -45823,7 +45900,7 @@
       "kind": "internal-export",
       "name": "xmlSecTransformIdsGet",
       "source": "include/xmlsec/private/transforms.h",
-      "detail": "XMLSEC_EXPORT xmlSecPtrListPtr xmlSecTransformIdsGet (void);",
+      "detail": "XMLSEC_EXPORT xmlSecPtrHashSetPtr xmlSecTransformIdsGet (void);",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_TRANSFORMS_H"
       ],
@@ -66502,6 +66579,18 @@
     },
     {
       "kind": "registry",
+      "name": "xmlSecKeyDataIdsIsEnabled",
+      "source": "include/xmlsec/keysdata.h",
+      "detail": "XMLSEC_EXPORT int xmlSecKeyDataIdsIsEnabled(xmlSecKeyDataId id);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYSDATA_H"
+      ],
+      "only_in": "master",
+      "classification": "c-registry-functions",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "registry",
       "name": "xmlSecKeyDataIdsRegister",
       "source": "include/xmlsec/keysdata.h",
       "detail": "XMLSEC_EXPORT int xmlSecKeyDataIdsRegister(xmlSecKeyDataId id);",
@@ -66582,6 +66671,18 @@
     },
     {
       "kind": "registry",
+      "name": "xmlSecTransformIdsGetEnabled",
+      "source": "include/xmlsec/transforms.h",
+      "detail": "XMLSEC_EXPORT xmlSecTransformId* xmlSecTransformIdsGetEnabled(void);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORMS_H"
+      ],
+      "only_in": "master",
+      "classification": "c-registry-functions",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "registry",
       "name": "xmlSecTransformIdsGetRegistered",
       "source": "include/xmlsec/transforms.h",
       "detail": "XMLSEC_EXPORT xmlSecTransformId* xmlSecTransformIdsGetRegistered(void);",
@@ -66606,6 +66707,18 @@
     },
     {
       "kind": "registry",
+      "name": "xmlSecTransformIdsIsEnabled",
+      "source": "include/xmlsec/transforms.h",
+      "detail": "XMLSEC_EXPORT int xmlSecTransformIdsIsEnabled(xmlSecTransformId id);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORMS_H"
+      ],
+      "only_in": "master",
+      "classification": "c-registry-functions",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "registry",
       "name": "xmlSecTransformIdsRegister",
       "source": "include/xmlsec/transforms.h",
       "detail": "XMLSEC_EXPORT int xmlSecTransformIdsRegister(xmlSecTransformId id);",
@@ -66627,6 +66740,18 @@
       "only_in": "release",
       "classification": "c-registry-functions",
       "divergence": "release-public-surface"
+    },
+    {
+      "kind": "registry",
+      "name": "xmlSecTransformIdsRegisterDisabled",
+      "source": "include/xmlsec/transforms.h",
+      "detail": "XMLSEC_EXPORT int xmlSecTransformIdsRegisterDisabled(xmlSecTransformId id);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORMS_H"
+      ],
+      "only_in": "master",
+      "classification": "c-registry-functions",
+      "divergence": "master-public-surface"
     },
     {
       "kind": "registry",

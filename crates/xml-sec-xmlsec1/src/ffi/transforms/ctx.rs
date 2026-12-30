@@ -22,16 +22,16 @@ use super::super::nodeset::{
 use super::super::strings::{xmlSecDSigNs, xmlSecNodeTransform};
 use super::super::tree::{XmlDoc, XmlNode, name_for_report, nodes};
 use super::super::xmltree::{next_element, xmlSecCheckNodeName, xmlSecPrintXmlString};
-use super::super::{contain, free, malloc, policy, write_stream};
+use super::super::{contain, free, malloc, policy, registry, write_stream};
 use super::{
     DATA_BIN, DATA_UNKNOWN, DATA_XML, FLAGS_USER_SPECIFIED, MODE_PUSH, STATUS_FINISHED,
     STATUS_NONE, STATUS_WORKING, XmlSecTransform, XmlSecTransformKlass, builtin, io, klass_text,
     parser, valid, valid_or, xmlSecTransformConnect, xmlSecTransformCreate,
     xmlSecTransformDebugDump, xmlSecTransformDebugXmlDump, xmlSecTransformDestroy,
     xmlSecTransformGetDataType, xmlSecTransformIdListDebugDump, xmlSecTransformIdListDebugXmlDump,
-    xmlSecTransformIdListFind, xmlSecTransformIdListFindByHref, xmlSecTransformIdListGetKlass,
-    xmlSecTransformIdsGet, xmlSecTransformPump, xmlSecTransformPushBin, xmlSecTransformPushXml,
-    xpath,
+    xmlSecTransformIdListFindByHref, xmlSecTransformIdListGetKlass, xmlSecTransformIdsGet,
+    xmlSecTransformIdsIsEnabled, xmlSecTransformPump, xmlSecTransformPushBin,
+    xmlSecTransformPushXml, xpath,
 };
 
 /// `xmlSecTransformCtxPreExecuteCallback`.
@@ -1457,6 +1457,23 @@ unsafe fn node_read(
     })
 }
 
+/// Whether a document may use the klass `id` in `ctx`: the klasses the
+/// context enables decide, or the registry's enabled ones when it names none.
+///
+/// # Safety
+/// `ctx` is an initialized context; `id` is a klass.
+unsafe fn admits(ctx: *mut XmlSecTransformCtx, id: *const XmlSecTransformKlass) -> bool {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        let own = &raw mut (*ctx).enabled_transforms;
+        if xmlSecPtrListGetSize(own) > 0 {
+            registry::holds(own, id)
+        } else {
+            xmlSecTransformIdsIsEnabled(id) == 1
+        }
+    }
+}
+
 /// The registered klass of algorithm `href` for `usage`, when `ctx` enables
 /// it; null after libxmlsec1's report at `here` otherwise.
 ///
@@ -1476,13 +1493,12 @@ pub(crate) unsafe fn enabled_klass(
             errors::internal_with(
                 here,
                 std::ptr::null(),
-                c"xmlSecTransformIdListFindByHref",
+                c"xmlSecTransformIdsFindByHref",
                 &algorithm(),
             );
             return std::ptr::null();
         }
-        let enabled = &raw mut (*ctx).enabled_transforms;
-        if xmlSecPtrListGetSize(enabled) > 0 && xmlSecTransformIdListFind(enabled, id) != 1 {
+        if !admits(ctx, id) {
             errors::report(
                 here,
                 (*id).name.cast(),
@@ -1800,8 +1816,7 @@ unsafe fn uri_klass_enabled(
 ) -> bool {
     // SAFETY: by the caller's contract.
     unsafe {
-        let enabled = &raw mut (*ctx).enabled_transforms;
-        if xmlSecPtrListGetSize(enabled) == 0 || xmlSecTransformIdListFind(enabled, id) == 1 {
+        if admits(ctx, id) {
             return true;
         }
         errors::report(
@@ -2012,8 +2027,8 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxPrepare(
                 }
             } else if first_type & DATA_XML == 0 && input_type & DATA_XML != 0 {
                 // Base64 reads the text of a node set (XMLDSig 1.1 section 6.6.2),
-                // as Connect gives it after a node-set transform; libxmlsec1
-                // canonicalizes here, which feeds markup to the decoder.
+                // as Connect gives it after a node-set transform: canonical XML
+                // would feed markup to the decoder.
                 let adapter = if std::ptr::eq((*(*ctx).first).id, builtin::base64()) {
                     builtin::remove_xml_tags_c14n()
                 } else {

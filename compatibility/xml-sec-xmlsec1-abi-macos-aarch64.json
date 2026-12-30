@@ -1896,6 +1896,10 @@
       "kind": "function"
     },
     {
+      "name": "xmlSecKeyDataIdsIsEnabled",
+      "kind": "function"
+    },
+    {
       "name": "xmlSecKeyDataIdsRegister",
       "kind": "function"
     },
@@ -2068,7 +2072,15 @@
       "kind": "function"
     },
     {
+      "name": "xmlSecKeyInfoCtxAddEncCtxEnabledTransform",
+      "kind": "function"
+    },
+    {
       "name": "xmlSecKeyInfoCtxClearEnabledKeyData",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyInfoCtxClearEncCtxEnabledTransforms",
       "kind": "function"
     },
     {
@@ -2125,6 +2137,10 @@
     },
     {
       "name": "xmlSecKeyInfoCtxGetEncCtx",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyInfoCtxGetEncCtxEnabledTransforms",
       "kind": "function"
     },
     {
@@ -4596,6 +4612,10 @@
       "kind": "function"
     },
     {
+      "name": "xmlSecTransformIdsGetEnabled",
+      "kind": "function"
+    },
+    {
       "name": "xmlSecTransformIdsGetRegistered",
       "kind": "function"
     },
@@ -4604,11 +4624,19 @@
       "kind": "function"
     },
     {
+      "name": "xmlSecTransformIdsIsEnabled",
+      "kind": "function"
+    },
+    {
       "name": "xmlSecTransformIdsRegister",
       "kind": "function"
     },
     {
       "name": "xmlSecTransformIdsRegisterDefault",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformIdsRegisterDisabled",
       "kind": "function"
     },
     {

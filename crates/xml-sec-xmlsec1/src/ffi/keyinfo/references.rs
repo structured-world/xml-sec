@@ -14,11 +14,9 @@ use super::super::buffer::{xmlSecBufferGetData, xmlSecBufferGetSize};
 use super::super::errors::{self, Here, check, here};
 use super::super::keys::XmlSecKey;
 use super::super::keysdata::{
-    XmlSecKeyDataKlass, xmlSecKeyDataBinRead, xmlSecKeyDataIdListFindByHref,
-    xmlSecKeyDataIdsGetEnabled, xmlSecKeyDataKeyInfoReferenceGetKlass,
+    XmlSecKeyDataKlass, xmlSecKeyDataBinRead, xmlSecKeyDataKeyInfoReferenceGetKlass,
     xmlSecKeyDataRetrievalMethodGetKlass, xmlSecKeyDataXmlRead,
 };
-use super::super::list::xmlSecPtrListGetSize;
 use super::super::strings::{
     xmlSecAttrType, xmlSecDSigNs, xmlSecNodeKeyInfo, xmlSecNodeTransforms,
 };
@@ -32,8 +30,8 @@ use super::super::xmltree::{xmlSecCheckNodeName, xmlSecGetNextElementNode};
 use super::super::{contain, free, policy};
 use super::{
     FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF, FLAGS_STOP_ON_UNKNOWN_CHILD, MODE_READ, MODE_WRITE,
-    XmlSecKeyInfoCtx, child_klass, klass_name, node_name, read_policy, source_refused,
-    xmlSecKeyInfoNodeRead,
+    Named, XmlSecKeyInfoCtx, child_klass, child_refused, href_klass, klass_name, node_name,
+    read_policy, source_refused, xmlSecKeyInfoNodeRead,
 };
 use xml_sec::xmldsig::UriTypeSet;
 
@@ -87,23 +85,6 @@ macro_rules! write_arguments {
             -1
         );
     };
-}
-
-/// The enabled klasses a reference consults: the context's list when it has
-/// one, the registry's enabled subset otherwise.
-///
-/// # Safety
-/// `ctx` is a context.
-unsafe fn enabled(ctx: *mut XmlSecKeyInfoCtx) -> *mut super::super::list::XmlSecPtrList {
-    // SAFETY: by the caller's contract; the registry has a fixed address.
-    unsafe {
-        let list = &raw mut (*ctx).enabled_key_data;
-        if xmlSecPtrListGetSize(list) > 0 {
-            list
-        } else {
-            xmlSecKeyDataIdsGetEnabled()
-        }
-    }
 }
 
 /// The policy terms one dereference runs under: the read's revision, the
@@ -353,9 +334,9 @@ pub(crate) unsafe fn next_reference_depth(ctx: *const XmlSecKeyInfoCtx) -> usize
 // <dsig:RetrievalMethod/>
 
 /// `xmlRead` of the `RetrievalMethod` klass: reads the key data of its
-/// `Type` from what its URI and transforms retrieve; for an unknown or
-/// absent type, unless the context stops on it, the result is read as XML
-/// whose root element names the key data.
+/// `Type` from what its URI and transforms retrieve. A type that is unknown or
+/// not enabled is refused; without one, unless the context requires it, the
+/// result is read as XML whose root element names the key data.
 pub(crate) unsafe extern "C" fn retrieval_xml_read(
     id: *const XmlSecKeyDataKlass,
     key: *mut c_void,
@@ -438,23 +419,24 @@ unsafe fn retrieve(
     unsafe {
         let retrieval_type = xsGetProp(node, xmlSecAttrType.as_ptr());
         let data_id = if retrieval_type.is_null() {
+            // Lax schema validation unless the caller requires a Type: without
+            // one the retrieved XML names its data.
+            if (*ctx).flags & FLAGS_RETRMETHOD_STOP_ON_UNKNOWN_HREF != 0 {
+                errors::invalid_node_attribute(here, node, c"Type", object, "missing");
+                return -1;
+            }
             std::ptr::null()
+        } else if let Named::Enabled(id) =
+            href_klass(ctx, retrieval_type, USAGE_RETRIEVAL_METHOD_NODE)
+        {
+            id
         } else {
-            xmlSecKeyDataIdListFindByHref(enabled(ctx), retrieval_type, USAGE_RETRIEVAL_METHOD_NODE)
-        };
-        // Lax schema validation unless the caller stops on unknown types: an
-        // unknown or absent Type leaves the retrieved XML to name its data.
-        // The flag is fail-closed: an absent Type is refused as an unknown one.
-        if data_id.is_null() && (*ctx).flags & FLAGS_RETRMETHOD_STOP_ON_UNKNOWN_HREF != 0 {
-            let reason = if retrieval_type.is_null() {
-                "missing"
-            } else {
-                "retrieval type is unknown"
-            };
+            // A Type the caller cannot read is refused whatever the flags,
+            // before the policy may pass the retrieval over. libxmlsec1 leaves
+            // the report to its caller.
             free(retrieval_type.cast());
-            errors::invalid_node_attribute(here, node, c"Type", object, reason);
             return -1;
-        }
+        };
         let Some(pinned) = read_policy(ctx, here) else {
             free(retrieval_type.cast());
             return -1;
@@ -510,23 +492,12 @@ unsafe fn retrieve(
         if data_id.is_null() || (*data_id).usage & USAGE_RETRIEVAL_METHOD_NODE_XML != 0 {
             // The retrieved element is read through `xmlSecKeyDataXmlRead`,
             // which checks its key source.
-            if read_retrieved_xml(data_id, key, context, ctx, &pinned) < 0 {
-                errors::internal(here, object, c"xmlSecKeyDataRetrievalMethodReadXmlResult");
-                return -1;
-            }
+            read_retrieved_xml(data_id, key, context, ctx, &pinned)
         } else if source_refused(data_id, &pinned, here) {
-            return -1;
+            -1
         } else {
-            return read_retrieved_binary(
-                (here, object),
-                data_id,
-                key,
-                context,
-                ctx,
-                (&pinned, side),
-            );
+            read_retrieved_binary((here, object), data_id, key, context, ctx, (&pinned, side))
         }
-        0
     }
 }
 
@@ -688,16 +659,17 @@ unsafe fn read_retrieved_xml(
         // as libxmlsec1 does, before a nested read may enter it again.
         xmlSecTransformCtxReset(context);
         let root = xsDocGetRootElement(doc);
-        let data_id = child_klass(ctx, root, USAGE_RETRIEVAL_METHOD_NODE_XML);
-        let result = if data_id.is_null() {
+        let named = child_klass(ctx, root, USAGE_RETRIEVAL_METHOD_NODE_XML);
+        let Named::Enabled(data_id) = named else {
             // Lax schema validation unless the caller stops on unknown nodes.
-            if (*ctx).flags & FLAGS_STOP_ON_UNKNOWN_CHILD != 0 {
-                errors::unexpected_node(here, root, object);
-                -1
-            } else {
-                0
+            let stops = (*ctx).flags & FLAGS_STOP_ON_UNKNOWN_CHILD != 0;
+            if stops {
+                child_refused(here, root, named, object);
             }
-        } else if !type_id.is_null()
+            xsFreeDoc(doc);
+            return if stops { -1 } else { 0 };
+        };
+        let result = if !type_id.is_null()
             && !std::ptr::eq(type_id, data_id)
             && (*ctx).flags & FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF != 0
         {

@@ -155,8 +155,33 @@ static inline xmlChar *xsNsGetPrefix(const xmlNs *ns) {
     ((void)xmlSecPtrListAdd(&(ctx)->enabledKeyData, (xmlSecPtr)(id)))
 #define xsTestEnableTransform(ctx, id) \
     ((void)xmlSecPtrListAdd(&(ctx)->enabledTransforms, (xmlSecPtr)(id)))
-/* The function a report names as failed, by its name in the release. */
+/* What the registries hold: lists in the release, sets in master. */
+#define xsTestDataCount() xmlSecPtrListGetSize(xmlSecKeyDataIdsGet())
+#define xsTestDataRegistered(id) xmlSecKeyDataIdListFind(xmlSecKeyDataIdsGet(), (id))
+#define xsTestDataEnabled(id) xmlSecKeyDataIdListFind(xmlSecKeyDataIdsGetEnabled(), (id))
+#define xsTestDataByNode(name, ns, usage) \
+    xmlSecKeyDataIdListFindByNode(xmlSecKeyDataIdsGet(), (name), (ns), (usage))
+#define xsTestDataByHref(href, usage) \
+    xmlSecKeyDataIdListFindByHref(xmlSecKeyDataIdsGet(), (href), (usage))
+#define xsTestEnabledDataByName(name, usage) \
+    xmlSecKeyDataIdListFindByName(xmlSecKeyDataIdsGetEnabled(), (name), (usage))
+#define xsTestTransformCount() xmlSecPtrListGetSize(xmlSecTransformIdsGet())
+#define xsTestTransformRegistered(id) xmlSecTransformIdListFind(xmlSecTransformIdsGet(), (id))
+#define xsTestTransformByHref(href, usage) \
+    xmlSecTransformIdListFindByHref(xmlSecTransformIdsGet(), (href), (usage))
+/* The function a report names as failed, by the name the library gives it:
+ * master's for the lookup of a transform. */
+#ifdef XS_ORACLE_RELEASE
+#include <string.h>
+static inline const char *xsTestReportSubject(const char *subject) {
+    if (subject != NULL && strcmp(subject, "xmlSecTransformIdListFindByHref") == 0) {
+        return "xmlSecTransformIdsFindByHref";
+    }
+    return subject;
+}
+#else
 #define xsTestReportSubject(subject) (subject)
+#endif
 #else
 
 /* The 1.3 API the test programs are written in, over a libxmlsec1 master
@@ -197,17 +222,30 @@ static inline xmlChar *xsNsGetPrefix(const xmlNs *ns) {
 #define xmlSecKeysMngrAdoptDataStore xmlSecKeysMngrDataStoresAdopt
 #define xmlSecKeysMngrGetDataStore xmlSecKeysMngrDataStoresGet
 
-/* The name the release gives the inner function a report of master names. */
+/* The name the library gives the inner function a report of master names: the
+ * release's for the copy of a list. */
 static inline const char *xsTestReportSubject(const char *subject) {
-    if (subject != NULL && strcmp(subject, "xmlSecTransformIdsFindByHref") == 0) {
-        return "xmlSecTransformIdListFindByHref";
-    }
     if (subject != NULL && strcmp(subject, "xmlSecPtrListCopyAndReplace") == 0) {
         return "xmlSecPtrListCopy";
     }
     return subject;
 }
 
+#define xsTestDataCount() xmlSecPtrHashSetGetSize(xmlSecKeyDataIdsGet())
+#define xsTestDataRegistered(id) xmlSecPtrHashSetContains(xmlSecKeyDataIdsGet(), (xmlSecPtr)(id))
+#define xsTestDataEnabled(id) xmlSecKeyDataIdsIsEnabled(id)
+#define xsTestDataByNode(name, ns, usage) xmlSecKeyDataIdsFindByNode((name), (ns), (usage))
+#define xsTestDataByHref(href, usage) xmlSecKeyDataIdsFindByHref((href), (usage))
+/* Master looks a name up among all the registered klasses. */
+static inline xmlSecKeyDataId xsTestEnabledDataByName(const xmlChar *name,
+                                                      xmlSecKeyDataUsage usage) {
+    xmlSecKeyDataId id = xmlSecKeyDataIdsFindByName(name, usage);
+    return id != NULL && xmlSecKeyDataIdsIsEnabled(id) == 1 ? id : NULL;
+}
+#define xsTestTransformCount() xmlSecPtrHashSetGetSize(xmlSecTransformIdsGet())
+#define xsTestTransformRegistered(id) \
+    xmlSecPtrHashSetContains(xmlSecTransformIdsGet(), (xmlSecPtr)(id))
+#define xsTestTransformByHref(href, usage) xmlSecTransformIdsFindByHref((href), (usage))
 #define xsTestEnableKeyData(ctx, id) ((void)xmlSecKeyInfoCtxAddEnabledKeyData((ctx), (id)))
 #define xsTestEnableTransform(ctx, id) \
     ((void)xmlSecTransformCtxEnabledTransformsAdd((ctx), (id)))

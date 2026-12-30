@@ -88,6 +88,8 @@ pub(crate) const R_TRANSFORM_DISABLED: c_int = 35;
 pub(crate) const R_TRANSFORM_SAME_DOCUMENT_REQUIRED: c_int = 34;
 /// `XMLSEC_ERRORS_R_INVALID_KEY_DATA`.
 pub(crate) const R_INVALID_KEY_DATA: c_int = 41;
+/// `XMLSEC_ERRORS_R_KEY_DATA_ALREADY_EXIST`.
+pub(crate) const R_KEY_DATA_ALREADY_EXIST: c_int = 43;
 /// `XMLSEC_ERRORS_R_INVALID_KEY_DATA_SIZE`.
 pub(crate) const R_INVALID_KEY_DATA_SIZE: c_int = 44;
 /// `XMLSEC_ERRORS_R_KEY_NOT_FOUND`.

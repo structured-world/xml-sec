@@ -1107,6 +1107,40 @@ fn decrypts_xmlsec1_direct_aes_keyname_vectors() {
     }
 }
 
+#[test]
+fn decrypts_ciphertext_a_base64_transform_takes_from_the_document() {
+    // Base64 is the first transform of the reference, so it reads the text of
+    // the selected nodes: of the whole document, whose text around the
+    // EncryptedData is the ciphertext, or of an element with a child in the
+    // middle of its Base64 text. Neither is canonicalized first.
+    let keys = read_aes_keys(Path::new(KEY_INVENTORY));
+    let resolver = SymmetricKeyDecryptor::new(keys["test-aes256"].clone());
+    let ids = [xml_sec::IdAttributeRegistration::global("Id")];
+    for name in [
+        "enc-aes256gcm-cipherref-id-base64",
+        "enc-aes256gcm-cipherref-xpointer-base64",
+    ] {
+        let xml = std::fs::read_to_string(format!("{VECTOR_DIR}/{name}.xml")).unwrap();
+        let expected = std::fs::read(format!("{VECTOR_DIR}/{name}.data")).unwrap();
+        let document = xml_sec::XmlDocument::parse(xml).unwrap();
+        let encrypted = document
+            .with_view(|view| {
+                let node = view.document().descendants().find(|node| {
+                    node.has_tag_name(("http://www.w3.org/2001/04/xmlenc#", "EncryptedData"))
+                });
+                view.identity_of(node.unwrap())
+            })
+            .unwrap();
+        let decrypted = DecryptContext::new(&resolver)
+            .id_attributes(&ids)
+            .decrypt_in_document(&document, encrypted)
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+            .output;
+        assert_eq!(decrypted, DecryptedContent::Bytes(expected), "{name}");
+        completed_vector(VECTOR_DIR, name, CorpusOutcome::Decrypted);
+    }
+}
+
 #[cfg(feature = "legacy-algorithms")]
 #[test]
 fn decrypts_aleksey_legacy_direct_and_reference_shapes() {
@@ -1227,6 +1261,7 @@ fn decrypts_aleksey_rsa_oaep_document_vectors() {
     let private_key =
         RsaPrivateKey::from_pkcs8_pem(&pem).expect("tracked Aleksey RSA key must be PKCS#8 PEM");
     for name in [
+        "enc-aes256-kt-rsa_oaep_enc11_sha256-params",
         "enc-aes256-kt-rsa_oaep_enc11_sha512_mgf1_sha512",
         "enc-aes256-kt-rsa_oaep_sha1",
         "enc-aes256-kt-rsa_oaep_sha1-params",
@@ -3283,6 +3318,7 @@ fn complete_corpora_execute_every_vector_exactly_once() {
     decrypts_dh_es_concatkdf_with_pinned_domain_and_parties();
     classifies_all_pinned_xdh_concat_and_hkdf_vectors();
     decrypts_xmlsec1_direct_aes_keyname_vectors();
+    decrypts_ciphertext_a_base64_transform_takes_from_the_document();
     decrypts_aleksey_legacy_direct_and_reference_shapes();
     decrypts_aleksey_rsa_oaep_document_vectors();
     decrypts_each_recipient_in_the_two_transport_key_vector();

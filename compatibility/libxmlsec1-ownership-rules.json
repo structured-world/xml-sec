@@ -31,9 +31,9 @@
     },
     {
       "id": "registered-klass-lookups",
-      "names": ["xmlSecTransformIdsFindByHref", "xmlSecTransformIdsFindByName", "xmlSecKeyDataIdsFindByName", "xmlSecKeyDataIdsFindEnabledByHref", "xmlSecKeyDataIdsFindEnabledByNode", "xmlSecEnabledKeyDataFindByHref", "xmlSecEnabledKeyDataFindByNode"],
+      "names": ["xmlSecTransformIdsFindByHref", "xmlSecTransformIdsFindByName", "xmlSecKeyDataIdsFindByName", "xmlSecKeyDataIdsFindByHref", "xmlSecKeyDataIdsFindByNode"],
       "returns": {"kind": "static"},
-      "rationale": "Lookups in the process-wide registries and in a list of enabled key data return the klass itself, which is static (transforms.c, keysdata.c)."
+      "rationale": "Lookups in the process-wide registries return the klass itself, which is static (transforms.c, keysdata.c)."
     },
     {
       "id": "klass-of-object",
@@ -49,7 +49,7 @@
     },
     {
       "id": "pointer-arrays",
-      "names": ["xmlSecPtrListGetAll", "xmlSecPtrHashSetGetAll", "xmlSecTransformIdsGetRegistered", "xmlSecKeyDataIdsGetAllRegistered", "xmlSecKeyDataIdsGetAllEnabled", "xmlSecKeyInfoCtxGetEnabledKeyData", "xmlSecTransformCtxEnabledTransformsGetAll", "xmlSecDSigCtxEnabledReferenceTransformsGetAll", "xmlSecDSigCtxEnabledSignatureTransformsGetAll"],
+      "names": ["xmlSecPtrListGetAll", "xmlSecPtrHashSetGetAll", "xmlSecTransformIdsGetRegistered", "xmlSecTransformIdsGetEnabled", "xmlSecKeyDataIdsGetAllRegistered", "xmlSecKeyDataIdsGetAllEnabled", "xmlSecKeyInfoCtxGetEnabledKeyData", "xmlSecKeyInfoCtxGetEncCtxEnabledTransforms", "xmlSecTransformCtxEnabledTransformsGetAll", "xmlSecDSigCtxEnabledReferenceTransformsGetAll", "xmlSecDSigCtxEnabledSignatureTransformsGetAll"],
       "returns": {"kind": "owned", "release": "xmlFree"},
       "rationale": "A NULL-terminated array allocated with xmlMalloc for the caller, who frees the array and not the items it names (list.c, hashset.c, transforms.c, keysdata.c, keyinfo.c, xmldsig.c)."
     },

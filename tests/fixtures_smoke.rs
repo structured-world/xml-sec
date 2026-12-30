@@ -277,8 +277,9 @@ fn fixture_file_count_matches_expected() {
         // Completing the 79-file XML Encryption 1.1 snapshot adds 70 files
         // to the nine RSA files retained by the earlier subset.
         // The checksum manifest pins every imported file's contents. Upstream
-        // master adds Triple DES key wrap, empty data and KA-Nonce vectors.
-        ("xmlenc", 1081),
+        // master adds Triple DES key wrap, empty data and KA-Nonce vectors,
+        // Base64 CipherReference ones and RSA-OAEP with explicit parameters.
+        ("xmlenc", 1090),
     ];
 
     for (corpus, expected_count) in expected {

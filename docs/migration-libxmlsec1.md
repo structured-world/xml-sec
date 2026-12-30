@@ -195,6 +195,16 @@ be accepted even when every cryptographic signature is valid.
   document. Here every node belongs to a document, an unlinked one included,
   and the handle of a freed node is refused, so the case cannot arise. Input
   from another document is refused in both.
+- The key-data and transform registries follow libxmlsec1 master. A program
+  written for 1.3 meets these differences: registering a second klass under a
+  name, algorithm identifier or element already taken fails; the list of klasses
+  a context enables selects among the registered ones, so a klass is registered
+  before it is put there; a klass registered with
+  `xmlSecKeyDataIdsRegisterDisabled` or `xmlSecTransformIdsRegisterDisabled`
+  works only in a context that enables it; and a `RetrievalMethod` whose `Type`
+  names no enabled klass is refused, whatever the flags. A program that calls
+  `xmlSecInit` has both registries filled. The debug dumps keep the release's
+  text for an empty list, `all`.
 - A signature is made and checked by the Rust core, not by running the
   transform contexts of the C library. After `xmlSecDSigCtxSign` or
   `xmlSecDSigCtxVerify`, the `transformCtx` of the signature context and of its

@@ -14,8 +14,8 @@ use crate::ffi::errors::here;
 use crate::ffi::keyinfo::{xmlSecKeyInfoCtxCreate, xmlSecKeyInfoCtxDestroy, xmlSecKeyInfoNodeRead};
 use crate::ffi::keys::{xmlSecKeyCreate, xmlSecKeyDestroy, xmlSecKeyGetValue};
 use crate::ffi::keysmngr::{xmlSecKeysMngrCreate, xmlSecKeysMngrDestroy};
-use crate::ffi::list::xmlSecPtrListAdd;
 use crate::ffi::policy;
+use crate::ffi::registry::tests::enable;
 
 const ROOT: &[u8] = include_bytes!("../../../../../tests/fixtures/x509/delta-crl/ca.der");
 const LEAF: &[u8] = include_bytes!("../../../../../tests/fixtures/x509/delta-crl/leaf.der");
@@ -131,8 +131,7 @@ fn a_store_search_by_certificate_spends_the_candidate_allowance() {
                 assert_eq!(default_keys_mngr_adopt_key(mngr.cast(), key), 0);
             }
             let ctx = xmlSecKeyInfoCtxCreate(mngr);
-            let enabled = &raw mut (*ctx).enabled_key_data;
-            assert_eq!(xmlSecPtrListAdd(enabled, x509_data().cast_mut().cast()), 0);
+            enable(ctx, x509_data());
             let doc = xsReadMemory(
                 XML.as_ptr().cast(),
                 i32::try_from(XML.len()).expect("a short document"),
@@ -176,8 +175,7 @@ fn a_subject_name_reformatted_with_line_breaks_finds_its_key() {
         assert!(!key.is_null(), "a key from the certificate");
         assert_eq!(default_keys_mngr_adopt_key(mngr.cast(), key), 0);
         let ctx = xmlSecKeyInfoCtxCreate(mngr);
-        let enabled = &raw mut (*ctx).enabled_key_data;
-        assert_eq!(xmlSecPtrListAdd(enabled, x509_data().cast_mut().cast()), 0);
+        enable(ctx, x509_data());
         let doc = xsReadMemory(
             XML.as_ptr().cast(),
             i32::try_from(XML.len()).expect("a short document"),
@@ -246,8 +244,7 @@ fn every_carried_certificate_is_a_key_candidate() {
             );
             let ctx = xmlSecKeyInfoCtxCreate(mngr);
             (*ctx).certs_verification_time = super::time_of(AT).expect("a representable time");
-            let enabled = &raw mut (*ctx).enabled_key_data;
-            assert_eq!(xmlSecPtrListAdd(enabled, x509_data().cast_mut().cast()), 0);
+            enable(ctx, x509_data());
             let doc = xsReadMemory(
                 xml.as_ptr().cast(),
                 i32::try_from(xml.len()).expect("a short document"),
@@ -325,8 +322,7 @@ fn the_policy_decides_whether_a_crl_child_is_an_unknown_certificate() {
             let ctx = xmlSecKeyInfoCtxCreate(mngr);
             (*ctx).flags = STOP_ON_UNKNOWN_CERT;
             (*ctx).certs_verification_time = super::time_of(AT).expect("a representable time");
-            let enabled = &raw mut (*ctx).enabled_key_data;
-            assert_eq!(xmlSecPtrListAdd(enabled, x509_data().cast_mut().cast()), 0);
+            enable(ctx, x509_data());
             let doc = xsReadMemory(
                 xml.as_ptr().cast(),
                 i32::try_from(xml.len()).expect("a short document"),
@@ -383,8 +379,7 @@ unsafe fn read_key_info_for(
         let ctx = xmlSecKeyInfoCtxCreate(mngr);
         (*ctx).operation = operation;
         (*ctx).certs_verification_time = super::time_of(AT).expect("a representable time");
-        let enabled = &raw mut (*ctx).enabled_key_data;
-        assert_eq!(xmlSecPtrListAdd(enabled, x509_data().cast_mut().cast()), 0);
+        enable(ctx, x509_data());
         let doc = xsReadMemory(
             xml.as_ptr().cast(),
             i32::try_from(xml.len()).expect("a short document"),

@@ -208,8 +208,8 @@ int main(void) {
     printf("register upper: %d keep: %d\n",
            xmlSecTransformIdsRegister(&upperKlass), xmlSecTransformIdsRegister(&keepKlass));
     printf("find upper: %s\n",
-           xmlSecTransformIdListFindByHref(xmlSecTransformIdsGet(), BAD_CAST "urn:test:upper",
-                                           xmlSecTransformUsageDSigTransform) == &upperKlass ? "yes" : "no");
+           xsTestTransformByHref(BAD_CAST "urn:test:upper", xmlSecTransformUsageDSigTransform) ==
+                   &upperKlass ? "yes" : "no");
     printf("uri types: %d %d %d %d\n",
            xmlSecTransformUriTypeCheck(xmlSecTransformUriTypeEmpty, NULL),
            xmlSecTransformUriTypeCheck(xmlSecTransformUriTypeSameDocument, BAD_CAST "#x"),
