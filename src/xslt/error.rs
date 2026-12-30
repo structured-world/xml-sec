@@ -82,5 +82,5 @@ pub(crate) fn decoded_xml_error(error: xml_sec_xml_input::Error) -> Error {
     }
 }
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod tests;

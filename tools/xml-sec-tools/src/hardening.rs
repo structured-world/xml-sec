@@ -4,6 +4,8 @@
 //! repository, because a package unpacked inside it would join its workspace.
 
 use crate::repo::{Failure, Run, Step, System, require};
+use crate::xslt_consumer::{self, patch};
+use crate::xslt_package;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -30,7 +32,11 @@ pub(crate) enum Action {
     ShowEnv(Step),
     /// The token-backed workspace tests under the instrumented build.
     TokenTests(Vec<String>),
-    /// Every test of the unpacked package, token-backed ones included.
+    /// Writes the XSLT engine's package, which the packages under test depend
+    /// on, to this directory.
+    StageEngine(PathBuf),
+    /// Every test of the unpacked packages, token-backed ones included, and
+    /// the applications that use the XSLT engine with and without the core.
     PackagedTests,
     /// Runs the step, cargo-llvm-cov's verbose JSON report, validates that
     /// report, then exports each object it names on its own and enforces
@@ -80,7 +86,12 @@ fn cargo(label: &str, args: &[&str]) -> Step {
     Step::new(label, "cargo", args)
 }
 
-/// Plans `phase`; `coverage` is required exactly when the phase includes it.
+/// Where the package phase stages the XSLT engine below its build directory.
+fn staged_engine(target: &Path) -> PathBuf {
+    target.join("engine")
+}
+
+/// Plans `phase`;`coverage` is required exactly when the phase includes it.
 pub(crate) fn plan(phase: &str, coverage: Option<&Coverage>) -> Result<Vec<Action>, Failure> {
     let (dependencies, safety, measure) = match phase {
         "all" => (true, true, true),
@@ -90,7 +101,13 @@ pub(crate) fn plan(phase: &str, coverage: Option<&Coverage>) -> Result<Vec<Actio
         "package" => {
             let inputs = coverage.ok_or("pass a package build directory and PKCS11_MODULE")?;
             let target = inputs.evidence.display().to_string();
+            let engine = staged_engine(&inputs.evidence);
+            let patch = patch(xslt_package::PACKAGE, &engine);
             return Ok(vec![
+                // Cargo cannot package the engine from the workspace. Its
+                // staged package replaces the published engine, which may
+                // lack what this core needs.
+                Action::StageEngine(engine),
                 // Packaged together, the adapter's archive is verified against
                 // the core's rather than a published core.
                 Action::Run(cargo(
@@ -104,6 +121,8 @@ pub(crate) fn plan(phase: &str, coverage: Option<&Coverage>) -> Result<Vec<Actio
                         "--all-features",
                         "--target-dir",
                         &target,
+                        "--config",
+                        &patch,
                     ],
                 )),
                 Action::PackagedTests,
@@ -278,6 +297,15 @@ pub(crate) trait Runner: Run {
     fn separated(&mut self, step: &Step) -> Result<(ExitStatus, String, String), String>;
     fn write(&mut self, path: &Path, text: &str) -> Result<(), String>;
     fn unpacked(&mut self, target: &Path, name: &str) -> Result<PathBuf, String>;
+    fn stage_engine(&mut self, directory: &Path) -> Result<(), String>;
+    /// Runs the applications of [`xslt_consumer`] in `out` over `local`
+    /// packages, building in `target`.
+    fn applications(
+        &mut self,
+        out: &Path,
+        target: &Path,
+        local: &xslt_consumer::Local<'_>,
+    ) -> Result<(), Failure>;
 }
 
 /// The directory `cargo package` unpacked under `target` for the package
@@ -353,6 +381,20 @@ impl Runner for System {
     fn unpacked(&mut self, target: &Path, name: &str) -> Result<PathBuf, String> {
         unpacked_package(target, name)
     }
+
+    fn stage_engine(&mut self, directory: &Path) -> Result<(), String> {
+        xslt_package::stage(&crate::repo::root(), directory)
+    }
+
+    fn applications(
+        &mut self,
+        out: &Path,
+        target: &Path,
+        local: &xslt_consumer::Local<'_>,
+    ) -> Result<(), Failure> {
+        let versions = xslt_consumer::Versions::of(&crate::publish_crate::workspace(self)?)?;
+        xslt_consumer::check(self, out, target, &versions, Some(local))
+    }
 }
 
 /// `step` with the environment accumulated by earlier actions.
@@ -418,6 +460,60 @@ fn merged_report(step: &Step, evidence: &Path, runner: &mut impl Runner) -> Resu
     Ok(())
 }
 
+/// The [`Action::PackagedTests`] of the packages built below `inputs.evidence`.
+fn packaged_tests(
+    inputs: &Coverage,
+    env: &[(String, String)],
+    runner: &mut impl Runner,
+) -> Result<(), Failure> {
+    let target = inputs.evidence.display().to_string();
+    let engine = staged_engine(&inputs.evidence);
+    let engine_patch = patch(xslt_package::PACKAGE, &engine);
+    let core = runner.unpacked(&inputs.evidence, "xml-sec")?;
+    let args = [
+        "--workspace".into(),
+        "--manifest-path".into(),
+        core.join("Cargo.toml").display().to_string(),
+        "--all-features".into(),
+        "--target-dir".into(),
+        target.clone(),
+        "--config".into(),
+        engine_patch.clone(),
+    ];
+    runner.token_tests(&inputs.module, &args, env)?;
+    // The adapter's archive names the core by version: its tests run against
+    // the unpacked core, which is what is published with it. It has no token
+    // tests, so they run as plain nextest, without the token runner's feature
+    // and target.
+    let adapter = runner.unpacked(&inputs.evidence, ADAPTER)?;
+    let manifest = adapter.join("Cargo.toml").display().to_string();
+    let step = cargo(
+        "adapter package tests",
+        &[
+            "nextest",
+            "run",
+            "--manifest-path",
+            &manifest,
+            "--all-features",
+            "--target-dir",
+            &target,
+            "--config",
+            &patch("xml-sec", &core),
+            "--config",
+            &engine_patch,
+        ],
+    );
+    require(runner.status(&under(&step, env))?)?;
+    // The same applications run against crates.io once the release is there.
+    let applications = inputs.evidence.join("applications");
+    runner.create_dir(&applications)?;
+    let local = xslt_consumer::Local {
+        engine: &engine,
+        core: &core,
+    };
+    runner.applications(&applications, &inputs.evidence, &local)
+}
+
 /// Executes `actions` in order; the first failure stops qualification.
 pub(crate) fn execute(
     actions: &[Action],
@@ -440,42 +536,8 @@ pub(crate) fn execute(
                 env.extend(parse_env(&listing)?);
             }
             Action::TokenTests(args) => runner.token_tests(&measured()?.module, args, &env)?,
-            Action::PackagedTests => {
-                let inputs = measured()?;
-                let target = inputs.evidence.display().to_string();
-                let core = runner.unpacked(&inputs.evidence, "xml-sec")?;
-                let args = [
-                    "--workspace".into(),
-                    "--manifest-path".into(),
-                    core.join("Cargo.toml").display().to_string(),
-                    "--all-features".into(),
-                    "--target-dir".into(),
-                    target.clone(),
-                ];
-                runner.token_tests(&inputs.module, &args, &env)?;
-                // The adapter's archive names the core by version: its tests
-                // run against the unpacked core, which is what is published
-                // with it. It has no token tests, so they run as plain
-                // nextest, without the token runner's feature and target.
-                let adapter = runner.unpacked(&inputs.evidence, ADAPTER)?;
-                let manifest = adapter.join("Cargo.toml").display().to_string();
-                let patch = format!("patch.crates-io.xml-sec.path=\"{}\"", core.display());
-                let step = cargo(
-                    "adapter package tests",
-                    &[
-                        "nextest",
-                        "run",
-                        "--manifest-path",
-                        &manifest,
-                        "--all-features",
-                        "--target-dir",
-                        &target,
-                        "--config",
-                        &patch,
-                    ],
-                );
-                require(runner.status(&under(&step, &env))?)?;
-            }
+            Action::StageEngine(directory) => runner.stage_engine(directory)?,
+            Action::PackagedTests => packaged_tests(measured()?, &env, runner)?,
             Action::MergedReport(step) => {
                 merged_report(&under(step, &env), &measured()?.evidence, runner)?;
             }

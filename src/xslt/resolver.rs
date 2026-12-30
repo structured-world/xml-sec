@@ -57,6 +57,31 @@ impl<'a> ResolveRequest<'a> {
         self.most_bytes = most_bytes;
         self
     }
+
+    /// The URI this request names: [`Self::uri`] resolved against
+    /// [`Self::base_uri`] as the engine resolves references (RFC 3986 section
+    /// 5.2, without dot segments). References that differ only in their dot
+    /// segments or in the part they take from the base get one result, so a
+    /// resolver decides and looks resources up by it. Without an absolute base
+    /// the result may still be relative.
+    ///
+    /// ```
+    /// use xml_sec_xslt::{ResolvePurpose, ResolveRequest};
+    ///
+    /// let request = ResolveRequest {
+    ///     uri: "../shared/names.xsl",
+    ///     base_uri: Some("https://example.org/styles/main.xsl"),
+    ///     purpose: ResolvePurpose::Import,
+    ///     accept: None,
+    ///     accept_language: None,
+    ///     most_bytes: usize::MAX,
+    /// };
+    /// assert_eq!(request.resolved_uri(), "https://example.org/shared/names.xsl");
+    /// ```
+    #[must_use]
+    pub fn resolved_uri(&self) -> String {
+        resolve_uri_reference(self.base_uri, self.uri)
+    }
 }
 
 /// Immutable bytes and provenance supplied by a caller-owned resolver.
@@ -402,5 +427,5 @@ impl Resolver for NoResolver {
     }
 }
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod tests;

@@ -31,6 +31,7 @@ mod workflow_contracts;
 mod xades;
 mod xmlsec1_headers;
 mod xslt_conformance;
+mod xslt_consumer;
 mod xslt_package;
 
 use repo::Failure;
@@ -70,6 +71,7 @@ commands:
   xades asic|check|corpus|creation|dss|dss-catalogue|dss-corpus|binding|fixtures|levels|lifecycle|package ...
   xmlsec1-headers [--check]
   xslt-conformance [--cache-managed]
+  xslt-consumer NEW_OUTPUT_DIR
   xslt-package NEW_OUTPUT_DIR";
 
 fn main() -> ExitCode {
@@ -107,6 +109,7 @@ fn main() -> ExitCode {
         Some("xades") => xades::run(args),
         Some("xmlsec1-headers") => xmlsec1_headers::run(args),
         Some("xslt-conformance") => xslt_conformance::run(args),
+        Some("xslt-consumer") => xslt_consumer::run(args),
         Some("xslt-package") => xslt_package::run(args),
         _ => Err(Failure {
             code: 2,

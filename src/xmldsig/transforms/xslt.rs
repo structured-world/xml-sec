@@ -14,12 +14,12 @@ use crate::policy::{PolicyViolation, ResourcePolicy, XsltStylesheetSemantics, re
 use crate::xml::dom::storage::Storage as DomStorage;
 use crate::xmldsig::ExternalUriLocation;
 use crate::xmldsig::uri::ExternalResourceBudget;
-use crate::xslt::{
+use resources::{Access, Refusal, XmlInput};
+use xml_sec_xslt::{
     BudgetKind, CompileBudget, Compiler, Document, Error, ExecutionBudget, ExecutionEnvironment,
     ExecutionOptions, ExecutionUsage, NoResolver, Parameters, ParseBudget, ParseUsage, Reported,
     Resolver, UnboundPrefixLists,
 };
-use resources::{Access, Refusal, XmlInput};
 
 pub(crate) mod resources;
 mod source;
@@ -1635,7 +1635,7 @@ fn parse_work_limit<S: TransformScratch>(xml_parse: &XmlParseWorkBudget, scratch
 fn xml_base_limit<S: TransformScratch>(
     xml_base: &XmlBaseResolutionBudget,
     scratch: &S,
-) -> crate::xslt::XmlBaseBudget {
+) -> xml_sec_xslt::XmlBaseBudget {
     let mut limit = xml_base.remaining();
     limit.bytes = limit.bytes.min(scratch.work_remaining());
     limit
@@ -1782,14 +1782,14 @@ fn compile_stylesheet<S: TransformScratch>(
     access: Option<&Arc<Access>>,
     (xml_parse, xml_base): (&XmlParseWorkBudget, &XmlBaseResolutionBudget),
     scratch: &S,
-) -> Result<Result<crate::xslt::Stylesheet, Error>, TransformError> {
+) -> Result<Result<xml_sec_xslt::Stylesheet, Error>, TransformError> {
     fn compile<R: Resolver>(
         resolver: Arc<R>,
         budget: CompileBudget,
         semantics: XsltStylesheetSemantics,
         (text, base): (&str, Option<(&str, usize)>),
-        unwound: &Arc<crate::xslt::UnwoundUsage<ParseUsage>>,
-    ) -> Reported<crate::xslt::Stylesheet, ParseUsage> {
+        unwound: &Arc<xml_sec_xslt::UnwoundUsage<ParseUsage>>,
+    ) -> Reported<xml_sec_xslt::Stylesheet, ParseUsage> {
         // The stylesheet's own xml:base values continue the chain its base
         // was resolved from (XML Base section 4.2).
         let (base, components) =
@@ -1825,7 +1825,7 @@ fn compile_stylesheet<S: TransformScratch>(
     .with_work_bytes(scratch.work_remaining());
     // A panic from the caller's source while a module is read unwinds the
     // compilation past its report; the work it admitted is debited all the same.
-    let unwound = Arc::new(crate::xslt::UnwoundUsage::new());
+    let unwound = Arc::new(xml_sec_xslt::UnwoundUsage::new());
     let settled = SettleUnwoundCompile {
         unwound: &unwound,
         budgets: (xml_parse, xml_base),
@@ -2321,7 +2321,7 @@ fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
 /// Debits, when dropped after an execution unwound, the work the engine
 /// recorded in `unwound`, as a returning execution's report is debited.
 struct SettleUnwound<'a, S: TransformScratch> {
-    unwound: &'a crate::xslt::UnwoundUsage<ExecutionUsage>,
+    unwound: &'a xml_sec_xslt::UnwoundUsage<ExecutionUsage>,
     allowance: &'a Allowance,
     budgets: (&'a XmlParseWorkBudget, &'a XmlBaseResolutionBudget),
     scratch: &'a S,
@@ -2362,7 +2362,7 @@ impl<S: TransformScratch> Drop for SettleUnwound<'_, S> {
 /// Debits, when dropped after a compilation unwound, the parser work the
 /// compiler recorded in `unwound`, as a returning compilation's report is.
 struct SettleUnwoundCompile<'a, S: TransformScratch> {
-    unwound: &'a crate::xslt::UnwoundUsage<ParseUsage>,
+    unwound: &'a xml_sec_xslt::UnwoundUsage<ParseUsage>,
     budgets: (&'a XmlParseWorkBudget, &'a XmlBaseResolutionBudget),
     scratch: &'a S,
 }
@@ -2389,13 +2389,13 @@ impl<S: TransformScratch> Drop for SettleUnwoundCompile<'_, S> {
 /// Execute `compiled` over `source` with `resolver`, within the work, parse
 /// and `xml:base` limits given, recording its work in `unwound` if it unwinds.
 fn run<R: Resolver + 'static>(
-    compiled: &crate::xslt::Stylesheet,
+    compiled: &xml_sec_xslt::Stylesheet,
     source: Document,
     resolver: Arc<R>,
-    (work_ceiling, parse_work, xml_base): (usize, usize, crate::xslt::XmlBaseBudget),
+    (work_ceiling, parse_work, xml_base): (usize, usize, xml_sec_xslt::XmlBaseBudget),
     budget: ExecutionBudget,
-    unwound: &Arc<crate::xslt::UnwoundUsage<ExecutionUsage>>,
-) -> Reported<crate::xslt::TransformResult, ExecutionUsage> {
+    unwound: &Arc<xml_sec_xslt::UnwoundUsage<ExecutionUsage>>,
+) -> Reported<xml_sec_xslt::TransformResult, ExecutionUsage> {
     compiled.execute_owned_reported(
         source,
         &Parameters::new(),
@@ -2419,7 +2419,7 @@ fn run<R: Resolver + 'static>(
     reason = "each work kind is bounded by the policy work ceiling, so their sum fits usize"
 )]
 fn run_stylesheet<S: TransformScratch>(
-    compiled: crate::xslt::Stylesheet,
+    compiled: xml_sec_xslt::Stylesheet,
     source: Document,
     (workspace, held): (usize, usize),
     allowance: &Allowance,
@@ -2462,7 +2462,7 @@ fn run_stylesheet<S: TransformScratch>(
     let budget = allowance.execution_budget(execution_workspace, external_resources(access));
     // A panic from the caller's source unwinds the execution past its report;
     // the work it admitted until then is debited all the same.
-    let unwound = Arc::new(crate::xslt::UnwoundUsage::new());
+    let unwound = Arc::new(xml_sec_xslt::UnwoundUsage::new());
     let settled = SettleUnwound {
         unwound: &unwound,
         allowance,

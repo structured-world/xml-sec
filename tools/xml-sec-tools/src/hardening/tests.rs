@@ -123,6 +123,28 @@ impl Runner for Recorder {
     fn unpacked(&mut self, target: &Path, name: &str) -> Result<PathBuf, String> {
         Ok(target.join(format!("package/{name}-1.2.3")))
     }
+
+    fn stage_engine(&mut self, directory: &Path) -> Result<(), String> {
+        self.calls
+            .push(format!("stage engine {}", directory.display()));
+        Ok(())
+    }
+
+    fn applications(
+        &mut self,
+        out: &Path,
+        target: &Path,
+        local: &crate::xslt_consumer::Local<'_>,
+    ) -> Result<(), Failure> {
+        let status = self.outcome(format!(
+            "applications {} {} {} {}",
+            out.display(),
+            target.display(),
+            local.engine.display(),
+            local.core.display()
+        ));
+        require(status)
+    }
 }
 
 fn index(calls: &[String], prefix: &str) -> usize {
@@ -263,7 +285,8 @@ fn the_package_phase_tests_the_archive_rather_than_the_workspace() {
     // Workspace tests cannot notice a target that needs a file outside the
     // archive, so the tests must run from the unpacked packages: the core's,
     // then the XAdES adapter's against that unpacked core rather than a
-    // published one.
+    // published one. The XSLT engine of every build is the staged one: the
+    // published engine is older than this core.
     let inputs = coverage("");
     let actions = plan("package", Some(&inputs)).unwrap();
     let mut recorder = Recorder::default();
@@ -271,11 +294,14 @@ fn the_package_phase_tests_the_archive_rather_than_the_workspace() {
     assert_eq!(
         recorder.calls,
         [
-            "cargo package -p xml-sec -p xml-sec-xades --all-features --target-dir /evidence",
-            "tokens /test/module --workspace --manifest-path /evidence/package/xml-sec-1.2.3/Cargo.toml --all-features --target-dir /evidence",
+            "stage engine /evidence/engine",
+            "cargo package -p xml-sec -p xml-sec-xades --all-features --target-dir /evidence --config patch.crates-io.xml-sec-xslt.path=\"/evidence/engine\"",
+            "tokens /test/module --workspace --manifest-path /evidence/package/xml-sec-1.2.3/Cargo.toml --all-features --target-dir /evidence --config patch.crates-io.xml-sec-xslt.path=\"/evidence/engine\"",
             // The adapter has no token tests, so its tests run without the
             // token runner's feature and target.
-            "cargo nextest run --manifest-path /evidence/package/xml-sec-xades-1.2.3/Cargo.toml --all-features --target-dir /evidence --config patch.crates-io.xml-sec.path=\"/evidence/package/xml-sec-1.2.3\"",
+            "cargo nextest run --manifest-path /evidence/package/xml-sec-xades-1.2.3/Cargo.toml --all-features --target-dir /evidence --config patch.crates-io.xml-sec.path=\"/evidence/package/xml-sec-1.2.3\" --config patch.crates-io.xml-sec-xslt.path=\"/evidence/engine\"",
+            "mkdir /evidence/applications",
+            "applications /evidence/applications /evidence /evidence/engine /evidence/package/xml-sec-1.2.3",
         ]
     );
 }
@@ -286,17 +312,20 @@ fn the_package_phase_refuses_a_missing_directory_and_stops_on_failure() {
     assert!(plan("package", None).is_err());
     let inputs = coverage("");
     let actions = plan("package", Some(&inputs)).unwrap();
-    let mut recorder = Recorder {
-        fail: Some("cargo package"),
-        ..Recorder::default()
-    };
-    assert_eq!(
-        execute(&actions, Some(&inputs), &mut recorder)
-            .unwrap_err()
-            .code,
-        37
-    );
-    assert_eq!(recorder.calls.len(), 1);
+    for (fail, calls) in [
+        ("cargo package", 2),
+        ("tokens", 3),
+        ("cargo nextest", 4),
+        ("applications", 6),
+    ] {
+        let mut recorder = Recorder {
+            fail: Some(fail),
+            ..Recorder::default()
+        };
+        let failure = execute(&actions, Some(&inputs), &mut recorder).unwrap_err();
+        assert_eq!(failure.code, 37, "{fail}");
+        assert_eq!(recorder.calls.len(), calls, "{fail}");
+    }
 }
 
 #[test]

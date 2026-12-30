@@ -31,3 +31,7 @@ jobs:
         env:
           PACKAGE: ${{ steps.release.outputs.package }}
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+      # The core is published after the engine, so both are on crates.io here.
+      - name: Use the published engine and core from new applications
+        if: steps.release.outputs.package == 'xml-sec'
+        run: cargo run --quiet -p xml-sec-tools -- xslt-consumer "$RUNNER_TEMP/xslt-consumer"

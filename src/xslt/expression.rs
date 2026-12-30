@@ -333,5 +333,5 @@ fn split_function_arguments(source: &str) -> Vec<String> {
     arguments
 }
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod tests;

@@ -2185,5 +2185,5 @@ fn validate_xml_character(character: char, version: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod tests;

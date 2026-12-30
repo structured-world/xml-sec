@@ -23,7 +23,7 @@ use crate::c14n::{C14nError, NodeVisibility};
 use crate::document::{DocumentParseSettings, XmlDocumentError, XmlParseWorkBudget};
 use crate::xml::dom::ParseError;
 use crate::xml::dom::storage::Storage as DomStorage;
-use crate::xslt::{AfterProlog, Document, DocumentBuilder, Error, ParseBudget, SourceText};
+use xml_sec_xslt::{AfterProlog, Document, DocumentBuilder, Error, ParseBudget, SourceText};
 
 #[cfg(test)]
 mod tests;

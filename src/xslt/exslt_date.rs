@@ -1224,5 +1224,5 @@ fn argument_error<T>(message: &str) -> std::result::Result<T, function::Error> {
     })
 }
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod tests;

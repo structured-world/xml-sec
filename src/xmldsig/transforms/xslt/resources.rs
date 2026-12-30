@@ -11,7 +11,7 @@ use structured_asn1::memory::{Memory, MemoryAccount};
 use crate::document::{DocumentParseSettings, XmlDocumentError, XmlParseWorkBudget};
 use crate::xmldsig::uri::{Reservation, SharedReservation};
 use crate::xmldsig::{ExternalUriLocation, TransformError, UriClass, UriTypeSet};
-use crate::xslt::{
+use xml_sec_xslt::{
     AccessDenialReason, Error, ParseUsage, Reported, ResolvePurpose, ResolveRequest,
     ResolvedResource, Resolver, ResourceAccess, ResourceIdentity, XmlAdmissionLimits,
 };
@@ -225,11 +225,6 @@ impl Access {
         UriClass::of(uri) == UriClass::External
             && self.locations.allows_location(ExternalUriLocation::of(uri))
     }
-
-    /// The resolved URI of `request`, as the engine resolves it.
-    fn resolved(request: ResolveRequest<'_>) -> String {
-        crate::xslt::resolve_uri_reference(request.base_uri, request.uri)
-    }
 }
 
 /// The outcome of a read of `uri` that gave no resource after transferring
@@ -240,7 +235,7 @@ impl Access {
 fn missing(read: usize, offered: usize, uri: String) -> Error {
     if read > offered {
         return Error::Budget {
-            kind: crate::xslt::BudgetKind::OwnedBytes,
+            kind: xml_sec_xslt::BudgetKind::OwnedBytes,
             limit: offered,
             actual: read,
         };
@@ -270,7 +265,7 @@ impl Resolver for Access {
         };
         // A refused charge is past the offer by at least one.
         let past = || Error::Budget {
-            kind: crate::xslt::BudgetKind::ParseWorkBytes,
+            kind: xml_sec_xslt::BudgetKind::ParseWorkBytes,
             limit: offered,
             actual: offered.saturating_add(1),
         };
@@ -290,7 +285,7 @@ impl Resolver for Access {
             ))) => {
                 return Reported {
                     outcome: Err(Error::Budget {
-                        kind: crate::xslt::BudgetKind::OwnedBytes,
+                        kind: xml_sec_xslt::BudgetKind::OwnedBytes,
                         limit: limits.owned_bytes,
                         actual: limits.owned_bytes.saturating_add(1),
                     }),
@@ -308,7 +303,7 @@ impl Resolver for Access {
                 actual,
                 ..
             }) => Error::Budget {
-                kind: crate::xslt::BudgetKind::ParseWorkBytes,
+                kind: xml_sec_xslt::BudgetKind::ParseWorkBytes,
                 limit: offered,
                 // `within` counts the operation's earlier work, which is
                 // what its maximum exceeds the offered remainder by; what
@@ -328,14 +323,14 @@ impl Resolver for Access {
         Reported { outcome, usage }
     }
 
-    fn authorize(&self, access: ResourceAccess<'_>) -> crate::xslt::Result<()> {
+    fn authorize(&self, access: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
         if self.closed {
             self.refuse(CLOSED);
             return Err(access.denied(AccessDenialReason::NotGranted));
         }
         let uri = match access {
             ResourceAccess::Request(request) | ResourceAccess::Retained { request, .. } => {
-                Self::resolved(request)
+                request.resolved_uri()
             }
             // The identity is the resolved URI the read below gave it.
             ResourceAccess::Dependency(identity) => identity.0.clone(),
@@ -347,7 +342,7 @@ impl Resolver for Access {
         Err(access.denied(AccessDenialReason::NotGranted))
     }
 
-    fn resolve(&self, request: ResolveRequest<'_>) -> crate::xslt::Result<ResolvedResource> {
+    fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
         let denied = || ResourceAccess::Request(request).denied(AccessDenialReason::NotGranted);
         if self.closed {
             self.refuse(CLOSED);
@@ -357,7 +352,7 @@ impl Resolver for Access {
             // A refusal ends the operation's reading: nothing is read after it.
             return Err(denied());
         }
-        let uri = Self::resolved(request);
+        let uri = request.resolved_uri();
         if !self.admits(&uri) {
             self.refuse(LOCATION);
             return Err(denied());

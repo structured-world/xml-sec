@@ -139,5 +139,5 @@ impl<R: Resolver + 'static> ExecutionEnvironment<R> {
     }
 }
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod tests;

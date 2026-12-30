@@ -35,14 +35,11 @@ fn the_derived_manifest_names_nothing_outside_the_package() {
     }
     // Cargo refuses to upload a package that says `publish = false`.
     assert!(derived["package"].get("publish").is_none());
-    // The shared sources test features the package lacks; rustc must know them.
+    // The sources test a feature the package lacks; rustc must know it.
     let known = derived["lints"]["rust"]["unexpected_cfgs"]["check-cfg"][0]
         .as_str()
         .unwrap();
-    assert_eq!(
-        known,
-        r#"cfg(feature, values("embedded", "benchmark-internals"))"#
-    );
+    assert_eq!(known, r#"cfg(feature, values("benchmark-internals"))"#);
     assert!(derived["features"].get("benchmark-internals").is_none());
 }
 

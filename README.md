@@ -275,8 +275,8 @@ An application that only transforms XML adds the engine with `cargo add xml-sec-
 is self-contained: it depends on registry crates alone and on no XML Security code, and CI builds
 and tests it from the unpacked archive (see
 [Standalone XSLT Engine](docs/ci-hardening.md#standalone-xslt-engine)).
-The optional `xslt` feature of `xml-sec` compiles the same
-engine sources and executes the XMLDSig XSLT transform with them; see
+The optional `xslt` feature of `xml-sec` depends on this crate and executes the XMLDSig XSLT
+transform with it, so an application that uses both has one engine; see
 [XML Digital Signatures](docs/xmldsig.md#xslt-transform).
 
 ## Specifications

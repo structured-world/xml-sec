@@ -6183,5 +6183,5 @@ fn optional_yes_no(value: &str, forward_compatible: bool) -> Result<Option<bool>
     }
 }
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod tests;

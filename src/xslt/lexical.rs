@@ -226,5 +226,5 @@ pub(crate) fn is_ncname_char(ch: char) -> bool {
         )
 }
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod tests;

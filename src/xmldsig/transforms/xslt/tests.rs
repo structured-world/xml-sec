@@ -1082,9 +1082,9 @@ fn entity_child_does_not_hide_repeated_namespace_declarations() {
                 parsed.document.contains(&format!(r#"xmlns:xsl="{XSL}""#)),
                 "{backend:?}: {child}"
             );
-            crate::xslt::Compiler::new(
-                std::sync::Arc::new(crate::xslt::NoResolver),
-                crate::xslt::CompileBudget::new(1 << 20, 0, 64, 1 << 24),
+            xml_sec_xslt::Compiler::new(
+                std::sync::Arc::new(xml_sec_xslt::NoResolver),
+                xml_sec_xslt::CompileBudget::new(1 << 20, 0, 64, 1 << 24),
             )
             .compile(&parsed.document, None)
             .expect("explicit stylesheet namespace survives");
@@ -1336,7 +1336,7 @@ fn workspace_refusals_report_what_every_stage_holds() {
     // Execution receives the workspace less the compiled stylesheet and the parsed
     // input. When it is refused, the reported total includes what those stages hold,
     // so it exceeds the workspace limit it names.
-    use crate::xslt::{CompileBudget, Compiler, Document as Tree, NoResolver, ParseBudget};
+    use xml_sec_xslt::{CompileBudget, Compiler, Document as Tree, NoResolver, ParseBudget};
     let stylesheet = stylesheet(r#"<xsl:template match="/"><out/></xsl:template>"#);
     let input = format!("<root>{}</root>", "a".repeat(4096));
     let compiled = Compiler::new(
@@ -2042,7 +2042,7 @@ fn the_parsed_input_is_charged_to_the_workspace_once() {
     // workspace. The engine opens its owned-byte count with the input's text length,
     // which that held tree already covers, so the workspace needs the held bytes plus
     // what execution needs beyond its opening charge, not that charge a second time.
-    use crate::xslt::{
+    use xml_sec_xslt::{
         CompileBudget, Compiler, Document as Tree, ExecutionEnvironment, ExecutionOptions,
         NoResolver, Parameters, ParseBudget,
     };

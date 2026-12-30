@@ -1317,5 +1317,5 @@ pub(crate) fn ensure(kind: BudgetKind, limit: usize, actual: usize) -> Result<()
     Ok(())
 }
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod tests;

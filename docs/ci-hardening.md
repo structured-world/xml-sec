@@ -72,15 +72,25 @@ the unpacked archive, with the xmlsec1 oracle and a disposable token. A test tha
 reads a sibling package or the donor checkout cannot pass there, so it stays out
 of the package through `include` in the root manifest and runs in the workspace.
 
+The packages under test take the XSLT engine from the package staged as
+[below](#standalone-xslt-engine), not from crates.io, where the version this core
+needs may not be published yet. The phase ends with two new applications outside
+the repository, one with the engine alone and one with the engine beside
+`xml-sec` and its `xslt` feature. They check the engine's output, a refused
+resource and the exact output limit, and that a signature with the XSLT transform
+digests the bytes the engine writes. The dependency graph of each must hold one
+engine.
+
 ### Standalone XSLT Engine
 
 ```sh
 cargo run -p xml-sec-tools -- xslt-package /new/directory/outside/the/repository
 ```
 
-`xml-sec` and the standalone engine `xml-sec-xslt` compile the same sources
-below `src/`, which Cargo cannot package from the engine's own directory. The
-command copies the tracked sources, examples, contract tests and notices into
+`xml-sec` depends on the standalone engine `xml-sec-xslt` for its `xslt` feature.
+The engine's sources lie below `src/`, with the XPath engine and XML decoder that
+`xml-sec` compiles too, where Cargo cannot package them from the engine's own
+directory. The command copies the tracked sources, examples, contract tests and notices into
 `source/`, with a manifest derived from the crate's own, and runs `cargo package`
 there. Everything after that works on the unpacked archive: its dependency graph
 must come from the registry and hold no other package of this repository, its
@@ -91,6 +101,17 @@ on the toolchain its `rust-version` names.
 The oracle corpus and the tests that read it stay in the repository. The command
 publishes nothing: a release tagged `xml-sec-xslt-v<version>` does, with
 `publish-crate xml-sec-xslt`, which uploads a package staged the same way.
+
+The release of `xml-sec` waits until crates.io has its engine version, and the
+release of `xml-sec-xades` until it has the core's. After the core is published,
+the release job builds and runs the two applications from crates.io alone:
+
+```sh
+cargo run -p xml-sec-tools -- xslt-consumer /new/directory/outside/the/repository
+```
+
+The command asks for the versions of the checkout, so it fails for a version that
+is not published.
 
 ## Pedantic Lint
 

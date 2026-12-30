@@ -44,7 +44,8 @@ fn published(run: &mut impl Run, package: &str, version: &str) -> Result<bool, S
     Ok(run.combined(&query)?.0.success())
 }
 
-fn workspace(run: &mut impl Run) -> Result<Value, Failure> {
+/// `cargo metadata` of the checkout, without dependencies.
+pub(crate) fn workspace(run: &mut impl Run) -> Result<Value, Failure> {
     let metadata = Step::new(
         "workspace metadata",
         "cargo",
@@ -55,33 +56,46 @@ fn workspace(run: &mut impl Run) -> Result<Value, Failure> {
     Ok(serde_json::from_str(&text).map_err(|error| format!("cargo metadata: {error}"))?)
 }
 
-/// GitHub dispatches one event per tag, in no guaranteed order. Wait before
-/// obtaining the short-lived publishing token, never publish a sibling here.
-fn prepare(run: &mut impl Run, tag: &str, mut wait: impl FnMut()) -> Result<&'static str, Failure> {
-    let metadata = workspace(run)?;
-    let core = version(&metadata, "xml-sec").ok_or("missing xml-sec manifest")?;
-    if tag.strip_prefix('v') == Some(core.as_str()) {
-        return Ok("xml-sec");
+/// Waits until crates.io shows `package@version`.
+fn wait_for(
+    run: &mut impl Run,
+    package: &str,
+    version: &str,
+    mut wait: impl FnMut(),
+) -> Result<(), Failure> {
+    for attempt in 1..=ATTEMPTS {
+        if published(run, package, version)? {
+            return Ok(());
+        }
+        if attempt < ATTEMPTS {
+            eprintln!("Waiting for {package} {version} on crates.io ({attempt}/{ATTEMPTS})");
+            wait();
+        }
     }
+    Err(format!("{package} {version} is not visible on crates.io").into())
+}
+
+/// GitHub dispatches one event per tag, in no guaranteed order. Wait before
+/// obtaining the short-lived publishing token, never publish a sibling here:
+/// the core waits for the XSLT engine it depends on, the adapter for the core.
+fn prepare(run: &mut impl Run, tag: &str, wait: impl FnMut()) -> Result<&'static str, Failure> {
+    let metadata = workspace(run)?;
     let engine =
         version(&metadata, xslt_package::PACKAGE).ok_or("missing xml-sec-xslt manifest")?;
     if tag.strip_prefix("xml-sec-xslt-v") == Some(engine.as_str()) {
         return Ok(xslt_package::PACKAGE);
     }
+    let core = version(&metadata, "xml-sec").ok_or("missing xml-sec manifest")?;
+    if tag.strip_prefix('v') == Some(core.as_str()) {
+        wait_for(run, xslt_package::PACKAGE, &engine, wait)?;
+        return Ok("xml-sec");
+    }
     let adapter = version(&metadata, "xml-sec-xades").ok_or("missing xml-sec-xades manifest")?;
-    if tag.strip_prefix("xml-sec-xades-v") != Some(adapter.as_str()) {
-        return Err(format!("release tag {tag} does not match a package version").into());
+    if tag.strip_prefix("xml-sec-xades-v") == Some(adapter.as_str()) {
+        wait_for(run, "xml-sec", &core, wait)?;
+        return Ok("xml-sec-xades");
     }
-    for attempt in 1..=ATTEMPTS {
-        if published(run, "xml-sec", &core)? {
-            return Ok("xml-sec-xades");
-        }
-        if attempt < ATTEMPTS {
-            eprintln!("Waiting for xml-sec {core} on crates.io ({attempt}/{ATTEMPTS})");
-            wait();
-        }
-    }
-    Err(format!("xml-sec {core} is not visible on crates.io").into())
+    Err(format!("release tag {tag} does not match a package version").into())
 }
 
 pub(crate) fn release_package(args: impl Iterator<Item = String>) -> Result<(), Failure> {

@@ -12247,8 +12247,8 @@ impl function::Function for CurrentNode {
     }
 }
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod tests;
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod namespace_projection_tests;

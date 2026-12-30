@@ -18,8 +18,11 @@ include = [
     "/README.md",
     "/assets/usdt-qr.svg",
     "/docs/**",
+    # `src/xslt` belongs to xml-sec-xslt and is not compiled here. It stays in
+    # this list because release-plz looks for a package's changes among its
+    # packaged files, and the engine's own crate directory holds no sources.
     "/src/**",
-    # The root of the standalone engine library, not a module of this one.
+    # The root of the engine's library, not a module of this one.
     "!/src/xslt_crate.rs",
     "/examples/**",
     "/benches/**",
@@ -54,10 +57,6 @@ resolver = "3"
 
 # Every member inherits one lint contract, so each existing clippy run in CI
 # enforces it on its own toolchain and feature graph.
-[workspace.lints.rust]
-# Sources shared through `#[path]` test features that only some members declare.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("embedded"))'] }
-
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 # Every pedantic lint is forbidden by name, so a local `#[allow]` or `#[expect]`
@@ -383,12 +382,8 @@ der = { version = "0.8", default-features = false, features = ["alloc", "pem"], 
 crypto-bigint = { version = "0.7", features = ["zeroize"], optional = true }
 crypto-primes = { version = "0.7.2", default-features = false, optional = true }
 
-# Dependencies of the embedded XSLT 1.0 engine (src/xslt).
-icu_collator = { version = "2.3.1", optional = true }
-icu_locale = { version = "2.3.1", optional = true }
-roxmltree = { version = "0.21", features = ["positions"], optional = true }
-time = { version = "0.3.55", features = ["local-offset"], optional = true }
-url = { version = "2", optional = true }
+# The XSLT 1.0 engine of the XMLDSig XSLT transform.
+xml-sec-xslt = { version = "0.1.1", path = "crates/xml-sec-xslt", optional = true }
 
 # Base64 of XMLDSig and XMLEnc values and the Base64 transform.
 structured-base64 = { version = "0.35",features = ["alloc"], optional = true }
@@ -571,8 +566,8 @@ c14n = []              # XML Canonicalization (inclusive + exclusive)
 # XMLDSig XSLT transform (http://www.w3.org/TR/1999/REC-xslt-19991116); its
 # engine shares state across threads and reads the host clock, so it needs std.
 # EXSLT `crypto:md5` and `crypto:sha1` are string functions of the engine
-# itself, not provider operations, so it compiles those two hashes.
-xslt = ["xmldsig", "std", "dep:icu_collator", "dep:icu_locale", "dep:md-5", "dep:memchr", "dep:roxmltree", "dep:sha1", "dep:time", "dep:url"]
+# itself, not provider operations, so it brings those two hashes.
+xslt = ["xmldsig", "std", "dep:memchr", "dep:xml-sec-xslt"]
 # Experimental libxmlsec1 algorithm identifiers; build capability is not policy permission.
 experimental-pq = ["xmldsig", "rustcrypto", "der/derive", "dep:slh-dsa", "dep:ml-kem", "dep:common", "dep:ctutils", "dep:hybrid-array", "dep:module-lattice", "dep:shake", "dep:const-oid", "signature/digest", "signature/alloc", "signature/rand_core"]
 # DSTU 4145 verification with GOST 34.311 and DSTU 7564; build capability is not policy permission.

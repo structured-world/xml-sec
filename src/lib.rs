@@ -102,7 +102,7 @@ mod rustcrypto_sha3;
 #[path = "rustcrypto_ml_dsa/lib.rs"]
 mod rustcrypto_ml_dsa;
 #[cfg(feature = "xmldsig")]
-// The standalone XSLT engine (src/xslt_crate.rs) mounts the same sources.
+// The XSLT engine's crate (src/xslt_crate.rs) mounts the same sources.
 // Only their XPath-facing surface is used by this package.
 #[doc(hidden)]
 #[allow(dead_code, unused_imports, missing_docs)]
@@ -120,11 +120,6 @@ mod sxd_xpath;
 // The internal xml-input crate also compiles this source for XSLT's wider API.
 #[allow(dead_code)]
 mod xml_input_shared;
-#[cfg(feature = "xslt")]
-#[doc(hidden)]
-#[allow(dead_code, unused_imports, missing_docs)]
-#[path = "xslt/lib.rs"]
-mod xslt;
 /// Bounded XML input decoding and lexical helpers.
 ///
 /// [`decode_xml_bounded`](xml_input::decode_xml_bounded) accepts trusted encoding metadata and a caller-supplied

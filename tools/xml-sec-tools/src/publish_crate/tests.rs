@@ -10,6 +10,8 @@ struct Registry {
     visible_from: Option<u32>,
     publish_succeeds: bool,
     lookups: u32,
+    /// The package versions looked up, in order.
+    queried: Vec<String>,
     publishes: u32,
 }
 
@@ -19,6 +21,7 @@ impl Registry {
             visible_from,
             publish_succeeds,
             lookups: 0,
+            queried: Vec::new(),
             publishes: 0,
         }
     }
@@ -61,6 +64,7 @@ impl Run for Registry {
             step.args
         );
         self.lookups += 1;
+        self.queried.push(step.args[3].clone());
         Ok((
             exit(self.visible_from.is_some_and(|from| self.lookups >= from)),
             String::new(),
@@ -71,9 +75,8 @@ impl Run for Registry {
 #[test]
 fn release_tags_select_only_the_matching_manifest() {
     // Independent versions must not route an adapter tag to the core or vice versa.
-    let mut registry = Registry::new(None, true);
-    assert_eq!(prepare(&mut registry, "v0.3.0", || {}).unwrap(), "xml-sec");
     // The engine depends on no other package here, so it waits for none.
+    let mut registry = Registry::new(None, true);
     let engine = prepare(&mut registry, "xml-sec-xslt-v0.2.0", || {}).unwrap();
     assert_eq!(engine, "xml-sec-xslt");
     for tag in [
@@ -88,22 +91,40 @@ fn release_tags_select_only_the_matching_manifest() {
     assert_eq!((registry.lookups, registry.publishes), (0, 0));
 }
 
+/// Each package that depends on another of this project: its tag, its name and
+/// the version it waits for.
+const DEPENDENTS: [(&str, &str, &str); 2] = [
+    ("v0.3.0", "xml-sec", "xml-sec-xslt@0.2.0"),
+    ("xml-sec-xades-v0.1.1", "xml-sec-xades", "xml-sec@0.3.0"),
+];
+
 #[test]
-fn adapter_waits_for_the_core_before_authentication() {
-    // GitHub may deliver the two releases out of order.
-    let mut registry = Registry::new(Some(3), true);
-    let mut waits = 0;
-    let name = prepare(&mut registry, "xml-sec-xades-v0.1.1", || waits += 1).unwrap();
-    assert_eq!(name, "xml-sec-xades");
-    assert_eq!((waits, registry.publishes), (2, 0));
+fn a_dependent_waits_for_its_dependency_before_authentication() {
+    // GitHub may deliver the releases out of order, and Cargo refuses to
+    // publish a package whose dependency the registry does not have.
+    for (tag, package, dependency) in DEPENDENTS {
+        let mut registry = Registry::new(Some(3), true);
+        let mut waits = 0;
+        let name = prepare(&mut registry, tag, || waits += 1).unwrap();
+        assert_eq!(name, package);
+        assert_eq!(registry.queried, [dependency; 3]);
+        assert_eq!((waits, registry.publishes), (2, 0));
+    }
 }
 
 #[test]
-fn missing_core_stops_the_adapter_release() {
+fn a_missing_dependency_stops_the_release() {
     // A rerun can resume after the dependency is published.
-    let mut registry = Registry::new(None, true);
-    assert!(prepare(&mut registry, "xml-sec-xades-v0.1.1", || {}).is_err());
-    assert_eq!((registry.lookups, registry.publishes), (ATTEMPTS, 0));
+    for (tag, _, dependency) in DEPENDENTS {
+        let mut registry = Registry::new(None, true);
+        let failure = prepare(&mut registry, tag, || {}).unwrap_err();
+        let expected = format!(
+            "{} is not visible on crates.io",
+            dependency.replace('@', " ")
+        );
+        assert_eq!(failure.message, expected);
+        assert_eq!((registry.lookups, registry.publishes), (ATTEMPTS, 0));
+    }
 }
 
 #[test]
