@@ -4710,6 +4710,21 @@ fn rsa_1_5_recipient(cipher_value: &str) -> String {
     )
 }
 
+/// Starts the library with RSAES-PKCS1-v1_5 enabled, which it registers
+/// disabled.
+///
+/// # Safety
+/// As [`start_up`].
+#[cfg(feature = "legacy-algorithms")]
+unsafe fn start_up_with_rsa_1_5() {
+    // SAFETY: by the caller's contract; the klass is static.
+    unsafe {
+        start_up();
+        let klass = crate::ffi::transforms::transport::rsa_pkcs1();
+        assert_eq!(crate::ffi::transforms::xmlSecTransformIdsRegister(klass), 0);
+    }
+}
+
 /// The key a `KeyInfo` read of `doc` for `operation` yields with `mngr`, an
 /// HMAC key of 128 bits, and the reasons it reported.
 ///
@@ -4762,7 +4777,7 @@ fn an_rsa_1_5_key_serves_every_operation_without_showing_its_padding() {
     // SAFETY: the library, documents, contexts and a key set up and released
     // here, on this thread alone.
     unsafe {
-        start_up();
+        start_up_with_rsa_1_5();
         let value = rsa_transported(crate::ffi::transforms::transport::rsa_pkcs1(), &[0x5a; 16]);
         // One Base64 digit changed in the middle: a ciphertext below the
         // modulus whose padding the private key rejects.
@@ -4871,7 +4886,7 @@ fn content_made_under_an_rsa_1_5_key_decrypts_alike_whatever_its_padding() {
     // SAFETY: the library, documents, contexts and a keys manager set up and
     // released here, on this thread alone.
     unsafe {
-        start_up();
+        start_up_with_rsa_1_5();
         let value = rsa_transported(crate::ffi::transforms::transport::rsa_pkcs1(), &[0x5a; 16]);
         let mut tampered = value.clone().into_bytes();
         let at = tampered.len() / 2;

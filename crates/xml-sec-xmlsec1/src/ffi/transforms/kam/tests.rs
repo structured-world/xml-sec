@@ -611,6 +611,9 @@ fn dh_parties_agree_through_the_originators_key_value() {
         let plaintext = b"agreed content";
         // SAFETY: the library is initialized; every object is released.
         unsafe {
+            // DH-ES is registered disabled.
+            let dh_es = crate::ffi::crypto::xmlSecTransformDhEsGetKlass();
+            assert_eq!(crate::ffi::transforms::xmlSecTransformIdsRegister(dh_es), 0);
             let doc = document(DH_TEMPLATE);
             let sender = manager(&[
                 (DH_FIRST_KEY, c"dhx-rfc5114-3-first"),

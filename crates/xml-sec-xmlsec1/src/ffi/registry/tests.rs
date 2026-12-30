@@ -19,11 +19,11 @@ use crate::ffi::keysdata::{
     xmlSecKeyDataIdsGetEnabled, xmlSecKeyDataIdsInit, xmlSecKeyDataIdsRegister,
     xmlSecKeyDataIdsRegisterDisabled,
 };
-use crate::ffi::list::{xmlSecPtrListAdd, xmlSecPtrListGetSize};
+use crate::ffi::list::{xmlSecPtrListAdd, xmlSecPtrListGetSize, xmlSecPtrListRemove};
 use crate::ffi::tests::own_process;
 use crate::ffi::transforms::{
     XmlSecTransformKlass, builtin, xmlSecTransformIdsGet, xmlSecTransformIdsInit,
-    xmlSecTransformIdsRegister,
+    xmlSecTransformIdsIsEnabled, xmlSecTransformIdsRegister, xmlSecTransformIdsRegisterDisabled,
 };
 
 /// One report: function, object, subject, reason and message.
@@ -124,34 +124,36 @@ pub(crate) unsafe fn names<K>(array: *mut *const K, name: fn(&K) -> *const u8) -
     names
 }
 
-/// `EncryptedKey`'s klass under other texts.
-fn key_data(name: &'static CStr, href: *const u8, node: *const u8) -> *const XmlSecKeyDataKlass {
+/// `EncryptedKey`'s klass under other texts. A test that has it registered
+/// leaks it: a registered klass outlives its registration.
+fn key_data(name: &'static CStr, href: *const u8, node: *const u8) -> XmlSecKeyDataKlass {
     // SAFETY: a static klass.
     let base = unsafe { &*xmlSecKeyDataEncryptedKeyGetKlass() };
-    Box::leak(Box::new(XmlSecKeyDataKlass {
+    XmlSecKeyDataKlass {
         name: name.as_ptr().cast(),
         href,
         data_node_name: node,
         ..*base
-    }))
+    }
 }
 
-/// The Base64 klass under other texts.
-fn transform(name: &'static CStr, href: *const u8) -> *const XmlSecTransformKlass {
+/// The Base64 klass under other texts, leaked as [`key_data`]'s is.
+fn transform(name: &'static CStr, href: *const u8) -> XmlSecTransformKlass {
     // SAFETY: a static klass.
     let base = unsafe { &*builtin::base64() };
-    Box::leak(Box::new(XmlSecTransformKlass {
+    XmlSecTransformKlass {
         name: name.as_ptr().cast(),
         href,
         ..*base
-    }))
+    }
 }
 
 #[test]
 fn key_data_with_a_taken_text_is_refused() {
     record_reports();
     let none = std::ptr::null();
-    // SAFETY: the registries are this test's alone; klasses are leaked.
+    // SAFETY: the registries are this test's alone; a refused klass is not
+    // kept, the registered one is leaked.
     unsafe {
         assert_eq!(xmlSecKeyDataIdsInit(), 0);
         let held = &*xmlSecKeyDataEncryptedKeyGetKlass();
@@ -186,7 +188,7 @@ fn key_data_with_a_taken_text_is_refused() {
                     "xmlSecKeyDataIdsRegisterDisabled",
                 ),
             ] {
-                assert_eq!(register(klass), -1, "{message}");
+                assert_eq!(register(&raw const klass), -1, "{message}");
                 assert_eq!(
                     reports(),
                     [
@@ -201,7 +203,7 @@ fn key_data_with_a_taken_text_is_refused() {
         }
         assert_eq!(xmlSecPtrListGetSize(xmlSecKeyDataIdsGet()), size);
         // The element's name in another namespace is another element.
-        let mut elsewhere = std::ptr::read(key_data(c"other", none, held.data_node_name));
+        let mut elsewhere = key_data(c"other", none, held.data_node_name);
         elsewhere.data_node_ns = std::ptr::null();
         assert_eq!(xmlSecKeyDataIdsRegister(Box::leak(Box::new(elsewhere))), 0);
         assert_eq!(reports(), [""; 0]);
@@ -211,7 +213,8 @@ fn key_data_with_a_taken_text_is_refused() {
 #[test]
 fn a_transform_with_a_taken_text_is_refused() {
     record_reports();
-    // SAFETY: the registry is this test's alone; klasses are leaked.
+    // SAFETY: the registry is this test's alone; a refused klass is not kept,
+    // the registered ones are leaked.
     unsafe {
         assert_eq!(xmlSecTransformIdsInit(), 0);
         let href = (*builtin::base64()).href;
@@ -230,26 +233,42 @@ fn a_transform_with_a_taken_text_is_refused() {
                 "duplicate transform name: base64",
             ),
         ] {
-            assert_eq!(xmlSecTransformIdsRegister(klass), -1, "{message}");
-            assert_eq!(
-                reports(),
-                [
-                    format!("{step}|{name}||12|{message}"),
-                    format!("xmlSecIndexedTransformIdsAdd|{name}|{step}|1|"),
-                    format!(
-                        "xmlSecTransformIdsRegister|{name}|\
-                         xmlSecIndexedTransformIdsAdd(&xmlSecAllTransformIds)|1|"
-                    ),
-                ]
-            );
+            let klass = &raw const klass;
+            for (register, func) in [
+                (
+                    xmlSecTransformIdsRegister as unsafe extern "C" fn(_) -> c_int,
+                    "xmlSecTransformIdsRegister",
+                ),
+                (
+                    xmlSecTransformIdsRegisterDisabled,
+                    "xmlSecTransformIdsRegisterDisabled",
+                ),
+            ] {
+                assert_eq!(register(klass), -1, "{message}");
+                assert_eq!(
+                    reports(),
+                    [
+                        format!("{step}|{name}||12|{message}"),
+                        format!("xmlSecIndexedTransformIdsAdd|{name}|{step}|1|"),
+                        format!(
+                            "{func}|{name}|\
+                             xmlSecIndexedTransformIdsAdd(&xmlSecAllTransformIds)|1|"
+                        ),
+                    ]
+                );
+            }
+            // A refused klass leaves nothing behind: put into the public list
+            // by its caller, it is enabled as any klass there is.
+            let ids = xmlSecTransformIdsGet();
+            assert_eq!(xmlSecPtrListAdd(ids, klass.cast_mut().cast()), 0);
+            assert_eq!(xmlSecTransformIdsIsEnabled(klass), 1, "{message}");
+            assert_eq!(xmlSecPtrListRemove(ids, size), 0);
         }
         assert_eq!(xmlSecPtrListGetSize(xmlSecTransformIdsGet()), size);
         // Two klasses without an identifier do not share one.
         for name in [c"first", c"second"] {
-            assert_eq!(
-                xmlSecTransformIdsRegister(transform(name, std::ptr::null())),
-                0
-            );
+            let klass = Box::leak(Box::new(transform(name, std::ptr::null())));
+            assert_eq!(xmlSecTransformIdsRegister(klass), 0);
         }
         assert_eq!(reports(), [""; 0]);
     }
@@ -271,6 +290,7 @@ fn key_data_is_held_once_and_stays_enabled() {
         assert_eq!(sizes(), before);
         // A klass registered disabled is enabled by registering it.
         let added = key_data(c"added", std::ptr::null(), std::ptr::null());
+        let added: *const XmlSecKeyDataKlass = Box::leak(Box::new(added));
         assert_eq!(xmlSecKeyDataIdsRegisterDisabled(added), 0);
         assert_eq!(sizes(), (before.0 + 1, before.1));
         assert_eq!(xmlSecKeyDataIdsRegister(added), 0);

@@ -105,6 +105,9 @@ d0ccc463a8bf19b959ef5ccceaace675da9be87c368d069cae15ce7a1f3a7c97  xmlenc/aleksey
 3c99cb15f1b0fd794f7a48bdf76dd5895850a7bbee8cc15ed8404b784170ca6e  xmlenc/aleksey-xmlenc-01/enc-aes256-kt-ml-kem-768.data
 689aeb1139b9805cdc3582a2e05fee82d00cf923fc2c02b74a627eae8309652a  xmlenc/aleksey-xmlenc-01/enc-aes256-kt-ml-kem-768.tmpl
 94b1cbe5f5b6d970604e84985f6467a3f02867c6468d07cc8806a85c22d12de2  xmlenc/aleksey-xmlenc-01/enc-aes256-kt-ml-kem-768.xml
+3c99cb15f1b0fd794f7a48bdf76dd5895850a7bbee8cc15ed8404b784170ca6e  xmlenc/aleksey-xmlenc-01/enc-aes256-kt-rsa_1_5.data
+56f322ed3478c8dbc4c4be1a11d9cb65e7308a9b8358e1766e98296235f91328  xmlenc/aleksey-xmlenc-01/enc-aes256-kt-rsa_1_5.tmpl
+2f224644f97d321163b2eae774e38500e5ed8bd5fbbe356bc618ed8cd4cd7b8b  xmlenc/aleksey-xmlenc-01/enc-aes256-kt-rsa_1_5.xml
 3c99cb15f1b0fd794f7a48bdf76dd5895850a7bbee8cc15ed8404b784170ca6e  xmlenc/aleksey-xmlenc-01/enc-aes256-kt-rsa_oaep_enc11_sha256-params.data
 415333257ce1b845926254f60b36dbb9641c881ea6152c986711f14159ec650c  xmlenc/aleksey-xmlenc-01/enc-aes256-kt-rsa_oaep_enc11_sha256-params.tmpl
 0d26b238f5ab32a261fc81aa65512b697a57a8fc3e6d63f05848d9d8705e14c1  xmlenc/aleksey-xmlenc-01/enc-aes256-kt-rsa_oaep_enc11_sha256-params.xml

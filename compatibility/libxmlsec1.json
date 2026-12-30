@@ -25094,6 +25094,15 @@
     },
     {
       "kind": "cli-option",
+      "name": "--enabled-reference-transforms",
+      "source": "apps/xmlsec.c",
+      "detail": "static xmlSecAppCmdLineParam enabledReferenceTransformsParam = { xmlSecAppCmdLineTopicDSigCommon, \"--enabled-reference-transforms\", NULL, \"--enabled-reference-transforms <list>\" \"\\n\\tcomma-separated list of transforms to enable for <dsig:Transform/> elements\" \"\\n\\tinside <dsig:Transforms/> and <dsig:DigestMethod> of <dsig:Reference> (and\" \"\\n\\t<dsig:Manifest> reference) elements. When set, only the listed transforms\" \"\\n\\tare enabled for Reference processing; by default, all globally enabled\" \"\\n\\ttransforms are used.\" \"\\n\\tUse \\\"--list-transforms\\\" to view transform names.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
+      "only_in": "master",
+      "classification": "planned-cli-options",
+      "divergence": "master-command-options"
+    },
+    {
+      "kind": "cli-option",
       "name": "--enabled-reference-uris",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledRefUrisParam = { xmlSecAppCmdLineTopicDSigCommon, \"--enabled-reference-uris\", NULL, \"--enabled-reference-uris <list>\" \"\\n\\tcomma separated list of the following values:\" \"\\n\\t\\\"empty\\\", \\\"same-doc\\\", \\\"local\\\", \\\"remote\\\", \\\"any\\\" to restrict possible URI\" \"\\n\\tattribute values for the <dsig:Reference> element\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
@@ -25114,6 +25123,24 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledRetrievalMethodUrisParam = { xmlSecAppCmdLineTopicKeysMngr, \"--enabled-retrieval-method-uris\", NULL, \"--enabled-retrieval-method-uris <list>\" \"\\n\\tcomma separated list of the following values:\" \"\\n\\t\\\"empty\\\", \\\"same-doc\\\", \\\"local\\\", \\\"remote\\\", \\\"any\\\" to restrict possible URI\" \"\\n\\tattribute values for the <dsig:RetrievalMethod> element.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "classification": "planned-cli-options"
+    },
+    {
+      "kind": "cli-option",
+      "name": "--enabled-signature-transforms",
+      "source": "apps/xmlsec.c",
+      "detail": "static xmlSecAppCmdLineParam enabledSignatureTransformsParam = { xmlSecAppCmdLineTopicDSigCommon, \"--enabled-signature-transforms\", NULL, \"--enabled-signature-transforms <list>\" \"\\n\\tcomma-separated list of transforms to enable for <dsig:CanonicalizationMethod>\" \"\\n\\tand <dsig:SignatureMethod> elements in <dsig:SignedInfo>. When set, only\" \"\\n\\tthe listed transforms are enabled for SignedInfo processing; by default,\" \"\\n\\tall globally enabled transforms are used.\" \"\\n\\tUse \\\"--list-transforms\\\" to view transform names.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
+      "only_in": "master",
+      "classification": "planned-cli-options",
+      "divergence": "master-command-options"
+    },
+    {
+      "kind": "cli-option",
+      "name": "--enabled-transforms",
+      "source": "apps/xmlsec.c",
+      "detail": "static xmlSecAppCmdLineParam enabledTransformsParam = { xmlSecAppCmdLineTopicDSigCommon | xmlSecAppCmdLineTopicEncCommon, \"--enabled-transforms\", NULL, \"--enabled-transforms <list>\" \"\\n\\tcomma-separated list of transforms to enable for all transform contexts\" \"\\n\\tused by the operation: for sign/verify, <dsig:CanonicalizationMethod>,\" \"\\n\\t<dsig:SignatureMethod>, <dsig:Transform/> and <dsig:DigestMethod> (and\" \"\\n\\tKeyInfo encryption, RetrievalMethod and KeyInfoReference transforms);\" \"\\n\\tfor encrypt/decrypt, <enc:EncryptionMethod> and <enc:CipherReference>\" \"\\n\\ttransforms (and KeyInfo encryption, RetrievalMethod and KeyInfoReference\" \"\\n\\ttransforms). When set, only the listed transforms are enabled for those\" \"\\n\\tcontexts; by default, all globally enabled transforms are used.\" \"\\n\\tMore specific options add to their respective sets only:\" \"\\n\\t--enabled-signature-transforms and --enabled-reference-transforms add to\" \"\\n\\tthe sign/verify signature-level and reference sets;\" \"\\n\\t--enabled-enc-transforms adds to the KeyInfo encryption contexts only\" \"\\n\\t(not top-level <enc:EncryptionMethod>); and\" \"\\n\\t--enabled-retrieval-method-transforms and\" \"\\n\\t--enabled-key-info-reference-transforms add to the RetrievalMethod and\" \"\\n\\tKeyInfoReference transform sets respectively.\" \"\\n\\tUse \\\"--list-transforms\\\" to view transform names.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
+      "only_in": "master",
+      "classification": "planned-cli-options",
+      "divergence": "master-command-options"
     },
     {
       "kind": "cli-option",

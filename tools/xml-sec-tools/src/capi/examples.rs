@@ -40,10 +40,12 @@ const PORT: &str = "tests/examples";
 /// other programs' outputs are.
 const KEPT: &str = "target/capi-xmlsec1";
 
-/// Each libxml2 tree call to the tree function it is shaped like, and each
+/// Each libxml2 tree call to the tree function it is shaped like, each
 /// call that reads a file to the helper of `port.h` that reads it in the
-/// program and calls the memory entry point.
-const RENAMES: [(&str, &str); 17] = [
+/// program and calls the memory entry point, and the crypto library's
+/// initialization to the helper that also enables what the release does.
+const RENAMES: [(&str, &str); 18] = [
+    ("xmlSecCryptoInit", "portCryptoInit"),
     ("xsltNewSecurityPrefs", "xsNewSecurityPrefs"),
     ("xsltSetSecurityPrefs", "xsSetSecurityPrefs"),
     ("xsltSecurityForbid", "xsSecurityForbid"),
@@ -396,15 +398,18 @@ impl Runs<'_> {
             .ok_or_else(|| format!("example {program} was not built"))
     }
 
-    /// The output of `program` run with `args` in the examples' directory,
-    /// the oracle's build when `oracle`.
+    /// What `program` run with `args` in the examples' directory did, the
+    /// oracle's build when `oracle`.
+    ///
+    /// # Errors
+    /// A failure for any reason but a disabled transform.
     fn output(
         &self,
         runner: &mut impl Run,
         program: &Path,
         args: &[PathBuf],
         oracle: bool,
-    ) -> Result<String, Failure> {
+    ) -> Result<Outcome, Failure> {
         let mut step = if oracle {
             oracle_program_step(program, args, self.prefix, self.library)
         } else {
@@ -412,6 +417,16 @@ impl Runs<'_> {
         };
         step.directory = Some(self.examples.to_path_buf());
         standard_output(runner, &step)
+            .map(Outcome::Printed)
+            .or_else(|failure| {
+                // Master refuses its own examples of algorithms it disables;
+                // its error report, on standard error, says which.
+                let (status, text) = runner.combined(&step)?;
+                match disabled_transforms(&text) {
+                    Some(disabled) if !status.success() => Ok(Outcome::Disabled(disabled)),
+                    _ => Err(failure),
+                }
+            })
     }
 
     /// Runs `case` against both builds as `check` compares it and returns
@@ -449,8 +464,13 @@ impl Runs<'_> {
                 };
                 let ours = self.output(runner, &each.ours, &args, false)?;
                 let theirs = self.output(runner, &each.oracle, &args, true)?;
-                let produced = write("ours", &ours)?;
-                let reference = write("oracle", &theirs)?;
+                let (Outcome::Printed(ours), Outcome::Printed(theirs)) = (&ours, &theirs) else {
+                    // There is no output to read back.
+                    compare(&label, &theirs, &ours)?;
+                    return Ok(label);
+                };
+                let produced = write("ours", ours)?;
+                let reference = write("oracle", theirs)?;
                 let program = &self.find(&reader.program)?.oracle;
                 // The reader's own arguments, the document first.
                 let with = |document: PathBuf| {
@@ -544,11 +564,41 @@ fn build(
     Ok(built)
 }
 
-/// Fails with the first line where `actual` differs from `expected`.
-fn compare(label: &str, expected: &str, actual: &str) -> Result<(), Failure> {
+/// What a run of an example did.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    /// It succeeded and printed this.
+    Printed(String),
+    /// It failed over transforms its library disables, one line for each
+    /// error report naming one.
+    Disabled(String),
+}
+
+/// The transforms the error reports in `text` name as disabled, a line each:
+/// a report from its object on, without the function and source line that
+/// found it, which are each library's own.
+fn disabled_transforms(text: &str) -> Option<String> {
+    let mut disabled = String::new();
+    for line in text.lines().filter(|line| line.contains(":error=35:")) {
+        let (_, report) = line.split_once(":obj=")?;
+        disabled.push_str(report);
+        disabled.push('\n');
+    }
+    (!disabled.is_empty()).then_some(disabled)
+}
+
+/// Fails unless both sides did the same, with the first line where `actual`
+/// differs from `expected`.
+fn compare(label: &str, expected: &Outcome, actual: &Outcome) -> Result<(), Failure> {
     if expected == actual {
         return Ok(());
     }
+    let (Outcome::Printed(expected), Outcome::Printed(actual)) = (expected, actual) else {
+        return Err(format!(
+            "example {label} ends differently from libxmlsec1: {expected:?}, ours {actual:?}"
+        )
+        .into());
+    };
     // Lines agree when only the line endings or a final newline differ.
     let difference = first_difference(expected, actual)
         .unwrap_or_else(|| "the outputs differ in line endings or a final newline".to_owned());

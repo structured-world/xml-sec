@@ -339,7 +339,7 @@
     {
       "id": "planned-cli-options",
       "kinds": ["cli-option"],
-      "name_regex": "^--(?:allow-empty-input|base64-line-size|camellia-key|chacha20-key|concatkdf-key|crl-der|crl-pem|depth|dtd-file|enabled-cipher-reference-uris|enabled-enc-transforms|enabled-key-info-reference-transforms|enabled-key-info-reference-uris|enabled-retrieval-method-transforms|enabled-retrieval-method-uris|hkdf-key|hmac-min-out-len|keyinfo-flags|max-encrypted-key-level|node-xpath|optimize-for-memory|pbkdf2-key|repeat|store-references|store-signatures|transform-binary-chunk-size|transform-max-depth|verification-gmt-time|verification-time|verify-keys|X509-skip-time-checks)$",
+      "name_regex": "^--(?:allow-empty-input|base64-line-size|camellia-key|chacha20-key|concatkdf-key|crl-der|crl-pem|depth|dtd-file|enabled-cipher-reference-uris|enabled-enc-transforms|enabled-key-info-reference-transforms|enabled-key-info-reference-uris|enabled-reference-transforms|enabled-retrieval-method-transforms|enabled-retrieval-method-uris|enabled-signature-transforms|enabled-transforms|hkdf-key|hmac-min-out-len|keyinfo-flags|max-encrypted-key-level|node-xpath|optimize-for-memory|pbkdf2-key|repeat|store-references|store-signatures|transform-binary-chunk-size|transform-max-depth|verification-gmt-time|verification-time|verify-keys|X509-skip-time-checks)$",
       "outcome": "planned",
       "rationale": "No command implements this libxmlsec1 option yet; the command refuses it, as not applicable when it parses the name, as unsupported otherwise.",
       "evidence": "native-cli-tests"

@@ -1374,10 +1374,11 @@ fn decrypts_iso_latin1_element_and_content_donor_documents() {
 
 #[cfg(feature = "legacy-algorithms")]
 #[test]
-fn decrypts_rsa15_documents_with_certificate_selector_metadata() {
+fn decrypts_rsa15_documents_whatever_selector_names_the_key() {
     // The donor decrypt invocation supplies this private key explicitly.
     // X509 metadata is not an authorization source: these cases demonstrate
     // decryption with a caller-selected key, not certificate trust validation.
+    // One document names its key with a KeyName instead.
     use xml_sec::policy::DecryptionPolicy;
     use xml_sec::xmlenc::KeyTransportAlgorithm;
     let pem = std::fs::read_to_string("tests/fixtures/keys/rsa/rsa-4096-key.pem").unwrap();
@@ -1397,6 +1398,7 @@ fn decrypts_rsa15_documents_with_certificate_selector_metadata() {
     let context = DecryptContext::new(&resolver).policy(policy);
     let c14n = C14nAlgorithm::new(C14nMode::Inclusive1_0, false);
     for name in [
+        "enc-aes256-kt-rsa_1_5",
         "enc_rsa_1_5_x509_subject_name",
         "enc_rsa_1_5_x509_issuer_name_serial",
         "enc_rsa_1_5_x509_ski",
@@ -3323,7 +3325,7 @@ fn complete_corpora_execute_every_vector_exactly_once() {
     decrypts_aleksey_rsa_oaep_document_vectors();
     decrypts_each_recipient_in_the_two_transport_key_vector();
     decrypts_iso_latin1_element_and_content_donor_documents();
-    decrypts_rsa15_documents_with_certificate_selector_metadata();
+    decrypts_rsa15_documents_whatever_selector_names_the_key();
     decrypts_oaep_documents_with_two_recipients_and_large_input();
     legacy_oaep_donor_hashes_require_permission_then_decrypt();
     for name in ml_kem_corpus::execute(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))) {

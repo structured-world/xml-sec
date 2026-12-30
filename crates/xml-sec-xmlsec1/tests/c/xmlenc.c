@@ -1041,8 +1041,17 @@ int main(void) {
         printf("crypto init failed\n");
         return 1;
     }
+#if XS_MASTER_BEHAVIOR
+    /* Master registers these disabled; a program that needs them enables them. */
+    if (xmlSecTransformIdsRegister(xmlSecTransformRsaPkcs1Id) < 0 ||
+        xmlSecTransformIdsRegister(xmlSecTransformDhEsId) < 0 ||
+        xmlSecTransformIdsRegister(xmlSecTransformChaCha20Id) < 0) {
+        printf("transforms not enabled\n");
+        return 1;
+    }
+#endif
 
-    decrypt("element", xmlSecTypeEncElement, "<secret xmlns=\"urn:envelope\">payload</secret>", 0);
+    decrypt("element", xmlSecTypeEncElement,"<secret xmlns=\"urn:envelope\">payload</secret>", 0);
     decrypt("element returning the node", xmlSecTypeEncElement,
             "<secret xmlns=\"urn:envelope\">payload</secret>", XMLSEC_ENC_FLAGS_RETURN_REPLACED_NODE);
     decrypt("content", xmlSecTypeEncContent, "text <b xmlns=\"urn:envelope\">bold</b>", 0);

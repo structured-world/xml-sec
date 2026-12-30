@@ -1460,6 +1460,11 @@ unsafe fn node_read(
 /// Whether a document may use the klass `id` in `ctx`: the klasses the
 /// context enables decide, or the registry's enabled ones when it names none.
 ///
+/// This is libxmlsec1's selection of klasses, a caller's own without a core
+/// algorithm included, so it has no counterpart in the typed policy. It only
+/// takes klasses away: what it leaves, the operation's policy admits or
+/// refuses in the core.
+///
 /// # Safety
 /// `ctx` is an initialized context; `id` is a klass.
 unsafe fn admits(ctx: *mut XmlSecTransformCtx, id: *const XmlSecTransformKlass) -> bool {
@@ -1893,14 +1898,21 @@ unsafe fn select_fragment(
             );
             return -1;
         }
-        let selected = if visa3d && !scheme {
-            xpath::visa3d_hack()
+        // An expression the document writes, and the hack, are held to the
+        // enabled list as a `Transform` element is. A bare name is not: the
+        // library selects its id with the transform itself, as XMLDSig 1.1
+        // section 4.4.3.3 has a same-document reference dereferenced, like
+        // the canonicalization a chain gets without naming it.
+        let checked = if scheme {
+            Some(xpath::xpointer())
+        } else if visa3d {
+            Some(xpath::visa3d_hack())
         } else {
-            xpath::xpointer()
+            None
         };
-        // The transform a URI implies is held to the enabled list as a
-        // `Transform` element's is.
-        if !uri_klass_enabled(ctx, selected, location, uri) {
+        if let Some(klass) = checked
+            && !uri_klass_enabled(ctx, klass, location, uri)
+        {
             return -1;
         }
         let (expression, kind) = if scheme {

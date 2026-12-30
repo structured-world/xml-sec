@@ -903,19 +903,21 @@ fn base64_input_is_bounded_per_run() {
     assert_eq!(run(&vec![b'\n'; limit + 1]), -1);
 }
 
-/// The `XPointer` transform a fragment implies is held to the context's
-/// enabled list as a `Transform` element's is: refused while the list leaves
-/// it out, selected while the list is empty or names it.
+/// An `XPointer` expression a document writes is held to the context's enabled
+/// list as a `Transform` element is: refused while the list leaves the
+/// transform out, selected while the list is empty or names it. The transform
+/// the library itself selects an id with is not.
 #[test]
-fn a_fragment_needs_the_xpointer_transform_enabled() {
+fn only_a_written_xpointer_needs_the_transform_enabled() {
     crate::ffi::tests::own_process();
     let xml = b"<r/>";
     // SAFETY: the document and contexts are used while live.
     unsafe {
         let doc = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
         assert!(!doc.is_null());
-        let set = |enabled: &[*const super::XmlSecTransformKlass]| {
+        let set_uri = |uri: &CStr, enabled: &[*const super::XmlSecTransformKlass]| {
             let ctx = xmlSecTransformCtxCreate();
+            (*ctx).enabled_uris = 0xFFFF;
             for klass in enabled {
                 assert_eq!(
                     crate::ffi::list::xmlSecPtrListAdd(
@@ -927,12 +929,16 @@ fn a_fragment_needs_the_xpointer_transform_enabled() {
             }
             let status = super::ctx::xmlSecTransformCtxSetUri(
                 ctx,
-                c"#xpointer(id('x'))".as_ptr().cast(),
+                uri.as_ptr().cast(),
                 nodes::first_child(doc),
             );
+            if status == 0 {
+                assert_eq!((*(*ctx).first).id, super::xpath::xpointer());
+            }
             xmlSecTransformCtxDestroy(ctx);
             status
         };
+        let set = |enabled: &[_]| set_uri(c"#xpointer(id('x'))", enabled);
         // A context without a list of its own takes the registry's, where the
         // transform is only once the registry is filled.
         assert_eq!(set(&[]), -1);
@@ -940,6 +946,11 @@ fn a_fragment_needs_the_xpointer_transform_enabled() {
         assert_eq!(set(&[]), 0);
         assert_eq!(set(&[super::xpath::xpointer()]), 0);
         assert_eq!(set(&[super::xpath::xpath()]), -1);
+        let others = [super::xpath::xpath()];
+        assert_eq!(set_uri(c"#xmlns(a=urn:a)xpointer(//a:b)", &others), -1);
+        for bare in [c"#chapter1", c"other.xml#chapter1"] {
+            assert_eq!(set_uri(bare, &others), 0, "{bare:?}");
+        }
         xml_sec_libxml2::document::free(doc);
     }
 }

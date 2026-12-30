@@ -205,6 +205,20 @@ be accepted even when every cryptographic signature is valid.
   names no enabled klass is refused, whatever the flags. A program that calls
   `xmlSecInit` has both registries filled. The debug dumps keep the release's
   text for an empty list, `all`.
+- As in libxmlsec1 master, the crypto library registers these transforms
+  disabled: `chacha20`, `dh-es`, `dsa-sha1`, `ecdsa-ripemd160`, `ecdsa-sha1`,
+  `hmac-md5`, `hmac-ripemd160`, `kw-tripledes`, `md5`, `ripemd160`, `rsa-1_5`,
+  `rsa-md5`, `rsa-pss-sha1`, `rsa-ripemd160`, `rsa-sha1`, `sha1` and
+  `tripledes-cbc`. Reading a document that uses one fails with
+  `XMLSEC_ERRORS_R_TRANSFORM_DISABLED`, where 1.3.14 processes it. A program
+  that needs one enables it for the whole process, with
+  `xmlSecTransformIdsRegister` after `xmlSecCryptoInit`, or for one context,
+  with a function such as `xmlSecDSigCtxEnableSignatureTransform`. The list of
+  a context replaces the enabled ones of the process, so it names every
+  transform the document uses, canonicalization included. Enabling a klass
+  admits nothing the operation's policy refuses.
+- A same-document `URI` written as a bare name (`#id`) needs no enabled
+  XPointer transform; one written as `#xpointer(...)` or `#xmlns(...)` does.
 - A signature is made and checked by the Rust core, not by running the
   transform contexts of the C library. After `xmlSecDSigCtxSign` or
   `xmlSecDSigCtxVerify`, the `transformCtx` of the signature context and of its

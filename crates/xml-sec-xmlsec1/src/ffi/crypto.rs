@@ -24,7 +24,10 @@ use super::library::{VERSION_EXACT, xmlSecCheckVersionExt, xmlSecGetDefaultCrypt
 use super::list::{
     XmlSecPtrList, XmlSecPtrListKlass, xmlSecPtrListAdd, xmlSecPtrListFinalize, xmlSecPtrListRemove,
 };
-use super::transforms::{Global, XmlSecTransformKlass, xmlSecTransformIdsRegister, zero_list};
+use super::transforms::{
+    Global, XmlSecTransformKlass, xmlSecTransformIdsRegister, xmlSecTransformIdsRegisterDisabled,
+    zero_list,
+};
 use super::transforms::{ciphers, digests, hmac, kam, kdf, kem, signatures, transport};
 use super::version::VERSION;
 use super::{app, asymkeys, mlkemkeys, sigkeys, symkeys, x509, xdhkeys};
@@ -690,6 +693,11 @@ pub(crate) unsafe extern "C" fn xmlSecCryptoDLGetFunctions() -> *mut XmlSecCrypt
     CURRENT.load(Ordering::Acquire)
 }
 
+/// How a table's klass enters its registry: used by every context, or only by
+/// one that enables it.
+const ENABLED: bool = true;
+const DISABLED: bool = false;
+
 /// Registers the klass a key-data getter of a table returns, enabled or not.
 ///
 /// # Safety
@@ -724,24 +732,37 @@ unsafe fn register_key_data(getter: KeyDataGetter, enabled: bool) -> Option<()> 
     Some(())
 }
 
-/// Registers the klass a transform getter of a table returns.
+/// Registers the klass a transform getter of a table returns, enabled or not.
 ///
 /// # Safety
 /// `getter` returns a klass that outlives its registration.
-unsafe fn register_transform(getter: TransformGetter) -> Option<()> {
+unsafe fn register_transform(getter: TransformGetter, enabled: bool) -> Option<()> {
     let Some(getter) = getter else {
         return Some(());
     };
     // SAFETY: by the caller's contract.
     let id = unsafe { getter() };
     // SAFETY: registering a klass during initialization.
-    if unsafe { xmlSecTransformIdsRegister(id) } < 0 {
+    let (registered, step) = unsafe {
+        if enabled {
+            (
+                xmlSecTransformIdsRegister(id),
+                c"xmlSecTransformIdsRegister",
+            )
+        } else {
+            (
+                xmlSecTransformIdsRegisterDisabled(id),
+                c"xmlSecTransformIdsRegisterDisabled",
+            )
+        }
+    };
+    if registered < 0 {
         // SAFETY: a klass is null or has a name.
         let name = unsafe { id.as_ref() }.map_or(std::ptr::null(), |klass| klass.name.cast());
         errors::internal(
             here!("xmlSecCryptoDLFunctionsRegisterKeyDataAndTransforms"),
             name,
-            c"xmlSecTransformIdsRegister",
+            step,
         );
         return None;
     }
@@ -750,8 +771,10 @@ unsafe fn register_transform(getter: TransformGetter) -> Option<()> {
 
 /// `xmlSecCryptoDLFunctionsRegisterKeyDataAndTransforms`: registers every
 /// klass the table provides, in libxmlsec1's order and with its enabled
-/// subset: raw key values and DER-encoded key values are registered
-/// disabled, X.509 data enabled.
+/// subset: raw key values, DER-encoded key values and the transforms of weak
+/// or superseded algorithms are registered disabled, X.509 data and the
+/// other transforms enabled. This is the registry's default, as libxmlsec1
+/// has it; what an operation accepts stays with its policy.
 ///
 /// # Safety
 /// `functions` is null or a table whose getters return klasses that outlive
@@ -774,18 +797,18 @@ pub(crate) unsafe extern "C" fn xmlSecCryptoDLFunctionsRegisterKeyDataAndTransfo
             table
                 .disabled_key_data()
                 .into_iter()
-                .try_for_each(|getter| register_key_data(getter, false))
+                .try_for_each(|getter| register_key_data(getter, DISABLED))
                 .and_then(|()| {
                     [table.key_data_x509, table.key_data_raw_x509_cert]
                         .into_iter()
-                        .try_for_each(|getter| register_key_data(getter, true))
+                        .try_for_each(|getter| register_key_data(getter, ENABLED))
                 })
                 .and_then(|()| {
                     table
                         .transforms_in_registration_order()
                         .into_iter()
                         .chain(table.later_transforms_in_registration_order())
-                        .try_for_each(|getter| register_transform(getter))
+                        .try_for_each(|(getter, enabled)| register_transform(getter, enabled))
                 })
         };
         if registered.is_some() { 0 } else { -1 }
@@ -822,116 +845,117 @@ impl XmlSecCryptoDLFunctions {
         ]
     }
 
-    /// The first transform getters in libxmlsec1's registration order.
-    fn transforms_in_registration_order(&self) -> [TransformGetter; 49] {
+    /// The first transform getters in libxmlsec1's registration order, each
+    /// with whether its klass is registered enabled.
+    fn transforms_in_registration_order(&self) -> [(TransformGetter, bool); 49] {
         let table = self;
         [
-            table.transform_aes128_cbc,
-            table.transform_aes192_cbc,
-            table.transform_aes256_cbc,
-            table.transform_aes128_gcm,
-            table.transform_aes192_gcm,
-            table.transform_aes256_gcm,
-            table.transform_concat_kdf,
-            table.transform_kw_aes128,
-            table.transform_kw_aes192,
-            table.transform_kw_aes256,
-            table.transform_camellia128_cbc,
-            table.transform_camellia192_cbc,
-            table.transform_camellia256_cbc,
-            table.transform_kw_camellia128,
-            table.transform_kw_camellia192,
-            table.transform_kw_camellia256,
-            table.transform_chacha20,
-            table.transform_chacha20_poly1305,
-            table.transform_des3_cbc,
-            table.transform_kw_des3,
-            table.transform_gost2001_gost_r3411_94,
-            table.transform_gost_r3410_2012_gost_r3411_2012_256,
-            table.transform_gost_r3410_2012_gost_r3411_2012_512,
-            table.transform_gost_r3411_94,
-            table.transform_gost_r3411_2012_256,
-            table.transform_gost_r3411_2012_512,
-            table.transform_dh_es,
-            table.transform_dsa_sha1,
-            table.transform_dsa_sha256,
-            table.transform_ecdh,
-            table.transform_x25519,
-            table.transform_x448,
-            table.transform_ecdsa_ripemd160,
-            table.transform_ecdsa_sha1,
-            table.transform_ecdsa_sha224,
-            table.transform_ecdsa_sha256,
-            table.transform_ecdsa_sha384,
-            table.transform_ecdsa_sha512,
-            table.transform_ecdsa_sha3_224,
-            table.transform_ecdsa_sha3_256,
-            table.transform_ecdsa_sha3_384,
-            table.transform_ecdsa_sha3_512,
-            table.transform_hmac_md5,
-            table.transform_hmac_ripemd160,
-            table.transform_hmac_sha1,
-            table.transform_hmac_sha224,
-            table.transform_hmac_sha256,
-            table.transform_hmac_sha384,
-            table.transform_hmac_sha512,
+            (table.transform_aes128_cbc, ENABLED),
+            (table.transform_aes192_cbc, ENABLED),
+            (table.transform_aes256_cbc, ENABLED),
+            (table.transform_aes128_gcm, ENABLED),
+            (table.transform_aes192_gcm, ENABLED),
+            (table.transform_aes256_gcm, ENABLED),
+            (table.transform_concat_kdf, ENABLED),
+            (table.transform_kw_aes128, ENABLED),
+            (table.transform_kw_aes192, ENABLED),
+            (table.transform_kw_aes256, ENABLED),
+            (table.transform_camellia128_cbc, ENABLED),
+            (table.transform_camellia192_cbc, ENABLED),
+            (table.transform_camellia256_cbc, ENABLED),
+            (table.transform_kw_camellia128, ENABLED),
+            (table.transform_kw_camellia192, ENABLED),
+            (table.transform_kw_camellia256, ENABLED),
+            (table.transform_chacha20, DISABLED),
+            (table.transform_chacha20_poly1305, ENABLED),
+            (table.transform_des3_cbc, DISABLED),
+            (table.transform_kw_des3, DISABLED),
+            (table.transform_gost2001_gost_r3411_94, DISABLED),
+            (table.transform_gost_r3410_2012_gost_r3411_2012_256, ENABLED),
+            (table.transform_gost_r3410_2012_gost_r3411_2012_512, ENABLED),
+            (table.transform_gost_r3411_94, DISABLED),
+            (table.transform_gost_r3411_2012_256, ENABLED),
+            (table.transform_gost_r3411_2012_512, ENABLED),
+            (table.transform_dh_es, DISABLED),
+            (table.transform_dsa_sha1, DISABLED),
+            (table.transform_dsa_sha256, ENABLED),
+            (table.transform_ecdh, ENABLED),
+            (table.transform_x25519, ENABLED),
+            (table.transform_x448, ENABLED),
+            (table.transform_ecdsa_ripemd160, DISABLED),
+            (table.transform_ecdsa_sha1, DISABLED),
+            (table.transform_ecdsa_sha224, ENABLED),
+            (table.transform_ecdsa_sha256, ENABLED),
+            (table.transform_ecdsa_sha384, ENABLED),
+            (table.transform_ecdsa_sha512, ENABLED),
+            (table.transform_ecdsa_sha3_224, ENABLED),
+            (table.transform_ecdsa_sha3_256, ENABLED),
+            (table.transform_ecdsa_sha3_384, ENABLED),
+            (table.transform_ecdsa_sha3_512, ENABLED),
+            (table.transform_hmac_md5, DISABLED),
+            (table.transform_hmac_ripemd160, DISABLED),
+            (table.transform_hmac_sha1, ENABLED),
+            (table.transform_hmac_sha224, ENABLED),
+            (table.transform_hmac_sha256, ENABLED),
+            (table.transform_hmac_sha384, ENABLED),
+            (table.transform_hmac_sha512, ENABLED),
         ]
     }
 
     /// The transform getters libxmlsec1 registers after
     /// [`Self::transforms_in_registration_order`]'s, in its order.
-    fn later_transforms_in_registration_order(&self) -> [TransformGetter; 49] {
+    fn later_transforms_in_registration_order(&self) -> [(TransformGetter, bool); 49] {
         let table = self;
         [
-            table.transform_md5,
-            table.transform_mldsa44,
-            table.transform_mldsa65,
-            table.transform_mldsa87,
-            table.transform_mlkem512,
-            table.transform_mlkem768,
-            table.transform_mlkem1024,
-            table.transform_hkdf,
-            table.transform_pbkdf2,
-            table.transform_ripemd160,
-            table.transform_rsa_md5,
-            table.transform_rsa_ripemd160,
-            table.transform_rsa_sha1,
-            table.transform_rsa_sha224,
-            table.transform_rsa_sha256,
-            table.transform_rsa_sha384,
-            table.transform_rsa_sha512,
-            table.transform_rsa_pss_sha1,
-            table.transform_rsa_pss_sha224,
-            table.transform_rsa_pss_sha256,
-            table.transform_rsa_pss_sha384,
-            table.transform_rsa_pss_sha512,
-            table.transform_rsa_pss_sha3_224,
-            table.transform_rsa_pss_sha3_256,
-            table.transform_rsa_pss_sha3_384,
-            table.transform_rsa_pss_sha3_512,
-            table.transform_rsa_pkcs1,
-            table.transform_rsa_oaep,
-            table.transform_rsa_oaep_enc11,
-            table.transform_slhdsa_sha2_128f,
-            table.transform_slhdsa_sha2_128s,
-            table.transform_slhdsa_sha2_192f,
-            table.transform_slhdsa_sha2_192s,
-            table.transform_slhdsa_sha2_256f,
-            table.transform_slhdsa_sha2_256s,
-            table.transform_eddsa_ed25519,
-            table.transform_eddsa_ed25519ctx,
-            table.transform_eddsa_ed25519ph,
-            table.transform_eddsa_ed448,
-            table.transform_eddsa_ed448ph,
-            table.transform_sha1,
-            table.transform_sha224,
-            table.transform_sha256,
-            table.transform_sha384,
-            table.transform_sha512,
-            table.transform_sha3_224,
-            table.transform_sha3_256,
-            table.transform_sha3_384,
-            table.transform_sha3_512,
+            (table.transform_md5, DISABLED),
+            (table.transform_mldsa44, ENABLED),
+            (table.transform_mldsa65, ENABLED),
+            (table.transform_mldsa87, ENABLED),
+            (table.transform_mlkem512, ENABLED),
+            (table.transform_mlkem768, ENABLED),
+            (table.transform_mlkem1024, ENABLED),
+            (table.transform_hkdf, ENABLED),
+            (table.transform_pbkdf2, ENABLED),
+            (table.transform_ripemd160, DISABLED),
+            (table.transform_rsa_md5, DISABLED),
+            (table.transform_rsa_ripemd160, DISABLED),
+            (table.transform_rsa_sha1, DISABLED),
+            (table.transform_rsa_sha224, ENABLED),
+            (table.transform_rsa_sha256, ENABLED),
+            (table.transform_rsa_sha384, ENABLED),
+            (table.transform_rsa_sha512, ENABLED),
+            (table.transform_rsa_pss_sha1, DISABLED),
+            (table.transform_rsa_pss_sha224, ENABLED),
+            (table.transform_rsa_pss_sha256, ENABLED),
+            (table.transform_rsa_pss_sha384, ENABLED),
+            (table.transform_rsa_pss_sha512, ENABLED),
+            (table.transform_rsa_pss_sha3_224, ENABLED),
+            (table.transform_rsa_pss_sha3_256, ENABLED),
+            (table.transform_rsa_pss_sha3_384, ENABLED),
+            (table.transform_rsa_pss_sha3_512, ENABLED),
+            (table.transform_rsa_pkcs1, DISABLED),
+            (table.transform_rsa_oaep, ENABLED),
+            (table.transform_rsa_oaep_enc11, ENABLED),
+            (table.transform_slhdsa_sha2_128f, ENABLED),
+            (table.transform_slhdsa_sha2_128s, ENABLED),
+            (table.transform_slhdsa_sha2_192f, ENABLED),
+            (table.transform_slhdsa_sha2_192s, ENABLED),
+            (table.transform_slhdsa_sha2_256f, ENABLED),
+            (table.transform_slhdsa_sha2_256s, ENABLED),
+            (table.transform_eddsa_ed25519, ENABLED),
+            (table.transform_eddsa_ed25519ctx, ENABLED),
+            (table.transform_eddsa_ed25519ph, ENABLED),
+            (table.transform_eddsa_ed448, ENABLED),
+            (table.transform_eddsa_ed448ph, ENABLED),
+            (table.transform_sha1, DISABLED),
+            (table.transform_sha224, ENABLED),
+            (table.transform_sha256, ENABLED),
+            (table.transform_sha384, ENABLED),
+            (table.transform_sha512, ENABLED),
+            (table.transform_sha3_224, ENABLED),
+            (table.transform_sha3_256, ENABLED),
+            (table.transform_sha3_384, ENABLED),
+            (table.transform_sha3_512, ENABLED),
         ]
     }
 }

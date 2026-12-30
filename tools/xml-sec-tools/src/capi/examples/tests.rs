@@ -1,4 +1,4 @@
-use super::{Case, Check, cases, check, compare, port};
+use super::{Case, Check, Outcome, cases, check, compare, disabled_transforms, port};
 
 /// The port renames each libxml2 tree call and each file read to the call
 /// of the library or of `port.h` with the same parameters, and puts
@@ -133,13 +133,43 @@ fn a_program_without_libxml2_is_refused() {
 /// difference even though every line reads the same.
 #[test]
 fn outputs_differing_only_in_a_final_newline_do_not_agree() {
-    assert!(compare("same-line", "<root/>\n", "<root/>\n").is_ok());
-    let error = compare("final-newline", "<root/>\n", "<root/>").expect_err("a difference");
+    let printed = |text: &str| Outcome::Printed(text.to_owned());
+    assert!(compare("same-line", &printed("<root/>\n"), &printed("<root/>\n")).is_ok());
+    let error = compare("final-newline", &printed("<root/>\n"), &printed("<root/>"))
+        .expect_err("a difference");
     assert!(
         error.message.contains("line endings or a final newline"),
         "{}",
         error.message
     );
+}
+
+/// Two failures agree only over the same disabled transforms, wherever in its
+/// own source each library found them; a failure for another reason is none.
+#[test]
+fn refusals_agree_over_the_same_disabled_transform() {
+    let report = |place: &str, name: &str| {
+        format!(
+            "func=xmlSecTransformNodeRead:file={place}:obj={name}:subj=unknown:error=35:transform is disabled:href=urn:{name}\n\
+             func=xmlSecDSigCtxSign:file={place}:obj=unknown:subj=unknown:error=1:xmlsec library function failed: \n\
+             Error: signature failed\n"
+        )
+    };
+    let refused = |place: &str, name: &str| {
+        Outcome::Disabled(disabled_transforms(&report(place, name)).expect("a disabled transform"))
+    };
+    let theirs = refused("transforms.c:line=1", "rsa-sha1");
+    assert!(compare("same", &theirs, &refused("ctx.rs:line=2", "rsa-sha1")).is_ok());
+    assert!(compare("other", &theirs, &refused("ctx.rs:line=2", "sha1")).is_err());
+    assert!(
+        compare(
+            "printed",
+            &theirs,
+            &Outcome::Printed("<root/>\n".to_owned())
+        )
+        .is_err()
+    );
+    assert_eq!(disabled_transforms("Error: signature failed\n"), None);
 }
 
 /// The shape of the donor's Makefile: targets, their recipe lines, a quoted

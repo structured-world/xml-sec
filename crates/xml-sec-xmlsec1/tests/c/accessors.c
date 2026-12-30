@@ -228,7 +228,22 @@ static void klasses(void) {
     xsFree(transforms);
     transforms = xmlSecTransformIdsGetEnabled();
     TRUE_IF(holds_transform(transforms, xmlSecTransformSha256Id));
+    TRUE_IF(holds_transform(transforms, xmlSecTransformSha1Id));
     xsFree(transforms);
+
+    /* The crypto library registers its weak algorithms disabled. */
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformChaCha20Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformChaCha20Poly1305Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformDhEsId));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformDsaSha1Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformDsaSha256Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformEcdsaSha1Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformHmacSha1Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaPkcs1Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaOaepId));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaPssSha1Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaSha1Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformSha1Id));
 
     /* A klass is enabled when it is registered and not as disabled only;
      * registering it again as disabled leaves it enabled. */

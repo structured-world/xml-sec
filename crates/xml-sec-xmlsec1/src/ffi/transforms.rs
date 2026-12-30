@@ -815,15 +815,20 @@ pub(crate) unsafe extern "C" fn xmlSecTransformIdsRegisterDisabled(
                 return 0;
             }
             // Marked first: a klass that is registered is never enabled by a
-            // failure to mark it, and a mark without its klass says nothing.
+            // failure to mark it.
             let disabled = DISABLED_TRANSFORM_IDS.get();
-            if !registry::holds(disabled, id)
-                && xmlSecPtrListAdd(disabled, id.cast_mut().cast()) < 0
-            {
+            let marked = !registry::holds(disabled, id);
+            if marked && xmlSecPtrListAdd(disabled, id.cast_mut().cast()) < 0 {
                 errors::internal(here, (*id).name.cast(), c"xmlSecPtrListAdd");
                 return -1;
             }
             if !add_registered(id, here) {
+                // The registry does not hold the refused klass, so its caller
+                // may release it: a mark left behind would disable whatever
+                // klass takes its address or its caller lists later.
+                if marked && xmlSecPtrListRemove(disabled, (*disabled).used - 1) < 0 {
+                    errors::internal(here, (*id).name.cast(), c"xmlSecPtrListRemove");
+                }
                 return -1;
             }
         }
