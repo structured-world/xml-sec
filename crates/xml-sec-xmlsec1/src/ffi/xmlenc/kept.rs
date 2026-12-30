@@ -159,6 +159,10 @@ pub(crate) unsafe fn copy_transforms(dst: *mut XmlSecKeyInfoCtx, src: *mut XmlSe
 /// Without any, the nested context keeps its own list: a caller of 1.3 writes
 /// that list itself, and dropping it would enable what the caller left out.
 ///
+/// The list selects klasses, a caller's own without a core algorithm
+/// included, and only takes some away; the decryption policy the core
+/// receives still admits or refuses every algorithm it leaves.
+///
 /// # Safety
 /// `ctx` is an initialized context.
 pub(crate) unsafe fn apply(ctx: *mut XmlSecKeyInfoCtx, here: Here) -> bool {
