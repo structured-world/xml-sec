@@ -30,12 +30,12 @@ use super::super::keysdata::check_id;
 use super::super::tree::XmlNode;
 use super::super::{contain, policy, strings};
 use super::builtin::klass;
-use super::ctx::run_policy;
+use super::ctx::{registered_klass, run_policy};
 use super::{
     OPERATION_DECRYPT, OPERATION_ENCRYPT, STATUS_FINISHED, STATUS_NONE, STATUS_WORKING,
     USAGE_DIGEST_METHOD, USAGE_ENCRYPTION_METHOD, WithContext, XmlSecKeyReq, XmlSecTransform,
-    XmlSecTransformCtx, XmlSecTransformKlass, digests, valid, xmlSecTransformDefaultPopBin,
-    xmlSecTransformDefaultPushBin, xmlSecTransformIdListFindByHref, xmlSecTransformIdsGet,
+    XmlSecTransformCtx, XmlSecTransformKlass, valid, xmlSecTransformDefaultPopBin,
+    xmlSecTransformDefaultPushBin,
 };
 
 /// `xmlSecKeyUsageEncrypt`.
@@ -311,46 +311,14 @@ unsafe extern "C" fn extra_algorithms(
 fn digest_klasses(
     parameters: &RsaOaepParameters,
 ) -> Result<[*const XmlSecTransformKlass; 3], String> {
-    let digest = digest_klass(parameters.digest)?;
-    let mask = digest_klass(parameters.mgf_digest)?;
+    let digest = registered_klass(parameters.digest.uri(), USAGE_DIGEST_METHOD)?;
+    let mask = registered_klass(parameters.mgf_digest.uri(), USAGE_DIGEST_METHOD)?;
     let second = if std::ptr::eq(digest, mask) {
         std::ptr::null()
     } else {
         mask
     };
     Ok([digest, second, std::ptr::null()])
-}
-
-/// The klass registered for `digest`, found by the identifier of the
-/// built-in one, as libxmlsec1 finds it.
-fn digest_klass(digest: OaepDigestAlgorithm) -> Result<*const XmlSecTransformKlass, String> {
-    let built_in = match digest {
-        #[cfg(feature = "legacy-algorithms")]
-        OaepDigestAlgorithm::Md5 => digests::md5(),
-        #[cfg(feature = "legacy-algorithms")]
-        OaepDigestAlgorithm::Ripemd160 => digests::ripemd160(),
-        OaepDigestAlgorithm::Sha1 => digests::sha1(),
-        OaepDigestAlgorithm::Sha224 => digests::sha224(),
-        OaepDigestAlgorithm::Sha256 => digests::sha256(),
-        OaepDigestAlgorithm::Sha384 => digests::sha384(),
-        OaepDigestAlgorithm::Sha512 => digests::sha512(),
-        OaepDigestAlgorithm::Sha3_224 => digests::sha3_224(),
-        OaepDigestAlgorithm::Sha3_256 => digests::sha3_256(),
-        OaepDigestAlgorithm::Sha3_384 => digests::sha3_384(),
-        OaepDigestAlgorithm::Sha3_512 => digests::sha3_512(),
-    };
-    // SAFETY: a static klass and the process's registry.
-    let registered = unsafe {
-        xmlSecTransformIdListFindByHref(
-            xmlSecTransformIdsGet(),
-            (*built_in).href,
-            USAGE_DIGEST_METHOD,
-        )
-    };
-    if registered.is_null() {
-        return Err(format!("digest {} is not registered", digest.uri()));
-    }
-    Ok(registered)
 }
 
 /// The `EncryptionMethod` element `node` as the core parses it, read under

@@ -278,9 +278,9 @@ fn fixture_file_count_matches_expected() {
         // to the nine RSA files retained by the earlier subset.
         // The checksum manifest pins every imported file's contents. Upstream
         // master adds Triple DES key wrap, empty data and KA-Nonce vectors,
-        // Base64 CipherReference ones, RSA-OAEP with explicit parameters and
-        // an RSA 1.5 key transport.
-        ("xmlenc", 1093),
+        // Base64 CipherReference ones, RSA-OAEP with explicit parameters, an
+        // RSA 1.5 key transport and a content key derived by ConcatKDF.
+        ("xmlenc", 1097),
     ];
 
     for (corpus, expected_count) in expected {

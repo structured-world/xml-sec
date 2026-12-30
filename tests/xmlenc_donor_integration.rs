@@ -791,6 +791,33 @@ fn decrypts_direct_pbkdf2_and_hkdf_donor_plaintexts() {
 }
 
 #[test]
+fn decrypts_direct_concatkdf_donor_plaintext() {
+    // The content key comes straight from the named master key by ConcatKDF
+    // over SHA-256, no agreement involved: OtherInfo is the document's
+    // AlgorithmID, PartyUInfo and PartyVInfo with their padding octet removed
+    // (XML Encryption 1.1 section 5.4.1), so a different reading of them
+    // fails the AES-GCM tag.
+    use xml_sec::xmlenc::{DataEncryptionAlgorithm, DerivedKeyDecryptor, DerivedKeyInput};
+    let name = "enc_concatkdf_sha256_aes256gcm";
+    let xml = std::fs::read_to_string(format!("{VECTOR_DIR}/{name}.xml")).unwrap();
+    let secret =
+        zeroize::Zeroizing::new(std::fs::read(format!("{VECTOR_DIR}/concatkdf-ikm.bin")).unwrap());
+    let parsed = parse_encrypted_data(&xml).unwrap();
+    let method = parsed.derived_keys[0].method.as_ref().unwrap();
+    let resolver = DerivedKeyDecryptor::content(
+        method,
+        DerivedKeyInput::Secret(&secret),
+        DataEncryptionAlgorithm::Aes256Gcm,
+    )
+    .master_key_name("concatkdf-ikm");
+    assert_eq!(
+        DecryptContext::new(&resolver).decrypt(&xml).unwrap().output,
+        DecryptedContent::Bytes(std::fs::read(format!("{VECTOR_DIR}/{name}.data")).unwrap()),
+    );
+    completed_vector(VECTOR_DIR, name, CorpusOutcome::Decrypted);
+}
+
+#[test]
 fn decrypts_hkdf_with_only_the_prf_parameter() {
     // Omitted salt/info/output length must use the specified HKDF defaults,
     // not require the fully populated descriptors used by the other vectors.
@@ -3317,6 +3344,7 @@ fn complete_corpora_execute_every_vector_exactly_once() {
     decrypts_ecdh_hkdf_and_pbkdf2_donor_plaintexts();
     decrypts_direct_pbkdf2_and_hkdf_donor_plaintexts();
     decrypts_hkdf_with_only_the_prf_parameter();
+    decrypts_direct_concatkdf_donor_plaintext();
     decrypts_dh_es_concatkdf_with_pinned_domain_and_parties();
     classifies_all_pinned_xdh_concat_and_hkdf_vectors();
     decrypts_xmlsec1_direct_aes_keyname_vectors();

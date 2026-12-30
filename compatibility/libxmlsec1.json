@@ -45443,6 +45443,19 @@
     },
     {
       "kind": "internal-export",
+      "name": "xmlSecTransformConcatKdfParamsGetExtraAlgorithms",
+      "source": "src/transform_helpers.h",
+      "detail": "XMLSEC_EXPORT int xmlSecTransformConcatKdfParamsGetExtraAlgorithms (xmlSecTransformConcatKdfParamsPtr params, xmlSecTransformId* digestId);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORM_HELPERS_H",
+        "#ifndef XMLSEC_NO_CONCATKDF"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
       "name": "xmlSecTransformConcatKdfParamsGetFixedInfo",
       "source": "src/transform_helpers.h",
       "detail": "XMLSEC_EXPORT int xmlSecTransformConcatKdfParamsGetFixedInfo (xmlSecTransformConcatKdfParamsPtr params, xmlSecBufferPtr bufFixedInfo);",
@@ -45846,6 +45859,19 @@
         "#ifndef XMLSEC_NO_HKDF"
       ],
       "classification": "internal-crypto-export"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecTransformHkdfParamsGetExtraAlgorithms",
+      "source": "src/transform_helpers.h",
+      "detail": "XMLSEC_EXPORT int xmlSecTransformHkdfParamsGetExtraAlgorithms (xmlSecTransformHkdfParamsPtr params, xmlSecTransformId* prfId);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORM_HELPERS_H",
+        "#ifndef XMLSEC_NO_HKDF"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
     },
     {
       "kind": "internal-export",
@@ -46304,6 +46330,19 @@
         "#ifndef XMLSEC_NO_PBKDF2"
       ],
       "classification": "internal-crypto-export"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecTransformPbkdf2ParamsGetExtraAlgorithms",
+      "source": "src/transform_helpers.h",
+      "detail": "XMLSEC_EXPORT int xmlSecTransformPbkdf2ParamsGetExtraAlgorithms (xmlSecTransformPbkdf2ParamsPtr params, xmlSecTransformId* prfId);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORM_HELPERS_H",
+        "#ifndef XMLSEC_NO_PBKDF2"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
     },
     {
       "kind": "internal-export",

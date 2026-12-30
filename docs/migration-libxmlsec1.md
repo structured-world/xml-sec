@@ -212,7 +212,9 @@ be accepted even when every cryptographic signature is valid.
   `tripledes-cbc`. Reading a document that uses one fails with
   `XMLSEC_ERRORS_R_TRANSFORM_DISABLED`, where 1.3.14 processes it. RSA-OAEP
   uses its digest and its mask generation digest too: both are SHA-1 when the
-  document names none, so such a document needs `sha1` enabled. A program
+  document names none, so such a document needs `sha1` enabled. A key
+  derivation, in a `DerivedKey` or an `AgreementMethod`, uses the digest of
+  its ConcatKDF or the HMAC of its PBKDF2 or HKDF the same way. A program
   that needs one enables it for the whole process, with
   `xmlSecTransformIdsRegister` after `xmlSecCryptoInit`, or for one context,
   with a function such as `xmlSecDSigCtxEnableSignatureTransform`. The list of

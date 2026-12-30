@@ -1527,6 +1527,50 @@ unsafe fn report_disabled(id: *const XmlSecTransformKlass, here: errors::Here) {
     }
 }
 
+/// The klass registered for `algorithm`, which a method names for `usage`
+/// beside its own algorithm.
+///
+/// # Errors
+/// Returns why there is none: no registered klass implements it.
+pub(super) fn registered_klass(
+    algorithm: &str,
+    usage: c_uint,
+) -> Result<*const XmlSecTransformKlass, String> {
+    let registered = std::ffi::CString::new(algorithm).map_or(std::ptr::null(), |href| {
+        // SAFETY: the process's registry and a NUL-terminated identifier.
+        unsafe {
+            xmlSecTransformIdListFindByHref(xmlSecTransformIdsGet(), href.as_ptr().cast(), usage)
+        }
+    });
+    if registered.is_null() {
+        return Err(format!("algorithm {algorithm} is not registered"));
+    }
+    Ok(registered)
+}
+
+/// Whether `ctx` enables each klass of the null-terminated list `extra`;
+/// `false` after libxmlsec1's report at `here` for the first it does not.
+///
+/// # Safety
+/// `ctx` is an initialized context; `extra` is null or such a list.
+pub(super) unsafe fn admits_extra(
+    ctx: *mut XmlSecTransformCtx,
+    mut extra: *const *const XmlSecTransformKlass,
+    here: errors::Here,
+) -> bool {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        while !extra.is_null() && !(*extra).is_null() {
+            if !admits(ctx, *extra) {
+                report_disabled(*extra, here);
+                return false;
+            }
+            extra = extra.add(1);
+        }
+    }
+    true
+}
+
 /// The transform for algorithm `href` read from `node` for `operation`.
 ///
 /// # Safety
@@ -1563,16 +1607,11 @@ unsafe fn read_algorithm(
             xmlSecTransformDestroy(transform);
             return std::ptr::null_mut();
         }
-        if let Some(extra_algorithms) = klass.get_extra_algorithms {
-            let mut extra = extra_algorithms(transform);
-            while !extra.is_null() && !(*extra).is_null() {
-                if !admits(ctx, *extra) {
-                    report_disabled(*extra, here);
-                    xmlSecTransformDestroy(transform);
-                    return std::ptr::null_mut();
-                }
-                extra = extra.add(1);
-            }
+        if let Some(extra_algorithms) = klass.get_extra_algorithms
+            && !admits_extra(ctx, extra_algorithms(transform), here)
+        {
+            xmlSecTransformDestroy(transform);
+            return std::ptr::null_mut();
         }
         (*transform).here_node = node;
         transform

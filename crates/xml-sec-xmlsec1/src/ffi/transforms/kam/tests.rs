@@ -380,6 +380,26 @@ fn an_agreement_needs_a_known_derivation() {
 }
 
 #[test]
+fn an_agreement_deriving_over_a_disabled_digest_is_refused() {
+    // The agreement reads its KeyDerivationMethod as any other: a ConcatKDF
+    // over SHA-1, which is registered disabled, needs the program to enable
+    // that digest.
+    with_library(|| {
+        let sha1 = TEMPLATE.replace(
+            "http://www.w3.org/2001/04/xmlenc#sha256",
+            "http://www.w3.org/2000/09/xmldsig#sha1",
+        );
+        assert_ne!(sha1, TEMPLATE);
+        assert!(!encrypts(&sha1));
+        // SAFETY: a static klass; the library is initialized.
+        let enabled =
+            unsafe { super::super::xmlSecTransformIdsRegister(super::super::digests::sha1()) };
+        assert_eq!(enabled, 0);
+        assert!(encrypts(&sha1));
+    });
+}
+
+#[test]
 fn the_policy_decides_whether_the_parties_may_agree() {
     // The agreement runs under the operation's key establishment policy: one
     // admitting no agreement refuses it before any provider work, one

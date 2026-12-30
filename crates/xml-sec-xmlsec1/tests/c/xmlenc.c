@@ -456,15 +456,18 @@ static const char hkdf_template[] =
     "<m:Salt>AAECAwQFBgcICQoL</m:Salt><m:Info>aW5mbw==</m:Info>"
     "<m:KeyLength>32</m:KeyLength></m:HKDFParams></xenc11:KeyDerivationMethod>" DERIVED_TAIL;
 
+#define CONCAT_KDF_TEMPLATE(digest)                                                       \
+    DERIVED_HEAD                                                                          \
+    "<xenc:EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes256-cbc\"/>"   \
+    "<ds:KeyInfo><xenc11:DerivedKey>"                                                      \
+    "<xenc11:KeyDerivationMethod Algorithm=\"http://www.w3.org/2009/xmlenc11#ConcatKDF\">" \
+    "<xenc11:ConcatKDFParams AlgorithmID=\"00123456789ABCDEF0\" "                          \
+    "PartyUInfo=\"00414C494345313233\" PartyVInfo=\"00424F424259343536\">"                 \
+    "<ds:DigestMethod Algorithm=\"" digest "\"/>"                                          \
+    "</xenc11:ConcatKDFParams></xenc11:KeyDerivationMethod>" DERIVED_TAIL
+
 static const char concat_kdf_template[] =
-    DERIVED_HEAD
-    "<xenc:EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes256-cbc\"/>"
-    "<ds:KeyInfo><xenc11:DerivedKey>"
-    "<xenc11:KeyDerivationMethod Algorithm=\"http://www.w3.org/2009/xmlenc11#ConcatKDF\">"
-    "<xenc11:ConcatKDFParams AlgorithmID=\"00123456789ABCDEF0\" PartyUInfo=\"00414C494345313233\" "
-    "PartyVInfo=\"00424F424259343536\">"
-    "<ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>"
-    "</xenc11:ConcatKDFParams></xenc11:KeyDerivationMethod>" DERIVED_TAIL;
+    CONCAT_KDF_TEMPLATE("http://www.w3.org/2001/04/xmlenc#sha256");
 
 /* Data encrypted under the key the template's DerivedKey derives from the
  * master key "master" of `klass`, found through the keys manager, then
@@ -1044,10 +1047,15 @@ int main(void) {
 #if XS_MASTER_BEHAVIOR
     /* Master registers these disabled; a program that needs them enables them.
      * RSA-OAEP without a DigestMethod and an MGF uses SHA-1 for both, so the
-     * disabled digest refuses it. */
+     * disabled digest refuses it, as it refuses a derivation that names it. */
     XS_MASTER_BEGIN();
     session_key("session key rsa-oaep over a disabled digest", xmlSecTransformRsaOaepId,
                 "recipient", 0);
+    derived_key("derived key concatkdf over a disabled digest",
+                CONCAT_KDF_TEMPLATE("http://www.w3.org/2000/09/xmldsig#sha1"),
+                xmlSecKeyDataConcatKdfId, "master");
+    agreement_vector("agreement ecdh-es p256 concatkdf over a disabled digest",
+                     "enc_ecdh_p256_concatkdf_sha1_kw_aes256_aes128gcm", "256");
     XS_MASTER_END();
     if (xmlSecTransformIdsRegister(xmlSecTransformSha1Id) < 0 ||
         xmlSecTransformIdsRegister(xmlSecTransformRsaPkcs1Id) < 0 ||
