@@ -20,7 +20,7 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, value};
 #[cfg(test)]
 mod tests;
 
-const PACKAGE: &str = "xml-sec-xslt";
+pub(crate) const PACKAGE: &str = "xml-sec-xslt";
 const MANIFEST: &str = "crates/xml-sec-xslt/Cargo.toml";
 
 /// How `cargo metadata` names crates.io, whichever protocol reads its index.

@@ -28,13 +28,13 @@ fn the_derived_manifest_names_nothing_outside_the_package() {
         dev.iter().map(|(name, _)| name).collect::<Vec<_>>(),
         ["peresil"]
     );
-    // Dependencies, versions and metadata stay the crate's own, and so does
-    // the refusal to publish.
+    // Dependencies, versions and metadata stay the crate's own.
     let own: DocumentMut = crate_manifest().parse().unwrap();
     for table in ["package", "dependencies"] {
         assert_eq!(derived[table].to_string(), own[table].to_string());
     }
-    assert_eq!(derived["package"]["publish"].as_bool(), Some(false));
+    // Cargo refuses to upload a package that says `publish = false`.
+    assert!(derived["package"].get("publish").is_none());
     // The shared sources test features the package lacks; rustc must know them.
     let known = derived["lints"]["rust"]["unexpected_cfgs"]["check-cfg"][0]
         .as_str()

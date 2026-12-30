@@ -1,10 +1,14 @@
 //! `publish-crate PACKAGE`: publishes a workspace package once. crates.io can
 //! accept an immutable upload before Cargo stops waiting for the sparse index,
 //! so visibility, not the publish command's status, decides the outcome and a
-//! rerun never uploads the same version again.
+//! rerun never uploads the same version again. The XSLT engine is uploaded from
+//! the package `xslt-package` stages and qualifies, because Cargo cannot package
+//! it from its crate directory.
 
-use crate::repo::{Failure, Run, Step, System};
+use crate::repo::{Failure, Run, Step, System, root};
+use crate::xslt_package;
 use serde_json::Value;
+use std::path::Path;
 use std::time::Duration;
 
 #[cfg(test)]
@@ -59,6 +63,11 @@ fn prepare(run: &mut impl Run, tag: &str, mut wait: impl FnMut()) -> Result<&'st
     if tag.strip_prefix('v') == Some(core.as_str()) {
         return Ok("xml-sec");
     }
+    let engine =
+        version(&metadata, xslt_package::PACKAGE).ok_or("missing xml-sec-xslt manifest")?;
+    if tag.strip_prefix("xml-sec-xslt-v") == Some(engine.as_str()) {
+        return Ok(xslt_package::PACKAGE);
+    }
     let adapter = version(&metadata, "xml-sec-xades").ok_or("missing xml-sec-xades manifest")?;
     if tag.strip_prefix("xml-sec-xades-v") != Some(adapter.as_str()) {
         return Err(format!("release tag {tag} does not match a package version").into());
@@ -85,9 +94,11 @@ pub(crate) fn release_package(args: impl Iterator<Item = String>) -> Result<(), 
     Ok(())
 }
 
+/// Publishes `package` from the workspace, or from its `staged` directory.
 pub(crate) fn execute(
     run: &mut impl Run,
     package: &str,
+    staged: Option<&Path>,
     mut wait: impl FnMut(),
 ) -> Result<(), Failure> {
     let metadata = workspace(run)?;
@@ -97,9 +108,11 @@ pub(crate) fn execute(
         println!("{package} {version} is already published");
         return Ok(());
     }
-    let uploaded = run
-        .status(&Step::new("publish", "cargo", &["publish", "-p", package]))?
-        .success();
+    let upload = match staged {
+        Some(directory) => Step::new("publish", "cargo", &["publish"]).in_directory(directory),
+        None => Step::new("publish", "cargo", &["publish", "-p", package]),
+    };
+    let uploaded = run.status(&upload)?.success();
     for attempt in 1..=ATTEMPTS {
         if published(run, package, &version)? {
             if !uploaded {
@@ -118,5 +131,18 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<(), Failure> {
     let [package] = args.as_slice() else {
         return Err("usage: publish-crate PACKAGE".into());
     };
-    execute(&mut System, package, || std::thread::sleep(INTERVAL))
+    // Outside the repository, where Cargo finds no workspace manifest above it.
+    let staged = if package == xslt_package::PACKAGE {
+        let directory = tempfile::tempdir().map_err(|error| format!("staging: {error}"))?;
+        xslt_package::stage(&root(), directory.path())?;
+        Some(directory)
+    } else {
+        None
+    };
+    execute(
+        &mut System,
+        package,
+        staged.as_ref().map(tempfile::TempDir::path),
+        || std::thread::sleep(INTERVAL),
+    )
 }
