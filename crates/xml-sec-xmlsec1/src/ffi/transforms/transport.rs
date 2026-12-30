@@ -306,13 +306,25 @@ unsafe extern "C" fn extra_algorithms(
     })
 }
 
+/// The identifier the klass of `digest` is registered under. XML Encryption
+/// 1.1 section 5.8.3 names SHA-384 `xmlenc#sha384`, which the core writes; the
+/// one SHA-384 klass carries the XML Signature 1.1 identifier of RFC 6931
+/// section 2.1.3, and both name the same algorithm.
+/// <https://www.w3.org/TR/xmlenc-core1/#sec-SHA384>
+fn klass_href(digest: OaepDigestAlgorithm) -> &'static str {
+    match digest {
+        OaepDigestAlgorithm::Sha384 => "http://www.w3.org/2001/04/xmldsig-more#sha384",
+        _ => digest.uri(),
+    }
+}
+
 /// The registered klasses of the digest and the mask digest of `parameters`,
 /// once when they are the same, null-terminated.
 fn digest_klasses(
     parameters: &RsaOaepParameters,
 ) -> Result<[*const XmlSecTransformKlass; 3], String> {
-    let digest = registered_klass(parameters.digest.uri(), USAGE_DIGEST_METHOD)?;
-    let mask = registered_klass(parameters.mgf_digest.uri(), USAGE_DIGEST_METHOD)?;
+    let digest = registered_klass(klass_href(parameters.digest), USAGE_DIGEST_METHOD)?;
+    let mask = registered_klass(klass_href(parameters.mgf_digest), USAGE_DIGEST_METHOD)?;
     let second = if std::ptr::eq(digest, mask) {
         std::ptr::null()
     } else {
