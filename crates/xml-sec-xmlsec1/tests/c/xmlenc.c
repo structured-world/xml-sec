@@ -1058,8 +1058,10 @@ int main(void) {
                      "enc_ecdh_p256_concatkdf_sha1_kw_aes256_aes128gcm", "256");
     XS_MASTER_END();
     if (xmlSecTransformIdsRegister(xmlSecTransformSha1Id) < 0 ||
+        xmlSecTransformIdsRegister(xmlSecTransformHmacSha1Id) < 0 ||
         xmlSecTransformIdsRegister(xmlSecTransformRsaPkcs1Id) < 0 ||
-        xmlSecTransformIdsRegister(xmlSecTransformDhEsId) < 0 ||
+        xmlSecTransformIdsRegister(xmlSecTransformX25519Id) < 0 ||
+        xmlSecTransformIdsRegister(xmlSecTransformX448Id) < 0 ||
         xmlSecTransformIdsRegister(xmlSecTransformChaCha20Id) < 0) {
         printf("transforms not enabled\n");
         return 1;

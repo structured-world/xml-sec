@@ -206,10 +206,13 @@ be accepted even when every cryptographic signature is valid.
   `xmlSecInit` has both registries filled. The debug dumps keep the release's
   text for an empty list, `all`.
 - As in libxmlsec1 master, the crypto library registers these transforms
-  disabled: `chacha20`, `dh-es`, `dsa-sha1`, `ecdsa-ripemd160`, `ecdsa-sha1`,
-  `hmac-md5`, `hmac-ripemd160`, `kw-tripledes`, `md5`, `ripemd160`, `rsa-1_5`,
-  `rsa-md5`, `rsa-pss-sha1`, `rsa-ripemd160`, `rsa-sha1`, `sha1` and
-  `tripledes-cbc`. Reading a document that uses one fails with
+  disabled: `camellia128-cbc`, `camellia192-cbc`, `camellia256-cbc`,
+  `chacha20`, `dsa-sha1`, `dsa-sha256`, `ecdsa-ripemd160`, `ecdsa-sha1`,
+  `ecdsa-sha224`, `ecdsa-sha3-224`, `hmac-md5`, `hmac-ripemd160`, `hmac-sha1`,
+  `hmac-sha224`, `kw-tripledes`, `md5`, `ripemd160`, `rsa-1_5`, `rsa-md5`,
+  `rsa-pss-sha1`, `rsa-pss-sha224`, `rsa-pss-sha3-224`, `rsa-ripemd160`,
+  `rsa-sha1`, `rsa-sha224`, `sha1`, `sha224`, `sha3-224`, `tripledes-cbc`,
+  `x25519` and `x448`. Reading a document that uses one fails with
   `XMLSEC_ERRORS_R_TRANSFORM_DISABLED`, where 1.3.14 processes it. RSA-OAEP
   uses its digest and its mask generation digest too: both are SHA-1 when the
   document names none, so such a document needs `sha1` enabled. A key

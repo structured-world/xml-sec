@@ -247,25 +247,39 @@ fn weak_algorithms_are_registered_disabled() {
         // libxmlsec1 master's list; the build's features decide which of them
         // are registered at all.
         let weak = [
+            "camellia128-cbc",
+            "camellia192-cbc",
+            "camellia256-cbc",
             "chacha20",
-            "dh-es",
             "dsa-sha1",
+            "dsa-sha256",
             "ecdsa-ripemd160",
             "ecdsa-sha1",
+            "ecdsa-sha224",
+            "ecdsa-sha3-224",
             "gostr34102001-gostr3411",
             "gostr3411",
             "hmac-md5",
             "hmac-ripemd160",
+            "hmac-sha1",
+            "hmac-sha224",
             "kw-tripledes",
             "md5",
             "ripemd160",
             "rsa-1_5",
             "rsa-md5",
             "rsa-pss-sha1",
+            "rsa-pss-sha224",
+            "rsa-pss-sha3-224",
             "rsa-ripemd160",
             "rsa-sha1",
+            "rsa-sha224",
             "sha1",
+            "sha224",
+            "sha3-224",
             "tripledes-cbc",
+            "x25519",
+            "x448",
         ];
         let enabled = names(xmlSecTransformIdsGetEnabled(), |klass| klass.name);
         let registered = names(xmlSecTransformIdsGetRegistered(), |klass| klass.name);
@@ -276,14 +290,23 @@ fn weak_algorithms_are_registered_disabled() {
                 "{name}"
             );
         }
-        for name in ["chacha20", "dh-es", "dsa-sha1", "ecdsa-sha1", "rsa-sha1"] {
-            assert!(registered.iter().any(|held| held == name), "{name}");
+        // A name misspelled above would pass as one the build leaves out.
+        for name in weak {
+            let left_out = match name {
+                "gostr34102001-gostr3411" | "gostr3411" => true,
+                "ecdsa-ripemd160" | "hmac-md5" | "hmac-ripemd160" | "kw-tripledes" | "md5"
+                | "ripemd160" | "rsa-1_5" | "rsa-md5" | "rsa-ripemd160" | "tripledes-cbc" => {
+                    !cfg!(feature = "legacy-algorithms")
+                }
+                _ => false,
+            };
+            assert_eq!(
+                registered.iter().any(|held| held == name),
+                !left_out,
+                "{name}"
+            );
         }
-        assert_eq!(
-            registered.iter().any(|name| name == "rsa-1_5"),
-            cfg!(feature = "legacy-algorithms")
-        );
-        assert!(enabled.iter().any(|name| name == "hmac-sha1"));
+        assert!(enabled.iter().any(|name| name == "dh-es"));
         let sha1 = crate::ffi::crypto::xmlSecTransformSha1GetKlass();
         assert_eq!(xmlSecTransformIdsIsEnabled(sha1), 0);
         assert_eq!(xmlSecTransformIdsRegister(sha1), 0);

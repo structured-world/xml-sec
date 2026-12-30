@@ -62,6 +62,14 @@ fn with_library(test: impl FnOnce()) {
     }
 }
 
+/// Enables `klass`, which the crypto library registers disabled, for the
+/// process.
+fn enable(klass: *const XmlSecTransformKlass) {
+    // SAFETY: a static klass; the library is initialized by the caller.
+    let enabled = unsafe { super::super::xmlSecTransformIdsRegister(klass) };
+    assert_eq!(enabled, 0);
+}
+
 /// The PEM key `pem`, loaded.
 fn pem_key(pem: &[u8]) -> *mut XmlSecKey {
     // SAFETY: the fixture's bytes; no password is needed.
@@ -391,10 +399,7 @@ fn an_agreement_deriving_over_a_disabled_digest_is_refused() {
         );
         assert_ne!(sha1, TEMPLATE);
         assert!(!encrypts(&sha1));
-        // SAFETY: a static klass; the library is initialized.
-        let enabled =
-            unsafe { super::super::xmlSecTransformIdsRegister(super::super::digests::sha1()) };
-        assert_eq!(enabled, 0);
+        enable(super::super::digests::sha1());
         assert!(encrypts(&sha1));
     });
 }
@@ -489,6 +494,11 @@ fn x25519_parties_agree_on_the_key_encryption_key() {
             (X25519_SECOND_KEY, c"recipient-key-name"),
             (X25519_FIRST_PUBLIC, c"originator-key-name"),
         ];
+        assert!(
+            !encrypts_with(X25519_TEMPLATE, &sender),
+            "X25519 is registered disabled"
+        );
+        enable(x25519());
         assert_eq!(
             round_trip_between(X25519_TEMPLATE, &sender, &recipient).as_deref(),
             Some(&b"agreed content"[..])
@@ -536,6 +546,11 @@ fn x448_agrees_while_the_policy_admits_it() {
             (X448_SECOND_KEY, c"recipient-key-name"),
             (X448_FIRST_PUBLIC, c"originator-key-name"),
         ];
+        assert!(
+            !encrypts_with(X448_TEMPLATE, &sender),
+            "X448 is registered disabled"
+        );
+        enable(x448());
         assert_eq!(
             round_trip_between(X448_TEMPLATE, &sender, &recipient).as_deref(),
             Some(&b"agreed content"[..])
@@ -631,9 +646,6 @@ fn dh_parties_agree_through_the_originators_key_value() {
         let plaintext = b"agreed content";
         // SAFETY: the library is initialized; every object is released.
         unsafe {
-            // DH-ES is registered disabled.
-            let dh_es = crate::ffi::crypto::xmlSecTransformDhEsGetKlass();
-            assert_eq!(crate::ffi::transforms::xmlSecTransformIdsRegister(dh_es), 0);
             let doc = document(DH_TEMPLATE);
             let sender = manager(&[
                 (DH_FIRST_KEY, c"dhx-rfc5114-3-first"),

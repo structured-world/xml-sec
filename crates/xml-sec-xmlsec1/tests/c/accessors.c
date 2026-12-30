@@ -244,6 +244,22 @@ static void klasses(void) {
     SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaPssSha1Id));
     SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaSha1Id));
     SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformSha1Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformCamellia128CbcId));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformCamellia192CbcId));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformCamellia256CbcId));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformKWCamellia128Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformX25519Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformX448Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformEcdsaSha224Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformEcdsaSha3_224Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformEcdsaSha256Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformHmacSha224Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformHmacSha256Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaSha224Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaPssSha224Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaPssSha3_224Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformSha224Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformSha3_224Id));
 
     /* A klass is enabled when it is registered and not as disabled only;
      * registering it again as disabled leaves it enabled. */
