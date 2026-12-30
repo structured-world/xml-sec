@@ -1434,7 +1434,8 @@ fn an_encrypted_key_that_yields_no_key_is_refused_or_passed_over() {
     // SAFETY: the library, documents, keys and contexts set up and released
     // here, on this thread alone.
     unsafe {
-        start_up();
+        // RSA-OAEP without a digest uses SHA-1.
+        start_up_enabling(crate::ffi::transforms::digests::sha1());
         let (wrapped, _) = encrypted(crate::ffi::transforms::ciphers::kw_aes128(), &[0x7e; 16]);
         let empty = rsa_transported(crate::ffi::transforms::transport::rsa_oaep(), &[]);
         let mut tampered = wrapped.clone().into_bytes();
@@ -4577,10 +4578,8 @@ fn encryption_reads_its_oaep_label_under_the_encryption_policy() {
     // SAFETY: the library, a document, a context and a key set up and
     // released here, on this thread alone.
     unsafe {
-        assert_eq!(xmlSecInit(), 0);
-        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
-        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
-        assert_eq!(xmlSecCryptoInit(), 0);
+        // RSA-OAEP without a digest uses SHA-1.
+        start_up_enabling(crate::ffi::transforms::digests::sha1());
         let doc = xsNewDoc(c"1.0".as_ptr().cast());
         let tmpl = xmlSecTmplEncDataCreate(
             doc,
@@ -4710,17 +4709,14 @@ fn rsa_1_5_recipient(cipher_value: &str) -> String {
     )
 }
 
-/// Starts the library with RSAES-PKCS1-v1_5 enabled, which it registers
-/// disabled.
+/// Starts the library with `klass`, which it registers disabled, enabled.
 ///
 /// # Safety
-/// As [`start_up`].
-#[cfg(feature = "legacy-algorithms")]
-unsafe fn start_up_with_rsa_1_5() {
-    // SAFETY: by the caller's contract; the klass is static.
+/// As [`start_up`]; `klass` is a static klass.
+unsafe fn start_up_enabling(klass: *const crate::ffi::transforms::XmlSecTransformKlass) {
+    // SAFETY: by the caller's contract.
     unsafe {
         start_up();
-        let klass = crate::ffi::transforms::transport::rsa_pkcs1();
         assert_eq!(crate::ffi::transforms::xmlSecTransformIdsRegister(klass), 0);
     }
 }
@@ -4777,7 +4773,7 @@ fn an_rsa_1_5_key_serves_every_operation_without_showing_its_padding() {
     // SAFETY: the library, documents, contexts and a key set up and released
     // here, on this thread alone.
     unsafe {
-        start_up_with_rsa_1_5();
+        start_up_enabling(crate::ffi::transforms::transport::rsa_pkcs1());
         let value = rsa_transported(crate::ffi::transforms::transport::rsa_pkcs1(), &[0x5a; 16]);
         // One Base64 digit changed in the middle: a ciphertext below the
         // modulus whose padding the private key rejects.
@@ -4886,7 +4882,7 @@ fn content_made_under_an_rsa_1_5_key_decrypts_alike_whatever_its_padding() {
     // SAFETY: the library, documents, contexts and a keys manager set up and
     // released here, on this thread alone.
     unsafe {
-        start_up_with_rsa_1_5();
+        start_up_enabling(crate::ffi::transforms::transport::rsa_pkcs1());
         let value = rsa_transported(crate::ffi::transforms::transport::rsa_pkcs1(), &[0x5a; 16]);
         let mut tampered = value.clone().into_bytes();
         let at = tampered.len() / 2;

@@ -395,8 +395,8 @@
     {
       "id": "master-backend-surface",
       "only_in": "master",
-      "kinds": ["macro"],
-      "source_regex": "^include/xmlsec/openssl/",
+      "kinds": ["backend-api", "class-id", "deprecated-api", "header", "macro"],
+      "source_regex": "^include/xmlsec/(?:gcrypt|gnutls|mscng|mscrypto|nss|openssl)/",
       "followed": false,
       "rationale": "A backend header of master; no backend header is shipped for any build."
     },

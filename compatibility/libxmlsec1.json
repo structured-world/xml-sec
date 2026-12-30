@@ -2293,6 +2293,19 @@
     },
     {
       "kind": "backend-api",
+      "name": "xmlSecGCryptTransformSha224GetKlass",
+      "source": "include/xmlsec/gcrypt/crypto.h",
+      "detail": "XMLSEC_CRYPTO_EXPORT xmlSecTransformId xmlSecGCryptTransformSha224GetKlass(void);",
+      "conditions": [
+        "#ifndef XMLSEC_GCRYPT_CRYPTO_H",
+        "#ifndef XMLSEC_NO_SHA224"
+      ],
+      "only_in": "master",
+      "classification": "backend-provider-transform-surface",
+      "divergence": "master-backend-surface"
+    },
+    {
+      "kind": "backend-api",
       "name": "xmlSecGCryptTransformSha256GetKlass",
       "source": "include/xmlsec/gcrypt/crypto.h",
       "detail": "XMLSEC_CRYPTO_EXPORT xmlSecTransformId xmlSecGCryptTransformSha256GetKlass(void);",
@@ -12517,6 +12530,19 @@
         "#ifndef XMLSEC_NO_SHA1"
       ],
       "classification": "backend-specific-surface"
+    },
+    {
+      "kind": "class-id",
+      "name": "xmlSecGCryptTransformSha224Id",
+      "source": "include/xmlsec/gcrypt/crypto.h",
+      "detail": "#define xmlSecGCryptTransformSha224Id xmlSecGCryptTransformSha224GetKlass()",
+      "conditions": [
+        "#ifndef XMLSEC_GCRYPT_CRYPTO_H",
+        "#ifndef XMLSEC_NO_SHA224"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
     },
     {
       "kind": "class-id",
@@ -23906,6 +23932,19 @@
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
       "classification": "binary-c-surface"
+    },
+    {
+      "kind": "class-id",
+      "name": "xmlSecTransformSha224Id",
+      "source": "include/xmlsec/gcrypt/symbols.h",
+      "detail": "#define xmlSecTransformSha224Id xmlSecGCryptTransformSha224Id",
+      "conditions": [
+        "#ifndef XMLSEC_GCRYPT_SYMBOLS_H",
+        "#ifdef XMLSEC_CRYPTO_GCRYPT"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
     },
     {
       "kind": "class-id",
@@ -45761,6 +45800,18 @@
     },
     {
       "kind": "internal-export",
+      "name": "xmlSecTransformGetExtraAlgorithms",
+      "source": "include/xmlsec/private/transforms.h",
+      "detail": "XMLSEC_EXPORT const xmlSecTransformId* xmlSecTransformGetExtraAlgorithms(xmlSecTransformPtr transform);",
+      "conditions": [
+        "#ifndef XMLSEC_PRIVATE_TRANSFORMS_H"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
       "name": "xmlSecTransformHkdfParamsCreate",
       "source": "src/transform_helpers.h",
       "detail": "XMLSEC_EXPORT xmlSecTransformHkdfParamsPtr xmlSecTransformHkdfParamsCreate (void);",
@@ -46193,6 +46244,20 @@
     },
     {
       "kind": "internal-export",
+      "name": "xmlSecTransformMgf1HrefGetDigestHref",
+      "source": "src/transform_helpers.h",
+      "detail": "XMLSEC_EXPORT const xmlChar* xmlSecTransformMgf1HrefGetDigestHref (const xmlChar* mgf1Href);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORM_HELPERS_H",
+        "#ifndef XMLSEC_NO_RSA",
+        "#ifndef XMLSEC_NO_RSA_OAEP"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
+    },
+    {
+      "kind": "internal-export",
       "name": "xmlSecTransformNodeRead",
       "source": "include/xmlsec/private/transforms.h",
       "detail": "XMLSEC_EXPORT xmlSecTransformPtr xmlSecTransformNodeRead (xmlNodePtr node, xmlSecTransformUsage usage, xmlSecTransformCtxPtr transformCtx);",
@@ -46356,6 +46421,20 @@
         "#ifndef XMLSEC_NO_RSA_OAEP"
       ],
       "classification": "internal-crypto-export"
+    },
+    {
+      "kind": "internal-export",
+      "name": "xmlSecTransformRsaOaepParamsGetExtraAlgorithms",
+      "source": "src/transform_helpers.h",
+      "detail": "XMLSEC_EXPORT int xmlSecTransformRsaOaepParamsGetExtraAlgorithms (xmlSecTransformRsaOaepParamsPtr oaepParams, xmlSecTransformId* digestId, xmlSecTransformId* mgf1Id);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORM_HELPERS_H",
+        "#ifndef XMLSEC_NO_RSA",
+        "#ifndef XMLSEC_NO_RSA_OAEP"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-private-surface"
     },
     {
       "kind": "internal-export",
@@ -53260,6 +53339,19 @@
         "#ifndef XMLSEC_NO_SHA1"
       ],
       "classification": "backend-specific-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "xmlSecGCryptTransformSha224Id",
+      "source": "include/xmlsec/gcrypt/crypto.h",
+      "detail": "#define xmlSecGCryptTransformSha224Id xmlSecGCryptTransformSha224GetKlass()",
+      "conditions": [
+        "#ifndef XMLSEC_GCRYPT_CRYPTO_H",
+        "#ifndef XMLSEC_NO_SHA224"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
     },
     {
       "kind": "macro",
@@ -65594,6 +65686,19 @@
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
       "classification": "binary-c-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "xmlSecTransformSha224Id",
+      "source": "include/xmlsec/gcrypt/symbols.h",
+      "detail": "#define xmlSecTransformSha224Id xmlSecGCryptTransformSha224Id",
+      "conditions": [
+        "#ifndef XMLSEC_GCRYPT_SYMBOLS_H",
+        "#ifdef XMLSEC_CRYPTO_GCRYPT"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
     },
     {
       "kind": "macro",

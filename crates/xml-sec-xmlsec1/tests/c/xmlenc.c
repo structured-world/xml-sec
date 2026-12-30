@@ -1042,8 +1042,15 @@ int main(void) {
         return 1;
     }
 #if XS_MASTER_BEHAVIOR
-    /* Master registers these disabled; a program that needs them enables them. */
-    if (xmlSecTransformIdsRegister(xmlSecTransformRsaPkcs1Id) < 0 ||
+    /* Master registers these disabled; a program that needs them enables them.
+     * RSA-OAEP without a DigestMethod and an MGF uses SHA-1 for both, so the
+     * disabled digest refuses it. */
+    XS_MASTER_BEGIN();
+    session_key("session key rsa-oaep over a disabled digest", xmlSecTransformRsaOaepId,
+                "recipient", 0);
+    XS_MASTER_END();
+    if (xmlSecTransformIdsRegister(xmlSecTransformSha1Id) < 0 ||
+        xmlSecTransformIdsRegister(xmlSecTransformRsaPkcs1Id) < 0 ||
         xmlSecTransformIdsRegister(xmlSecTransformDhEsId) < 0 ||
         xmlSecTransformIdsRegister(xmlSecTransformChaCha20Id) < 0) {
         printf("transforms not enabled\n");

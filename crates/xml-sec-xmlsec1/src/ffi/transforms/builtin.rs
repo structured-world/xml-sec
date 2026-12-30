@@ -85,7 +85,7 @@ pub(crate) const fn klass(
         push_xml: None,
         pop_xml: None,
         execute: None,
-        reserved0: std::ptr::null_mut(),
+        get_extra_algorithms: None,
         reserved1: std::ptr::null_mut(),
     }
 }

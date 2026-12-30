@@ -1492,28 +1492,38 @@ pub(crate) unsafe fn enabled_klass(
 ) -> *const XmlSecTransformKlass {
     // SAFETY: by the caller's contract.
     unsafe {
-        let algorithm = || format!("href={}", klass_text(href));
         let id = xmlSecTransformIdListFindByHref(xmlSecTransformIdsGet(), href, usage);
         if id.is_null() {
             errors::internal_with(
                 here,
                 std::ptr::null(),
                 c"xmlSecTransformIdsFindByHref",
-                &algorithm(),
+                &format!("href={}", klass_text(href)),
             );
             return std::ptr::null();
         }
         if !admits(ctx, id) {
-            errors::report(
-                here,
-                (*id).name.cast(),
-                std::ptr::null(),
-                errors::R_TRANSFORM_DISABLED,
-                &algorithm(),
-            );
+            report_disabled(id, here);
             return std::ptr::null();
         }
         id
+    }
+}
+
+/// libxmlsec1's report at `here` that the klass `id` is not enabled.
+///
+/// # Safety
+/// `id` is a klass.
+unsafe fn report_disabled(id: *const XmlSecTransformKlass, here: errors::Here) {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        errors::report(
+            here,
+            (*id).name.cast(),
+            std::ptr::null(),
+            errors::R_TRANSFORM_DISABLED,
+            &format!("href={}", klass_text((*id).href)),
+        );
     }
 }
 
@@ -1552,6 +1562,17 @@ unsafe fn read_algorithm(
             errors::internal(here, name, c"readNode");
             xmlSecTransformDestroy(transform);
             return std::ptr::null_mut();
+        }
+        if let Some(extra_algorithms) = klass.get_extra_algorithms {
+            let mut extra = extra_algorithms(transform);
+            while !extra.is_null() && !(*extra).is_null() {
+                if !admits(ctx, *extra) {
+                    report_disabled(*extra, here);
+                    xmlSecTransformDestroy(transform);
+                    return std::ptr::null_mut();
+                }
+                extra = extra.add(1);
+            }
         }
         (*transform).here_node = node;
         transform

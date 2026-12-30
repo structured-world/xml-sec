@@ -159,6 +159,8 @@ pub(crate) type PopXmlMethod = Option<
 >;
 pub(crate) type ExecuteMethod =
     Option<unsafe extern "C" fn(*mut XmlSecTransform, c_int, *mut XmlSecTransformCtx) -> c_int>;
+pub(crate) type ExtraAlgorithmsMethod =
+    Option<unsafe extern "C" fn(*mut XmlSecTransform) -> *const *const XmlSecTransformKlass>;
 
 /// `xmlSecTransformKlass`.
 #[repr(C)]
@@ -181,7 +183,10 @@ pub(crate) struct XmlSecTransformKlass {
     pub(crate) push_xml: PushXmlMethod,
     pub(crate) pop_xml: PopXmlMethod,
     pub(crate) execute: ExecuteMethod,
-    pub(crate) reserved0: *mut c_void,
+    /// libxmlsec1 master's `getExtraAlgorithms`, the `reserved0` of 1.3 that
+    /// its programs leave null: the null-terminated klasses a transform uses
+    /// besides its own, or null.
+    pub(crate) get_extra_algorithms: ExtraAlgorithmsMethod,
     pub(crate) reserved1: *mut c_void,
 }
 
