@@ -6,7 +6,6 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
-#[cfg(feature = "embedded")]
 use crate::{
     sxd_document as sxd_document_no_unsafe, sxd_xpath as sxd_xpath_no_unsafe,
     xml_input_shared as xml_sec_xml_input,
@@ -1333,11 +1332,12 @@ fn deferred_call_size(name: &ExpandedName, arguments: &[SxdValue<'_>]) -> usize 
 
 fn deferred_sxd_value_size(value: &SxdValue<'_>) -> usize {
     std::mem::size_of::<DeferredXPathValue>().saturating_add(match value {
-        SxdValue::Boolean(_) | SxdValue::Number(_) => 0,
         // Scalar payloads move out of the argument values; only their enum slots are new here.
-        SxdValue::String(_) | SxdValue::ResultTreeFragment(_, _) => 0,
+        SxdValue::Boolean(_)
+        | SxdValue::Number(_)
+        | SxdValue::String(_)
+        | SxdValue::ResultTreeFragment(_, _) => 0,
         // Work-accounted text is copied into an ordinary owned string.
-        #[cfg(feature = "embedded")]
         SxdValue::AccountedString(text) => text.len(),
         SxdValue::Nodeset(nodes) => nodes.size().saturating_mul(std::mem::size_of::<NodePath>()),
     })
@@ -1352,7 +1352,6 @@ fn defer_sxd_value(
         SxdValue::Boolean(value) => DeferredXPathValue::Boolean(value),
         SxdValue::Number(value) => DeferredXPathValue::Number(value.to_bits()),
         SxdValue::String(value) => DeferredXPathValue::String(value),
-        #[cfg(feature = "embedded")]
         SxdValue::AccountedString(text) => DeferredXPathValue::String(text.as_str().to_owned()),
         SxdValue::ResultTreeFragment(identity, value) => {
             DeferredXPathValue::ResultTreeFragment { identity, value }
@@ -8017,7 +8016,6 @@ impl NodeMaps {
             SxdValue::Boolean(value) => XPathValue::Boolean(value),
             SxdValue::Number(value) => XPathValue::Number(value),
             SxdValue::String(value) => XPathValue::String(value),
-            #[cfg(feature = "embedded")]
             SxdValue::AccountedString(text) => {
                 let mut value = String::new();
                 super::budget::append_metered_string(&mut value, text.as_str(), meter)?;
@@ -11778,8 +11776,8 @@ fn resolve_node_path<'d>(
             context.reserve_temporary_allocation(prefix.len().saturating_add(uri.len()))?;
             Ok(Some(nodeset::Node::Namespace(nodeset::Namespace {
                 parent: element,
-                prefix: sxd_document_no_unsafe::to_ns_str!(prefix.as_str()),
-                uri: sxd_document_no_unsafe::to_ns_str!(uri.as_str()),
+                prefix: prefix.as_str().into(),
+                uri: uri.as_str().into(),
             })))
         }
     }
@@ -11803,8 +11801,8 @@ fn resolve_namespace_node<'d>(
     }
     Some(nodeset::Node::Namespace(nodeset::Namespace {
         parent: element,
-        prefix: sxd_document_no_unsafe::to_ns_str!(prefix),
-        uri: sxd_document_no_unsafe::to_ns_str!(uri),
+        prefix: prefix.into(),
+        uri: uri.into(),
     }))
 }
 

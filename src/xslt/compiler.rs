@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
-#[cfg(feature = "embedded")]
 use crate::{sxd_xpath as sxd_xpath_no_unsafe, xml_input_shared as xml_sec_xml_input};
 
 use super::budget::{COMPILE_RECURSION_DEPTH_CEILING, ParseWork, ensure};

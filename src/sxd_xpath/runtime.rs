@@ -1,8 +1,8 @@
 //! Execution-owned workspaces for the single evaluator.
 
-#[cfg(feature = "embedded")]
+use super::Value;
 use crate::sxd_document as sxd_document_no_unsafe;
-use crate::{Value, context, function};
+use crate::{context, function};
 use alloc::{borrow::ToOwned, string::String, vec::Vec};
 use core::{fmt, ops::DerefMut};
 
@@ -15,10 +15,10 @@ pub(crate) trait List<T>: core::ops::Deref<Target = [T]> + DerefMut {
 }
 
 pub(crate) trait NamespaceSet {
-    fn insert<'d>(
+    fn insert(
         &mut self,
-        context: &context::Evaluation<'_, 'd>,
-        prefix: crate::nodeset::DeclarationText<'_, 'd>,
+        context: &context::Evaluation<'_, '_>,
+        prefix: sxd_document_no_unsafe::string_pool::Label<'_>,
     ) -> Result<bool, function::Error>;
 }
 
@@ -60,12 +60,11 @@ impl<T: core::ops::Deref<Target = str>> core::ops::Deref for TextView<'_, T> {
 }
 
 impl NamespaceSet for crate::collections::Set<String> {
-    fn insert<'d>(
+    fn insert(
         &mut self,
-        context: &context::Evaluation<'_, 'd>,
-        prefix: crate::nodeset::DeclarationText<'_, 'd>,
+        context: &context::Evaluation<'_, '_>,
+        prefix: sxd_document_no_unsafe::string_pool::Label<'_>,
     ) -> Result<bool, function::Error> {
-        #[cfg(feature = "embedded")]
         let prefix = prefix.as_str();
         if self.contains(prefix) {
             return Ok(false);
@@ -138,7 +137,6 @@ pub(crate) trait Runtime: Copy + fmt::Debug {
                 Value::ResultTreeFragment(*identity, alloc::sync::Arc::clone(text))
             }
             Value::String(text) => return self.literal(context, text),
-            #[cfg(feature = "embedded")]
             Value::AccountedString(text) => return self.literal(context, text.as_str()),
         })
     }
@@ -231,23 +229,17 @@ pub(crate) trait Runtime: Copy + fmt::Debug {
         self,
         element: sxd_document_no_unsafe::dom::Element<'d>,
         context: &context::Evaluation<'_, 'd>,
-        visit: impl FnMut(
-            crate::nodeset::DeclarationText<'_, 'd>,
-            crate::nodeset::DeclarationText<'_, 'd>,
+        mut visit: impl FnMut(
+            sxd_document_no_unsafe::string_pool::Label<'_>,
+            sxd_document_no_unsafe::string_pool::Label<'_>,
         ) -> Result<(), E>,
     ) -> Result<Result<(), E>, function::Error> {
         context.charge_work(1)?;
         context.reserve_temporary_allocation(element.namespace_declaration_workspace_bytes())?;
-        #[cfg(feature = "embedded")]
-        {
-            let mut visit = visit;
-            Ok(element
-                .try_visit_namespace_declarations(|prefix, uri| visit(prefix.into(), uri.into())))
-        }
-        #[cfg(not(feature = "embedded"))]
-        {
-            Ok(element.try_visit_namespace_declarations(visit))
-        }
+        Ok(
+            element
+                .try_visit_namespace_declarations(|prefix, uri| visit(prefix.into(), uri.into())),
+        )
     }
     fn list<T>(self) -> Self::List<T>;
     fn reserve<T>(
@@ -272,7 +264,7 @@ pub(crate) trait Runtime: Copy + fmt::Debug {
     }
     fn namespace_text<'d>(
         self,
-        text: crate::nodeset::DeclarationText<'_, 'd>,
+        text: sxd_document_no_unsafe::string_pool::Label<'_>,
     ) -> Result<sxd_document_no_unsafe::NsStr<'d>, function::Error>;
     fn push<T>(
         self,
@@ -401,18 +393,11 @@ impl Runtime for Native {
     }
     fn namespace_text<'d>(
         self,
-        text: crate::nodeset::DeclarationText<'_, 'd>,
+        text: sxd_document_no_unsafe::string_pool::Label<'_>,
     ) -> Result<sxd_document_no_unsafe::NsStr<'d>, function::Error> {
-        #[cfg(feature = "embedded")]
-        {
-            Ok(sxd_document_no_unsafe::NamespaceText::Native(
-                text.as_str().to_owned(),
-            ))
-        }
-        #[cfg(not(feature = "embedded"))]
-        {
-            Ok(sxd_document_no_unsafe::to_ns_str!(text))
-        }
+        Ok(sxd_document_no_unsafe::NamespaceText::Native(
+            text.as_str().to_owned(),
+        ))
     }
     fn node_text(
         self,
@@ -449,7 +434,6 @@ impl Runtime for Native {
     }
 }
 
-#[cfg(feature = "embedded")]
 mod paid {
     use super::{
         DerefMut, List, NamespaceSet, Runtime, Set, Value, context, fmt, function,
@@ -513,10 +497,10 @@ mod paid {
         }
     }
     impl<W: Work> NamespaceSet for NamespaceKeys<'_, W> {
-        fn insert<'d>(
+        fn insert(
             &mut self,
-            _: &context::Evaluation<'_, 'd>,
-            prefix: crate::nodeset::DeclarationText<'_, 'd>,
+            _: &context::Evaluation<'_, '_>,
+            prefix: sxd_document_no_unsafe::string_pool::Label<'_>,
         ) -> Result<bool, function::Error> {
             let keys = self.keys.get_or_insert_with(|| self.runtime.work.map());
             if keys
@@ -603,7 +587,7 @@ mod paid {
                     })
                     .map_err(|_| self.refuse(MemoryError::WorkExceeded)),
                 Storage::Native(nodes) => {
-                    use crate::collections::Table as _;
+                    use crate::sxd_document::tables::EntryCapacity as _;
                     self.work
                         .charge_work(nodes.entry_capacity() as u64)
                         .map_err(|cause| self.refuse(cause))?;
@@ -680,8 +664,8 @@ mod paid {
             element: sxd_document_no_unsafe::dom::Element<'d>,
             context: &context::Evaluation<'_, 'd>,
             visit: impl FnMut(
-                crate::nodeset::DeclarationText<'_, 'd>,
-                crate::nodeset::DeclarationText<'_, 'd>,
+                sxd_document_no_unsafe::string_pool::Label<'_>,
+                sxd_document_no_unsafe::string_pool::Label<'_>,
             ) -> Result<(), E>,
         ) -> Result<Result<(), E>, function::Error> {
             context.charge_work(1)?;
@@ -697,7 +681,7 @@ mod paid {
         }
         fn namespace_text<'d>(
             self,
-            text: crate::nodeset::DeclarationText<'_, 'd>,
+            text: sxd_document_no_unsafe::string_pool::Label<'_>,
         ) -> Result<sxd_document_no_unsafe::NsStr<'d>, function::Error> {
             use sxd_document_no_unsafe::{NamespaceText, string_pool::Label};
             match text {
@@ -784,10 +768,9 @@ mod paid {
     }
 }
 
-#[cfg(feature = "embedded")]
 pub(crate) use paid::Accounted;
 
-#[cfg(all(test, feature = "embedded"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{cell::Cell, sync::Arc};

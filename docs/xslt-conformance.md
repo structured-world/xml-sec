@@ -58,6 +58,21 @@ suites, and cleans successful builds. Developer case-range variables cannot
 reduce this gate. Missing or incompatible oracles fail before any tests; failed
 builds and reproducer data remain available for diagnosis.
 
+Refresh or verify the snapshot from a checkout of the newest libxslt release:
+
+```sh
+LIBXSLT_SOURCE_DIR=/path/to/libxslt cargo run -p xml-sec-tools -- libxslt-fixtures
+LIBXSLT_SOURCE_DIR=/path/to/libxslt cargo run -p xml-sec-tools -- libxslt-fixtures --check
+```
+
+Run the oracle tests against the test tree of another libxslt checkout, such as
+master, without replacing the snapshot:
+
+```sh
+LIBXSLT_SOURCE_DIR=/path/to/libxslt cargo run -p xml-sec-tools -- libxslt-fixtures --into /tmp/libxslt-corpus
+XML_SEC_LIBXSLT_CORPUS=/tmp/libxslt-corpus cargo nextest run -p xml-sec-xslt --test libxslt_oracle
+```
+
 Mutation smoke tests and longer campaigns use the commands in
 [`fuzz/README.md`](../fuzz/README.md). CI requires the conformance job and mutation
 jobs; test-only native oracles are never production dependencies. Performance,

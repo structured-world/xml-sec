@@ -121,7 +121,7 @@ impl<'s> Program<'s> {
         &self,
         context: &crate::context::ScopedContext<'_, 'd>,
         node: N,
-    ) -> Result<crate::Value<'d>, super::ExecutionError> {
+    ) -> Result<super::Value<'d>, super::ExecutionError> {
         self.evaluate_in(context, node, crate::runtime::Native)
     }
 
@@ -130,7 +130,7 @@ impl<'s> Program<'s> {
         context: &crate::context::ScopedContext<'_, 'd>,
         node: N,
         runtime: R,
-    ) -> Result<crate::Value<'d>, super::ExecutionError> {
+    ) -> Result<super::Value<'d>, super::ExecutionError> {
         use crate::expression::Expression;
         let context = crate::context::Evaluation::new(context, node.into());
         super::expression::ArenaExpression {
@@ -201,6 +201,7 @@ mod tests {
         // A retained program cannot pay for a later call's argument slots.
         // The callee observes their actual allocation, and cannot be entered
         // after either current capacity or current work has refused them.
+        use crate::sxd_xpath::Value;
         use std::cell::Cell;
         struct Probe<'a> {
             memory: &'a Memory,
@@ -210,27 +211,23 @@ mod tests {
             fn evaluate_borrowed<'d>(
                 &self,
                 _: &crate::context::Evaluation<'_, 'd>,
-                values: &mut [crate::Value<'d>],
-            ) -> Result<crate::Value<'d>, crate::function::Error> {
+                values: &mut [Value<'d>],
+            ) -> Result<Value<'d>, crate::function::Error> {
                 assert_eq!(
                     values,
-                    &[
-                        crate::Value::Number(1.0),
-                        crate::Value::Number(2.0),
-                        crate::Value::Number(3.0)
-                    ]
+                    &[Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)]
                 );
                 assert!(self.memory.used() >= std::mem::size_of_val(values));
                 self.calls.set(self.calls.get() + 1);
                 let mut args = crate::function::Args::new(values);
-                assert_eq!(args.pop_value()?, crate::Value::Number(3.0));
-                assert_eq!(args.pop_value()?, crate::Value::Number(2.0));
-                assert_eq!(args.pop_value()?, crate::Value::Number(1.0));
+                assert_eq!(args.pop_value()?, Value::Number(3.0));
+                assert_eq!(args.pop_value()?, Value::Number(2.0));
+                assert_eq!(args.pop_value()?, Value::Number(1.0));
                 assert_eq!(
                     args.pop_value(),
                     Err(crate::function::Error::ArgumentMissing)
                 );
-                Ok(crate::Value::Boolean(true))
+                Ok(Value::Boolean(true))
             }
         }
         let producer = memory(65536, 65536);
@@ -270,7 +267,7 @@ mod tests {
                 assert!(result.is_err());
                 assert_eq!(calls.get(), 0);
             } else {
-                assert_eq!(result, Ok(crate::Value::Boolean(true)));
+                assert_eq!(result, Ok(Value::Boolean(true)));
                 assert_eq!(calls.get(), 1);
             }
             assert_eq!(current.used(), 0);

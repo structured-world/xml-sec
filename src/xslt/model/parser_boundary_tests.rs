@@ -9,7 +9,7 @@ use super::{
     normalize_predefined_entity_declaration, parser_workspace_bytes, prepare_xml_frontend_bounded,
     set_namespace,
 };
-use crate::budget::{
+use crate::xslt::budget::{
     ENTITY_EXPANSION_BYTE_CEILING, ENTITY_EXPANSION_DEPTH_CEILING, Meter, ParseWork,
 };
 use crate::{BudgetKind, ExecutionBudget, ParseBudget};

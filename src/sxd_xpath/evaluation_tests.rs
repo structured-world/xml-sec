@@ -1,7 +1,9 @@
+//! Whole expressions from source text to value, over parsed documents.
+
 use std::borrow::ToOwned;
-use sxd_document_no_unsafe::{dom, parser};
-use sxd_xpath_no_unsafe::{Context, Factory, Value, evaluate_xpath};
-use sxd_xpath_no_unsafe::{context, function, nodeset};
+
+use super::{Context, Factory, Value, context, evaluate_xpath, function};
+use crate::sxd_document::{dom, parser};
 
 #[test]
 fn functions_accept_arguments() {
@@ -88,6 +90,25 @@ fn functions_with_qualified_names() {
 }
 
 #[test]
+fn registered_functions_receive_evaluated_arguments() {
+    // The argument combines a namespaced attribute of a context node that is
+    // not the document root with a caller-set variable.
+    with_document("<thing xmlns:n='net:brain' n:bonus='1'/>", |doc| {
+        let mut context = Context::new();
+        context.set_function("double", Double);
+        context.set_variable("t", 2.0);
+        context.set_namespace("neural", "net:brain");
+        let xpath = Factory::new()
+            .build("double(@neural:bonus + $t)")
+            .expect("XPath parses");
+
+        let result = xpath.evaluate(&context, doc.root().children()[0]);
+
+        assert_eq!(Ok(Value::Number(6.0)), result);
+    });
+}
+
+#[test]
 fn nodesets_are_unique() {
     with_document("<a/>", |doc| {
         let result = evaluate_xpath(&doc, "/ | /");
@@ -148,5 +169,19 @@ impl function::Function for ConstantValueFunction {
         _args: Vec<Value<'d>>,
     ) -> Result<Value<'d>, function::Error> {
         Ok(Value::Number(self.0))
+    }
+}
+
+struct Double;
+
+impl function::Function for Double {
+    fn evaluate<'d>(
+        &self,
+        context: &context::Evaluation<'_, 'd>,
+        args: Vec<Value<'d>>,
+    ) -> Result<Value<'d>, function::Error> {
+        let mut args = function::Args::new(args);
+        args.exactly(1)?;
+        Ok(Value::Number(args.pop_number(context)? * 2.0))
     }
 }

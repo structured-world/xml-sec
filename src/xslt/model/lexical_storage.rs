@@ -4,10 +4,7 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::ops::{Deref, DerefMut};
 
-#[cfg(feature = "embedded")]
 use crate::xml_input_shared as input;
-#[cfg(not(feature = "embedded"))]
-use xml_sec_xml_input as input;
 
 use super::{BudgetKind, Error, Result, ensure};
 use input::lexical::storage::{AttributeBuffer, Storage as ScannerStorage};

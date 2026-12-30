@@ -1,4 +1,3 @@
-#[cfg(feature = "embedded")]
 use crate::sxd_document as sxd_document_no_unsafe;
 use alloc::string::String;
 use snafu::Snafu;
@@ -449,7 +448,7 @@ impl<'input> Iterator for BorrowedTokenizer<'input> {
 /// source borrows for direct arena construction without owned token text.
 pub struct Tokenizer<'a> {
     lexical: BorrowedTokenizer<'a>,
-    budget: Option<&'a crate::ParseBudget>,
+    budget: Option<&'a super::ParseBudget>,
 }
 
 impl<'a> Tokenizer<'a> {
@@ -460,7 +459,7 @@ impl<'a> Tokenizer<'a> {
         }
     }
 
-    pub fn with_budget(xpath: &'a str, budget: &'a crate::ParseBudget) -> Self {
+    pub fn with_budget(xpath: &'a str, budget: &'a super::ParseBudget) -> Self {
         Self {
             lexical: BorrowedTokenizer::new(xpath),
             budget: Some(budget),

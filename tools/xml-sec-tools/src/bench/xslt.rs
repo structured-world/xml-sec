@@ -19,9 +19,10 @@ mod tests;
 const PHASES: [&str; 5] = ["compile", "tree", "serialize", "retained", "end_to_end"];
 const SHAPES: [&str; 2] = ["items", "amplification"];
 const SIZES: [u32; 2] = [16, 256];
-const SOURCES: [&str; 10] = [
+const SOURCES: [&str; 11] = [
     "Cargo.toml",
     "crates/xml-sec-xslt/Cargo.toml",
+    "src/xslt_crate.rs",
     "src/xslt/lib.rs",
     "src/xslt/runtime.rs",
     "benches/support/xslt.rs",

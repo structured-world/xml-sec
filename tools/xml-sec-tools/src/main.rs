@@ -31,6 +31,7 @@ mod workflow_contracts;
 mod xades;
 mod xmlsec1_headers;
 mod xslt_conformance;
+mod xslt_package;
 
 use repo::Failure;
 use std::process::ExitCode;
@@ -68,7 +69,8 @@ commands:
   wasm-smoke
   xades asic|check|corpus|creation|dss|dss-catalogue|dss-corpus|binding|fixtures|levels|lifecycle|package ...
   xmlsec1-headers [--check]
-  xslt-conformance [--cache-managed]";
+  xslt-conformance [--cache-managed]
+  xslt-package NEW_OUTPUT_DIR";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -105,6 +107,7 @@ fn main() -> ExitCode {
         Some("xades") => xades::run(args),
         Some("xmlsec1-headers") => xmlsec1_headers::run(args),
         Some("xslt-conformance") => xslt_conformance::run(args),
+        Some("xslt-package") => xslt_package::run(args),
         _ => Err(Failure {
             code: 2,
             message: USAGE.into(),

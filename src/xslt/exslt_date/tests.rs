@@ -21,8 +21,8 @@ fn date_lexical_components_require_complete_unsigned_fields() {
     }
 }
 use super::{DateFunction, DateValue, DurationValue, Operation, split_timezone};
-use sxd_document_no_unsafe::Package;
-use sxd_xpath_no_unsafe::{Context, Value, function::Function, nodeset};
+use crate::sxd_document::Package;
+use crate::sxd_xpath::{Context, Value, function::Function, nodeset};
 
 #[test]
 fn date_extensions_meter_every_xpath_string_coercion() {
@@ -38,8 +38,7 @@ fn date_extensions_meter_every_xpath_string_coercion() {
 
     let mut context = Context::new();
     context.set_string_allocation_limit(0);
-    let evaluation =
-        sxd_xpath_no_unsafe::context::Evaluation::new(&context, document.root().into());
+    let evaluation = crate::sxd_xpath::context::Evaluation::new(&context, document.root().into());
     let error = DateFunction(
         Operation::Date,
         Some(std::sync::Arc::new(crate::FixedClock::new(

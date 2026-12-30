@@ -1,22 +1,21 @@
 //! Support for the various types of contexts before and during `XPath`
 //! evaluation.
 
-#[cfg(feature = "embedded")]
 use crate::sxd_document as sxd_document_no_unsafe;
 use sxd_document_no_unsafe::QName;
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::cell::Cell;
 use core::iter;
-#[cfg(any(feature = "std", not(feature = "embedded")))]
+#[cfg(feature = "std")]
 use std::collections::{HashMap, hash_map::RandomState};
-#[cfg(any(feature = "std", not(feature = "embedded")))]
+#[cfg(feature = "std")]
 use std::hash::{BuildHasher, Hash, Hasher};
 
+use super::{OwnedQName, Value};
 use crate::collections::Map;
 use crate::function;
 use crate::nodeset::{Node, OrderedNodes};
-use crate::{OwnedQName, Value};
 
 /// A mapping of names to `XPath` functions.
 type Functions<'f> = QNameMap<Box<dyn function::Function + 'f>>;
@@ -29,7 +28,6 @@ type Namespaces = Map<String, String>;
 // pin an otherwise empty context to one document or make that lifetime invariant.
 type RootResolver = for<'node> fn(Node<'node>) -> Node<'node>;
 
-#[cfg(feature = "embedded")]
 type FunctionView<'f> = &'f [(QName<'f>, &'f dyn function::Function)];
 /// Embedding-owned namespace bindings an evaluation resolves prefixes
 /// through, in place of the context's own map.
@@ -41,7 +39,6 @@ pub trait NamespaceLookup {
     fn namespace_for(&self, prefix: &str) -> Result<Option<&str>, function::Error>;
 }
 
-#[cfg(feature = "embedded")]
 fn view_function<'f>(
     functions: FunctionView<'f>,
     name: QName<'_>,
@@ -56,12 +53,12 @@ fn view_function<'f>(
 
 /// Caller-registered functions and variables. Without std there is no hash
 /// seed; these few application-chosen names are then scanned in order.
-#[cfg(all(feature = "embedded", not(feature = "std")))]
+#[cfg(not(feature = "std"))]
 struct QNameMap<V> {
     entries: Vec<(OwnedQName, V)>,
 }
 
-#[cfg(all(feature = "embedded", not(feature = "std")))]
+#[cfg(not(feature = "std"))]
 impl<V> Default for QNameMap<V> {
     fn default() -> Self {
         Self {
@@ -70,7 +67,7 @@ impl<V> Default for QNameMap<V> {
     }
 }
 
-#[cfg(all(feature = "embedded", not(feature = "std")))]
+#[cfg(not(feature = "std"))]
 impl<V> QNameMap<V> {
     fn len(&self) -> usize {
         self.entries.len()
@@ -97,13 +94,13 @@ impl<V> QNameMap<V> {
     }
 }
 
-#[cfg(any(feature = "std", not(feature = "embedded")))]
+#[cfg(feature = "std")]
 struct QNameMap<V> {
     buckets: HashMap<u64, Vec<(OwnedQName, V)>>,
     names: RandomState,
 }
 
-#[cfg(any(feature = "std", not(feature = "embedded")))]
+#[cfg(feature = "std")]
 impl<V> Default for QNameMap<V> {
     fn default() -> Self {
         Self {
@@ -113,7 +110,7 @@ impl<V> Default for QNameMap<V> {
     }
 }
 
-#[cfg(any(feature = "std", not(feature = "embedded")))]
+#[cfg(feature = "std")]
 impl<V> QNameMap<V> {
     fn len(&self) -> usize {
         self.buckets.values().map(Vec::len).sum()
@@ -154,64 +151,6 @@ impl<V> QNameMap<V> {
 
 /// Contains the context in which `XPath` expressions are executed. The
 /// context contains functions, variables, and namespace mappings.
-///
-/// ### Examples
-///
-/// A complete example showing all optional settings.
-///
-/// ```
-/// # #[cfg(not(feature = "embedded"))]
-/// # {
-/// use std::collections::HashMap;
-/// use sxd_document_no_unsafe::parser;
-/// use sxd_xpath_no_unsafe::{Factory, Context, Value};
-/// use sxd_xpath_no_unsafe::{context, function};
-///
-/// struct Sigmoid;
-/// impl function::Function for Sigmoid {
-///     fn evaluate<'c, 'd>(&self,
-///                         context: &context::Evaluation<'c, 'd>,
-///                         args: Vec<Value<'d>>)
-///                         -> Result<Value<'d>, function::Error>
-///     {
-///         let mut args = function::Args::new(args);
-///         args.exactly(1)?;
-///         let val = args.pop_number(context)?;
-///
-///         let computed = (1.0 + (-val).exp()).recip();
-///
-///         Ok(Value::Number(computed))
-///     }
-/// }
-///
-/// let package = parser::parse("<thing xmlns:ns0='net:brain' ns0:bonus='1' />")
-///     .expect("failed to parse XML");
-/// let document = package.as_document();
-/// let node = document.root().children()[0];
-///
-/// let mut context = Context::new();
-/// context.set_function("sigmoid", Sigmoid);
-/// context.set_variable("t", 2.0);
-/// context.set_namespace("neural", "net:brain");
-///
-/// let xpath = "sigmoid(@neural:bonus + $t)";
-///
-/// let factory = Factory::new();
-/// let xpath = factory.build(xpath).expect("Could not compile XPath");
-///
-/// let value = xpath.evaluate(&context, node).expect("XPath evaluation failed");
-/// let evaluation = context::Evaluation::new(&context, node.into());
-///
-/// let number = value.number(&evaluation).expect("numeric conversion failed");
-/// assert_eq!(0.952, (number * 1000.0).trunc() / 1000.0);
-/// # }
-/// ```
-///
-/// Note that we are using a custom function (`sigmoid`), a variable
-/// (`$t`), and a namespace (`neural:`). The current node is passed to
-/// the `evaluate` method and is not the root of the tree but the
-/// top-most element.
-///
 pub type Context<'d> = ScopedContext<'static, 'd>;
 
 /// An `XPath` context whose function captures and document values have independent lifetimes.
@@ -219,7 +158,6 @@ pub type Context<'d> = ScopedContext<'static, 'd>;
 pub struct ScopedContext<'f, 'd> {
     functions: Functions<'f>,
     core_functions: bool,
-    #[cfg(feature = "embedded")]
     function_view: FunctionView<'f>,
     namespace_lookup: Option<&'f dyn NamespaceLookup>,
     variables: Variables<'d>,
@@ -260,7 +198,6 @@ impl<'f, 'd> ScopedContext<'f, 'd> {
         Self {
             functions: Functions::default(),
             core_functions: false,
-            #[cfg(feature = "embedded")]
             function_view: &[],
             namespace_lookup: None,
             variables: Variables::default(),
@@ -395,7 +332,6 @@ impl<'f, 'd> ScopedContext<'f, 'd> {
     /// Borrows embedding-owned extension objects without boxing or copying
     /// names. Owned overrides still take precedence; duplicate view names use
     /// the last binding, matching repeated `set_function` calls.
-    #[cfg(feature = "embedded")]
     pub(crate) fn set_function_view(&mut self, functions: FunctionView<'f>) {
         self.function_view = functions;
     }
@@ -412,7 +348,6 @@ impl<'f, 'd> ScopedContext<'f, 'd> {
     #[doc(hidden)]
     pub fn function_count(&self) -> usize {
         let mut count = self.functions.len();
-        #[cfg(feature = "embedded")]
         for (index, (name, _)) in self.function_view.iter().enumerate() {
             if self.functions.get(*name).is_some()
                 || view_function(&self.function_view[index + 1..], *name).is_some()
@@ -427,7 +362,6 @@ impl<'f, 'd> ScopedContext<'f, 'd> {
                 if self.functions.get(name).is_some() {
                     continue;
                 }
-                #[cfg(feature = "embedded")]
                 if view_function(self.function_view, name).is_some() {
                     continue;
                 }
@@ -464,7 +398,6 @@ pub struct Evaluation<'c, 'd> {
     pub size: usize,
     functions: &'c Functions<'c>,
     core_functions: bool,
-    #[cfg(feature = "embedded")]
     function_view: FunctionView<'c>,
     namespace_lookup: Option<&'c dyn NamespaceLookup>,
     variables: &'c Variables<'d>,
@@ -483,7 +416,6 @@ impl<'c, 'd> Evaluation<'c, 'd> {
             node,
             functions: &context.functions,
             core_functions: context.core_functions,
-            #[cfg(feature = "embedded")]
             function_view: context.function_view,
             namespace_lookup: context.namespace_lookup,
             variables: &context.variables,
@@ -519,7 +451,6 @@ impl<'c, 'd> Evaluation<'c, 'd> {
         if let Some(function) = self.functions.get(name) {
             return Some(function::Resolved::Extension(function.as_ref()));
         }
-        #[cfg(feature = "embedded")]
         if let Some(function) = view_function(self.function_view, name) {
             return Some(function::Resolved::Extension(function));
         }
@@ -713,7 +644,6 @@ impl<'c, 'd> Iterator for EvaluationNodesetIter<'c, 'd> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "embedded")]
     #[test]
     fn borrowed_function_view_preserves_owned_overrides_and_unique_count() {
         // XML extensions can live on the stack. View replacement and owned
@@ -723,9 +653,9 @@ mod tests {
             fn evaluate<'d>(
                 &self,
                 _: &super::Evaluation<'_, 'd>,
-                _: Vec<crate::Value<'d>>,
-            ) -> Result<crate::Value<'d>, crate::function::Error> {
-                Ok(crate::Value::Boolean(self.0))
+                _: Vec<crate::sxd_xpath::Value<'d>>,
+            ) -> Result<crate::sxd_xpath::Value<'d>, crate::function::Error> {
+                Ok(crate::sxd_xpath::Value::Boolean(self.0))
             }
         }
         let yes = Literal(true);
@@ -751,7 +681,7 @@ mod tests {
                     .unwrap()
                     .evaluate(&context, root)
                     .unwrap(),
-                crate::Value::Boolean(false)
+                crate::sxd_xpath::Value::Boolean(false)
             );
         }
         context.set_function("borrowed", Literal(true));
@@ -762,11 +692,10 @@ mod tests {
                 .unwrap()
                 .evaluate(&context, root)
                 .unwrap(),
-            crate::Value::Boolean(true)
+            crate::sxd_xpath::Value::Boolean(true)
         );
     }
 
-    #[cfg(feature = "embedded")]
     #[test]
     fn namespace_refusal_is_terminal_not_an_unbound_prefix() {
         // Refusing the embedding's current-work lookup must not allocate an
@@ -832,9 +761,9 @@ mod tests {
             fn evaluate<'d>(
                 &self,
                 _: &super::Evaluation<'_, 'd>,
-                _: Vec<crate::Value<'d>>,
-            ) -> Result<crate::Value<'d>, crate::function::Error> {
-                Ok(crate::Value::Boolean(false))
+                _: Vec<crate::sxd_xpath::Value<'d>>,
+            ) -> Result<crate::sxd_xpath::Value<'d>, crate::function::Error> {
+                Ok(crate::sxd_xpath::Value::Boolean(false))
             }
         }
         let package = sxd_document_no_unsafe::Package::new();
@@ -847,25 +776,24 @@ mod tests {
         assert_eq!(context.function_count(), 25);
         assert_eq!(
             xpath.evaluate(&context, root).unwrap(),
-            crate::Value::Boolean(true)
+            crate::sxd_xpath::Value::Boolean(true)
         );
         let mut context = super::ScopedContext::new();
         context.set_function("true", False);
         assert_eq!(context.function_count(), 25);
         assert_eq!(
             xpath.evaluate(&context, root).unwrap(),
-            crate::Value::Boolean(false)
+            crate::sxd_xpath::Value::Boolean(false)
         );
         crate::function::register_core_functions(&mut context);
         assert_eq!(context.function_count(), 25);
         assert_eq!(
             xpath.evaluate(&context, root).unwrap(),
-            crate::Value::Boolean(true)
+            crate::sxd_xpath::Value::Boolean(true)
         );
     }
 
     use super::Context;
-    #[cfg(feature = "embedded")]
     use super::sxd_document_no_unsafe;
 
     #[test]
@@ -914,10 +842,10 @@ mod tests {
             fn evaluate<'d>(
                 &self,
                 _: &super::Evaluation<'_, 'd>,
-                _: Vec<crate::Value<'d>>,
-            ) -> Result<crate::Value<'d>, crate::function::Error> {
+                _: Vec<crate::sxd_xpath::Value<'d>>,
+            ) -> Result<crate::sxd_xpath::Value<'d>, crate::function::Error> {
                 self.0.set(self.0.get() + 1);
-                Ok(crate::Value::Boolean(true))
+                Ok(crate::sxd_xpath::Value::Boolean(true))
             }
         }
         let calls = std::cell::Cell::new(0);
@@ -975,10 +903,10 @@ mod tests {
             fn evaluate<'d>(
                 &self,
                 _: &super::Evaluation<'_, 'd>,
-                _: Vec<crate::Value<'d>>,
-            ) -> Result<crate::Value<'d>, crate::function::Error> {
+                _: Vec<crate::sxd_xpath::Value<'d>>,
+            ) -> Result<crate::sxd_xpath::Value<'d>, crate::function::Error> {
                 self.0.set(self.0.get() + 1);
-                Ok(crate::Value::Boolean(true))
+                Ok(crate::sxd_xpath::Value::Boolean(true))
             }
         }
         let calls = std::cell::Cell::new(0);
@@ -994,7 +922,7 @@ mod tests {
             expression
                 .evaluate(&context, package.as_document().root())
                 .expect("borrowed callback executes"),
-            crate::Value::Boolean(true)
+            crate::sxd_xpath::Value::Boolean(true)
         );
         assert_eq!(calls.get(), 1);
     }

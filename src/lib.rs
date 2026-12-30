@@ -102,7 +102,7 @@ mod rustcrypto_sha3;
 #[path = "rustcrypto_ml_dsa/lib.rs"]
 mod rustcrypto_ml_dsa;
 #[cfg(feature = "xmldsig")]
-// The same sources also build as standalone crates for the XSLT workspace member.
+// The standalone XSLT engine (src/xslt_crate.rs) mounts the same sources.
 // Only their XPath-facing surface is used by this package.
 #[doc(hidden)]
 #[allow(dead_code, unused_imports, missing_docs)]
@@ -144,9 +144,8 @@ pub(crate) use sxd_document::{StorageRequirements, XML_NS_PREFIX, XML_NS_URI, st
 pub(crate) use sxd_xpath::{Context, Factory};
 #[cfg(feature = "xmldsig")]
 pub(crate) use sxd_xpath::{
-    LiteralValue, OwnedPrefixedName, OwnedQName, ParseBudget, Value, axis, context, expression,
-    function, node_test, node_to_num_with_context, nodeset, parser, runtime, str_to_num, token,
-    tokenizer,
+    OwnedPrefixedName, OwnedQName, axis, context, expression, function, node_test,
+    node_to_num_with_context, nodeset, parser, runtime, str_to_num, token, tokenizer,
 };
 #[cfg(feature = "xmldsig")]
 pub mod key_establishment;

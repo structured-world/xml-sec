@@ -349,7 +349,7 @@ fn xml_encoding_detection_covers_declarations_initial_patterns_and_errors() {
     );
     assert!(matches!(
         decode_resource(&[0, 0, 0, b'<'], None, true, usize::MAX),
-        Err(xml_sec_xml_input::Error::MissingEncodingDeclaration(
+        Err(crate::xml_input_shared::Error::MissingEncodingDeclaration(
             "UTF-32"
         ))
     ));

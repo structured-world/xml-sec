@@ -74,6 +74,9 @@ Local modifications are documented in docs/sha3-patch.md.
 sxd-document (src/sxd_document/)
 --------------------------------
 
+Source: https://github.com/shepmaster/sxd-document
+Based on sxd-document-no-unsafe 0.4.2, a derivative without unsafe code.
+
 The MIT License (MIT)
 
 Copyright (c) 2014-2015 Jake Goulding
@@ -98,6 +101,9 @@ SOFTWARE.
 
 sxd-xpath (src/sxd_xpath/)
 -------------------------
+
+Source: https://github.com/shepmaster/sxd-xpath
+Based on sxd-xpath-no-unsafe 0.5.2, a derivative without unsafe code.
 
 The MIT License (MIT)
 

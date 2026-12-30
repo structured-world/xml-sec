@@ -5,16 +5,8 @@
 //! so ordered trees take their place.
 
 use alloc::collections::TryReserveError;
-#[cfg(all(not(feature = "std"), any(feature = "xmldsig", test)))]
-pub(crate) use alloc::collections::btree_map::Entry;
 #[cfg(not(feature = "std"))]
 pub(crate) use alloc::collections::{BTreeMap as Map, BTreeSet as Set};
-#[cfg(all(not(feature = "std"), feature = "xmldsig"))]
-pub(crate) use alloc::collections::{btree_map as map, btree_set as set};
-#[cfg(all(feature = "std", any(feature = "xmldsig", test)))]
-pub(crate) use std::collections::hash_map::Entry;
-#[cfg(all(feature = "std", feature = "xmldsig"))]
-pub(crate) use std::collections::{hash_map as map, hash_set as set};
 
 /// Builds the hasher of one content-keyed table.
 ///
@@ -52,11 +44,6 @@ pub(crate) trait Table: Sized {
     /// Reserves room for `additional` entries where the kind supports it. Tree
     /// nodes are allocated per insertion, so trees have nothing to reserve.
     fn try_reserve_entries(&mut self, additional: usize) -> Result<(), TryReserveError>;
-
-    /// Entries the table holds storage for: allocated slots of a hash table,
-    /// stored entries of a tree.
-    #[cfg(feature = "xmldsig")]
-    fn entry_capacity(&self) -> usize;
 }
 
 #[cfg(feature = "std")]
@@ -67,11 +54,6 @@ impl<K: Key, V> Table for Map<K, V> {
 
     fn try_reserve_entries(&mut self, additional: usize) -> Result<(), TryReserveError> {
         self.try_reserve(additional)
-    }
-
-    #[cfg(feature = "xmldsig")]
-    fn entry_capacity(&self) -> usize {
-        self.capacity()
     }
 }
 
@@ -84,11 +66,6 @@ impl<T: Key> Table for Set<T> {
     fn try_reserve_entries(&mut self, additional: usize) -> Result<(), TryReserveError> {
         self.try_reserve(additional)
     }
-
-    #[cfg(feature = "xmldsig")]
-    fn entry_capacity(&self) -> usize {
-        self.capacity()
-    }
 }
 
 #[cfg(not(feature = "std"))]
@@ -100,11 +77,6 @@ impl<K: Key, V> Table for Map<K, V> {
     fn try_reserve_entries(&mut self, _additional: usize) -> Result<(), TryReserveError> {
         Ok(())
     }
-
-    #[cfg(feature = "xmldsig")]
-    fn entry_capacity(&self) -> usize {
-        self.len()
-    }
 }
 
 #[cfg(not(feature = "std"))]
@@ -115,11 +87,6 @@ impl<T: Key> Table for Set<T> {
 
     fn try_reserve_entries(&mut self, _additional: usize) -> Result<(), TryReserveError> {
         Ok(())
-    }
-
-    #[cfg(feature = "xmldsig")]
-    fn entry_capacity(&self) -> usize {
-        self.len()
     }
 }
 

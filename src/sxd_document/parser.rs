@@ -1,21 +1,4 @@
 //! Converts XML strings into a DOM structure
-//!
-//! ### Example
-//!
-//! ```
-//! # #[cfg(not(feature = "embedded"))]
-//! # {
-//! use sxd_document_no_unsafe::parser;
-//! let xml = r#"<?xml version="1.0"?>
-//! <!-- Awesome data incoming -->
-//! <data awesome="true">
-//!   <datum>Science</datum>
-//!   <datum><![CDATA[Literature]]></datum>
-//!   <datum>Math &gt; others</datum>
-//! </data>"#;
-//! let doc = parser::parse(xml).expect("Failed to parse");
-//! # }
-//! ```
 
 use std::{
     char,
@@ -1388,7 +1371,7 @@ mod test {
     use crate::{Package, QName, dom};
 
     macro_rules! assert_qname_eq(
-        ($l:expr, $r:expr) => (assert_eq!(crate::as_qname!($l), Into::<QName<'_>>::into($r)));
+        ($l:expr, $r:expr) => (assert_eq!(crate::sxd_document::as_qname!($l), Into::<QName<'_>>::into($r)));
     );
 
     fn full_parse(xml: &str) -> Result<Package, Error> {
@@ -1586,7 +1569,10 @@ mod test {
         let doc = package.as_document();
         let top = top(&doc);
 
-        assert_eq!(crate::as_opt_str!(top.preferred_prefix()), Some("ns"));
+        assert_eq!(
+            crate::sxd_document::as_opt_str!(top.preferred_prefix()),
+            Some("ns")
+        );
         assert_qname_eq!(top.name(), ("namespace", "hello"));
     }
 
@@ -1597,7 +1583,7 @@ mod test {
         let top = top(&doc);
 
         assert_eq!(
-            crate::as_opt_str!(top.default_namespace_uri()),
+            crate::sxd_document::as_opt_str!(top.default_namespace_uri()),
             Some("namespace")
         );
         assert_qname_eq!(top.name(), ("namespace", "hello"));
@@ -1610,7 +1596,7 @@ mod test {
         let top = top(&doc);
 
         assert_eq!(
-            crate::as_opt_str!(top.attribute_value("scope")),
+            crate::sxd_document::as_opt_str!(top.attribute_value("scope")),
             Some("world")
         );
     }
@@ -1622,7 +1608,7 @@ mod test {
         let top = top(&doc);
 
         assert_eq!(
-            crate::as_opt_str!(top.attribute_value("scope")),
+            crate::sxd_document::as_opt_str!(top.attribute_value("scope")),
             Some("world")
         );
     }
@@ -1634,11 +1620,11 @@ mod test {
         let top = top(&doc);
 
         assert_eq!(
-            crate::as_opt_str!(top.attribute_value("scope")),
+            crate::sxd_document::as_opt_str!(top.attribute_value("scope")),
             Some("world")
         );
         assert_eq!(
-            crate::as_opt_str!(top.attribute_value("happy")),
+            crate::sxd_document::as_opt_str!(top.attribute_value("happy")),
             Some("true")
         );
     }
@@ -1651,8 +1637,11 @@ mod test {
 
         let attr = top.attribute(("namespace", "a")).unwrap();
 
-        assert_eq!(crate::as_opt_str!(attr.preferred_prefix()), Some("ns"));
-        assert_eq!(crate::as_str!(attr.value()), "b");
+        assert_eq!(
+            crate::sxd_document::as_opt_str!(attr.preferred_prefix()),
+            Some("ns")
+        );
+        assert_eq!(crate::sxd_document::as_str!(attr.value()), "b");
     }
 
     #[test]
@@ -1662,15 +1651,23 @@ mod test {
         let top = top(&doc);
 
         assert_eq!(
-            crate::as_str!(top.attribute((crate::XML_NS_URI, "space")).unwrap().value()),
+            crate::sxd_document::as_str!(
+                top.attribute((crate::XML_NS_URI, "space")).unwrap().value()
+            ),
             "preserve"
         );
 
         let children = top.children();
         assert_eq!(children.len(), 3);
-        assert_eq!(crate::as_str!(children[0].text().unwrap().text()), " ");
+        assert_eq!(
+            crate::sxd_document::as_str!(children[0].text().unwrap().text()),
+            " "
+        );
         assert_qname_eq!(children[1].element().unwrap().name(), "a");
-        assert_eq!(crate::as_str!(children[2].text().unwrap().text()), " ");
+        assert_eq!(
+            crate::sxd_document::as_str!(children[2].text().unwrap().text()),
+            " "
+        );
     }
 
     #[test]
@@ -1680,7 +1677,7 @@ mod test {
         let top = top(&doc);
 
         assert_eq!(
-            crate::as_opt_str!(top.attribute_value("msg")),
+            crate::sxd_document::as_opt_str!(top.attribute_value("msg")),
             Some("I <3 math")
         );
     }
@@ -1733,7 +1730,10 @@ mod test {
         let hello = top(&doc);
         let world = hello.children()[0].element().unwrap();
 
-        assert_eq!(crate::as_opt_str!(world.preferred_prefix()), Some("ns1"));
+        assert_eq!(
+            crate::sxd_document::as_opt_str!(world.preferred_prefix()),
+            Some("ns1")
+        );
         assert_qname_eq!(world.name(), ("outer", "world"));
     }
 
@@ -1765,7 +1765,7 @@ mod test {
         let world = hello.children()[0].element().unwrap();
 
         assert_eq!(
-            crate::as_opt_str!(world.attribute_value("name")),
+            crate::sxd_document::as_opt_str!(world.attribute_value("name")),
             Some("Earth")
         );
     }
@@ -1779,8 +1779,11 @@ mod test {
 
         let attr = world.attribute(("outer", "name")).unwrap();
 
-        assert_eq!(crate::as_opt_str!(attr.preferred_prefix()), Some("ns1"));
-        assert_eq!(crate::as_str!(attr.value()), "Earth");
+        assert_eq!(
+            crate::sxd_document::as_opt_str!(attr.preferred_prefix()),
+            Some("ns1")
+        );
+        assert_eq!(crate::sxd_document::as_str!(attr.value()), "Earth");
     }
 
     #[test]
@@ -1790,7 +1793,7 @@ mod test {
         let hello = top(&doc);
         let text = hello.children()[0].text().unwrap();
 
-        assert_eq!(crate::as_str!(text.text()), "world");
+        assert_eq!(crate::sxd_document::as_str!(text.text()), "world");
     }
 
     #[test]
@@ -1800,7 +1803,10 @@ mod test {
         let words = top(&doc);
         let text = words.children()[0].text().unwrap();
 
-        assert_eq!(crate::as_str!(text.text()), "I have & and < !");
+        assert_eq!(
+            crate::sxd_document::as_str!(text.text()),
+            "I have & and < !"
+        );
     }
 
     #[test]
@@ -1810,7 +1816,7 @@ mod test {
         let words = top(&doc);
         let comment = words.children()[0].comment().unwrap();
 
-        assert_eq!(crate::as_str!(comment.text()), " A comment ");
+        assert_eq!(crate::sxd_document::as_str!(comment.text()), " A comment ");
     }
 
     #[test]
@@ -1819,7 +1825,7 @@ mod test {
         let doc = package.as_document();
         let comment = doc.root().children()[0].comment().unwrap();
 
-        assert_eq!(crate::as_str!(comment.text()), " A comment ");
+        assert_eq!(crate::sxd_document::as_str!(comment.text()), " A comment ");
     }
 
     #[test]
@@ -1833,8 +1839,8 @@ mod test {
         let comment1 = doc.root().children()[0].comment().unwrap();
         let comment2 = doc.root().children()[1].comment().unwrap();
 
-        assert_eq!(crate::as_str!(comment1.text()), "Comment 1");
-        assert_eq!(crate::as_str!(comment2.text()), "Comment 2");
+        assert_eq!(crate::sxd_document::as_str!(comment1.text()), "Comment 1");
+        assert_eq!(crate::sxd_document::as_str!(comment2.text()), "Comment 2");
     }
 
     #[test]
@@ -1848,8 +1854,8 @@ mod test {
         let comment1 = doc.root().children()[1].comment().unwrap();
         let comment2 = doc.root().children()[2].comment().unwrap();
 
-        assert_eq!(crate::as_str!(comment1.text()), "Comment 1");
-        assert_eq!(crate::as_str!(comment2.text()), "Comment 2");
+        assert_eq!(crate::sxd_document::as_str!(comment1.text()), "Comment 1");
+        assert_eq!(crate::sxd_document::as_str!(comment2.text()), "Comment 2");
     }
 
     #[test]
@@ -1859,8 +1865,8 @@ mod test {
         let hello = top(&doc);
         let pi = hello.children()[0].processing_instruction().unwrap();
 
-        assert_eq!(crate::as_str!(pi.target()), "device");
-        assert_eq!(crate::as_opt_str!(pi.value()), None);
+        assert_eq!(crate::sxd_document::as_str!(pi.target()), "device");
+        assert_eq!(crate::sxd_document::as_opt_str!(pi.value()), None);
     }
 
     #[test]
@@ -1875,11 +1881,14 @@ mod test {
         let pi1 = doc.root().children()[0].processing_instruction().unwrap();
         let pi2 = doc.root().children()[2].processing_instruction().unwrap();
 
-        assert_eq!(crate::as_str!(pi1.target()), "output");
-        assert_eq!(crate::as_opt_str!(pi1.value()), Some("printer"));
+        assert_eq!(crate::sxd_document::as_str!(pi1.target()), "output");
+        assert_eq!(
+            crate::sxd_document::as_opt_str!(pi1.value()),
+            Some("printer")
+        );
 
-        assert_eq!(crate::as_str!(pi2.target()), "validated");
-        assert_eq!(crate::as_opt_str!(pi2.value()), None);
+        assert_eq!(crate::sxd_document::as_str!(pi2.target()), "validated");
+        assert_eq!(crate::sxd_document::as_opt_str!(pi2.value()), None);
     }
 
     #[test]
@@ -1891,9 +1900,9 @@ mod test {
         let text2 = math.children()[1].text().unwrap();
         let text3 = math.children()[2].text().unwrap();
 
-        assert_eq!(crate::as_str!(text1.text()), "2 ");
-        assert_eq!(crate::as_str!(text2.text()), ">");
-        assert_eq!(crate::as_str!(text3.text()), " 1");
+        assert_eq!(crate::sxd_document::as_str!(text1.text()), "2 ");
+        assert_eq!(crate::sxd_document::as_str!(text2.text()), ">");
+        assert_eq!(crate::sxd_document::as_str!(text3.text()), " 1");
     }
 
     #[test]
@@ -1905,9 +1914,9 @@ mod test {
         let text2 = math.children()[1].text().unwrap();
         let text3 = math.children()[2].text().unwrap();
 
-        assert_eq!(crate::as_str!(text1.text()), "1 ");
-        assert_eq!(crate::as_str!(text2.text()), "<");
-        assert_eq!(crate::as_str!(text3.text()), " 2");
+        assert_eq!(crate::sxd_document::as_str!(text1.text()), "1 ");
+        assert_eq!(crate::sxd_document::as_str!(text2.text()), "<");
+        assert_eq!(crate::sxd_document::as_str!(text3.text()), " 2");
     }
 
     #[test]
@@ -1919,9 +1928,9 @@ mod test {
         let text2 = math.children()[1].text().unwrap();
         let text3 = math.children()[2].text().unwrap();
 
-        assert_eq!(crate::as_str!(text1.text()), "I ");
-        assert_eq!(crate::as_str!(text2.text()), "<");
-        assert_eq!(crate::as_str!(text3.text()), "3 math");
+        assert_eq!(crate::sxd_document::as_str!(text1.text()), "I ");
+        assert_eq!(crate::sxd_document::as_str!(text2.text()), "<");
+        assert_eq!(crate::sxd_document::as_str!(text3.text()), "3 math");
     }
 
     #[test]
@@ -1935,10 +1944,10 @@ mod test {
         let element = hello.children()[2].element().unwrap();
         let pi = hello.children()[3].processing_instruction().unwrap();
 
-        assert_eq!(crate::as_str!(text.text()), "to ");
-        assert_eq!(crate::as_str!(comment.text()), "fixme");
+        assert_eq!(crate::sxd_document::as_str!(text.text()), "to ");
+        assert_eq!(crate::sxd_document::as_str!(comment.text()), "fixme");
         assert_qname_eq!(element.name(), "a");
-        assert_eq!(crate::as_str!(pi.target()), "world");
+        assert_eq!(crate::sxd_document::as_str!(pi.target()), "world");
     }
 
     // TODO: untested errors

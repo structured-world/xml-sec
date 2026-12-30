@@ -1,15 +1,13 @@
 //! Support for registering and creating `XPath` functions.
 
-#[cfg(feature = "embedded")]
 use crate::sxd_document as sxd_document_no_unsafe;
 // `core` below names this module's core function library, not the crate.
 use ::core::ops::Index;
 use alloc::{borrow::Cow, string::String, vec::Vec};
-#[cfg(feature = "embedded")]
 use alloc::{borrow::ToOwned, boxed::Box, string::ToString};
 use snafu::Snafu;
 
-use crate::Value;
+use super::Value;
 use crate::context;
 use crate::nodeset::Nodeset;
 
@@ -74,9 +72,7 @@ impl<'a> From<&'a Value<'a>> for ArgumentType {
         match *other {
             Value::Boolean(..) => ArgumentType::Boolean,
             Value::Number(..) => ArgumentType::Number,
-            Value::String(..) => ArgumentType::String,
-            #[cfg(feature = "embedded")]
-            Value::AccountedString(..) => ArgumentType::String,
+            Value::String(..) | Value::AccountedString(..) => ArgumentType::String,
             Value::ResultTreeFragment(..) => ArgumentType::ResultTreeFragment,
             Value::Nodeset(..) => ArgumentType::Nodeset,
         }
@@ -241,7 +237,6 @@ impl<'d, A: ArgumentList<'d>> Args<'d, A> {
     pub fn pop_string(&mut self, context: &context::Evaluation<'_, '_>) -> Result<String, Error> {
         match self.0.pop().ok_or(Error::ArgumentMissing)? {
             Value::String(value) => Ok(value),
-            #[cfg(feature = "embedded")]
             Value::AccountedString(value) => {
                 context.charge_work(value.len())?;
                 context.reserve_string_allocation(value.len())?;
@@ -337,7 +332,6 @@ pub fn string_argument_view<'a>(
 ) -> Result<Cow<'a, str>, Error> {
     match value {
         Value::String(text) => Ok(Cow::Borrowed(text)),
-        #[cfg(feature = "embedded")]
         Value::AccountedString(text) => Ok(Cow::Borrowed(text)),
         Value::ResultTreeFragment(_, text) => Ok(Cow::Borrowed(text)),
         Value::Nodeset(nodes) => match nodes.document_order_first_with_context(context)? {
@@ -409,13 +403,12 @@ mod test {
     use std::borrow::ToOwned;
     use std::fmt;
 
-    #[cfg(feature = "embedded")]
     use super::sxd_document_no_unsafe;
     use sxd_document_no_unsafe::Package;
 
     use crate::context;
     use crate::nodeset::{Node, Nodeset};
-    use crate::{LiteralValue, Value};
+    use crate::sxd_xpath::{LiteralValue, Value};
 
     use super::{
         BooleanFn, Concat, Count, Error, Function, Last, LocalName, Name, NamespaceUri,

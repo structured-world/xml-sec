@@ -1,36 +1,9 @@
 #![deny(unsafe_code)]
 #![forbid(clippy::unwrap_used)]
-//! A parser-independent XSLT 1.0 compiler and execution engine.
+//! The XSLT 1.0 compiler and execution engine.
 //!
-//! Compilation and execution are separate: [`Compiler`] produces an immutable
-//! [`Stylesheet`] which can be shared between threads and applied repeatedly.
-//! The crate performs no implicit filesystem, network, or environment access.
-//! Principal and resolver-provided XML bytes honor declarations, BOMs, UTF-16
-//! initial patterns, and explicit encoding metadata through [`Document::parse_bytes`]
-//! and [`Compiler::compile_bytes`]. Untrusted source documents use
-//! [`Document::parse_with_budget`] or [`Document::parse_bytes_with_budget`] so decoded bytes,
-//! arena nodes, element depth, entity-reference count and expansion bytes, and namespace-scope
-//! storage are rejected before their corresponding work or allocations.
-//!
-//! ```
-//! # #[cfg(not(feature = "embedded"))]
-//! # {
-//! use std::sync::Arc;
-//! use xml_sec_xslt::{CompileBudget, Compiler, NoResolver};
-//!
-//! let stylesheet = Compiler::new(
-//!     Arc::new(NoResolver),
-//!     CompileBudget::new(64 * 1024, 0, 128, 256 * 1024),
-//! ).compile(
-//!     r#"<xsl:stylesheet version="1.0"
-//!          xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
-//!          <xsl:template match="/"><result/></xsl:template>
-//!        </xsl:stylesheet>"#,
-//!     None,
-//! ).expect("stylesheet compiles");
-//! assert_eq!(stylesheet.resource_identities(), []);
-//! # }
-//! ```
+//! `xml-sec` compiles this module for its XSLT transform; `src/xslt_crate.rs`
+//! is the root of the standalone engine library, whose public API it is.
 
 mod budget;
 mod compiler;

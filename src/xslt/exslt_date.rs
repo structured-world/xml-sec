@@ -1,7 +1,6 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-#[cfg(feature = "embedded")]
 use crate::sxd_xpath as sxd_xpath_no_unsafe;
 use sxd_xpath_no_unsafe::{Value, context::ScopedContext, function};
 

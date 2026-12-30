@@ -13,10 +13,8 @@ mod tests;
 
 /// Directories through which one physical source is compiled both embedded
 /// and standalone.
-const SOURCE_ALIASES: [&str; 4] = [
+const SOURCE_ALIASES: [&str; 2] = [
     "crates/xml-sec-xslt/../..",
-    "vendor/sxd-document-no-unsafe/../..",
-    "vendor/sxd-xpath-no-unsafe/../..",
     "crates/xml-sec-xml-input/src/../../..",
 ];
 

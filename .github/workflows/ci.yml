@@ -186,6 +186,9 @@ jobs:
       - name: Qualify documentation and executable examples
         if: matrix.minimal
         run: cargo run --quiet -p xml-sec-tools -- documentation
+      - name: Qualify the standalone XSLT engine package
+        if: matrix.minimal
+        run: cargo run --quiet -p xml-sec-tools -- xslt-package "$RUNNER_TEMP/xslt-package-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Qualify benchmark contracts and lint
         if: matrix.minimal
         run: |
