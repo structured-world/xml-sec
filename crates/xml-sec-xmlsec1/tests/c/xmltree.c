@@ -263,6 +263,20 @@ static void tree(void) {
     }
 }
 
+/* The default namespace in scope is an element's, not a text's or a comment's. */
+static void namespaces(void) {
+    xmlDocPtr doc = parse("<r xmlns='urn:d'><a/>t<!--c--></r>");
+    xmlNodePtr cur;
+    const xmlChar *href;
+
+    printf("namespaces\n");
+    for (cur = xsNodeGetChildren(xsDocGetRootElement(doc)); cur != NULL; cur = xsNodeGetNext(cur)) {
+        href = xmlSecGetNodeNsHref(cur);
+        printf("  %s: %s\n", name_of(cur), href != NULL ? (const char *)href : "none");
+    }
+    xsFreeDoc(doc);
+}
+
 static void qnames(void) {
     xmlDocPtr doc = parse("<r xmlns='urn:d' xmlns:a='urn:a'><v>a:two</v><w>plain</w><u>x:one</u>"
                           "<m>a:read</m><m>exec</m><m>a:write</m><z/></r>");
@@ -351,6 +365,7 @@ int main(void) {
     ids();
     content();
     tree();
+    namespaces();
     qnames();
     printf("done\n");
     return 0;

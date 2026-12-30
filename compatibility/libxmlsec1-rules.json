@@ -418,9 +418,16 @@
     {
       "id": "master-public-surface",
       "only_in": "master",
-      "kinds": ["class-id", "export-function", "macro", "registry", "typedef"],
+      "kinds": ["class-id", "export-function", "header", "macro", "registry", "typedef"],
       "followed": true,
-      "rationale": "A public declaration master added, or declares in another header than the release; the library's headers declare it where master does, beside the release's."
+      "rationale": "A public declaration or header master added, or declares in another header than the release; the library's headers declare it where master does, beside the release's."
+    },
+    {
+      "id": "release-command-options",
+      "only_in": "release",
+      "kinds": ["cli-option"],
+      "followed": true,
+      "rationale": "An option master removed from its command; the xmlsec1 command of this project follows the newest release, which has it."
     },
     {
       "id": "master-command-options",

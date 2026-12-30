@@ -64,14 +64,22 @@ pub(crate) unsafe extern "C" fn xmlSecGetNodeContentAndTrim(cur: *mut XmlNode) -
     })
 }
 
-/// The namespace of `cur`, or for an unqualified node the default namespace
-/// in scope at it, as libxmlsec1 reads names.
+/// The namespace of `cur`, or for an unqualified element the default
+/// namespace in scope at it, as libxmlsec1 reads names. The default applies
+/// to element names only (Namespaces in XML 1.0 section 6.2), so an
+/// unqualified attribute and any other node have none.
 pub(crate) fn namespace_of(cur: *const XmlNode) -> Option<String> {
-    nodes::namespace(cur).or_else(|| nodes::in_scope(cur, None).filter(|uri| !uri.is_empty()))
+    nodes::namespace(cur)
+        .or_else(|| {
+            nodes::is_element(cur)
+                .then(|| nodes::in_scope(cur, None))
+                .flatten()
+        })
+        .filter(|uri| !uri.is_empty())
 }
 
 /// `xmlSecGetNodeNsHref`: the namespace of `cur` as [`namespace_of`] reads
-/// it, none for a document node; the string lives as long as the document.
+/// it; the string lives as long as the document.
 ///
 /// # Safety
 /// Callable with any pointer.
@@ -84,10 +92,6 @@ pub(crate) unsafe extern "C" fn xmlSecGetNodeNsHref(cur: *mut XmlNode) -> *const
             c"cur != NULL",
             std::ptr::null()
         );
-        // A document node has no namespace.
-        if nodes::kind(cur) == XML_DOCUMENT_NODE {
-            return std::ptr::null();
-        }
         match (namespace_of(cur), nodes::document_of(cur)) {
             (Some(uri), Some(document)) => xml_sec_libxml2::handles::intern(document, &uri),
             _ => std::ptr::null(),

@@ -287,7 +287,7 @@
     "master-public-surface": {
       "only_in": "master",
       "followed": true,
-      "rationale": "A public declaration master added, or declares in another header than the release; the library's headers declare it where master does, beside the release's."
+      "rationale": "A public declaration or header master added, or declares in another header than the release; the library's headers declare it where master does, beside the release's."
     },
     "master-version": {
       "only_in": "master",
@@ -298,6 +298,11 @@
       "only_in": "release",
       "followed": false,
       "rationale": "A backend header of the release; no backend header is shipped for any build."
+    },
+    "release-command-options": {
+      "only_in": "release",
+      "followed": true,
+      "rationale": "An option master removed from its command; the xmlsec1 command of this project follows the newest release, which has it."
     },
     "release-public-surface": {
       "only_in": "release",
@@ -25289,7 +25294,9 @@
       "name": "--relationship-legacy",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam relationshipLegacyParam = { xmlSecAppCmdLineTopicDSigCommon, \"--relationship-legacy\", NULL, \"--relationship-legacy\" \"\\n\\tuse the legacy Relationship transform behaviour: keep foreign namespace\" \"\\n\\tdeclarations (written as a single unprefixed xmlns=\\\"...\\\") and do not remove\" \"\\n\\ttext/comment nodes. This restores the pre-spec-conformance output for backward\" \"\\n\\tcompatibility with documents signed by older xmlsec versions.\", xmlSecAppCmdLineParamTypeFlag, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "native-cli-behavior-options"
+      "only_in": "release",
+      "classification": "native-cli-behavior-options",
+      "divergence": "release-command-options"
     },
     {
       "kind": "cli-option",
@@ -28950,7 +28957,21 @@
       "conditions": [
         "#ifndef XMLSEC_ERRORS_H"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecError",
+      "source": "include/xmlsec/errors.h",
+      "detail": "XMLSEC_EXPORT void xmlSecError(const char* file, int line, const char* func, const char* errorObject, const char* errorSubject, int reason, const char* msg, ...) XMLSEC_PRINTF_ATTRIBUTE(7, 8);",
+      "conditions": [
+        "#ifndef XMLSEC_ERRORS_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
     },
     {
       "kind": "export-function",
@@ -41097,7 +41118,9 @@
       "name": "include/xmlsec/exports.h",
       "source": "include/xmlsec/exports.h",
       "detail": "installed public header",
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "header",
@@ -41393,6 +41416,15 @@
       "source": "include/xmlsec/parser.h",
       "detail": "installed public header",
       "classification": "binary-c-surface"
+    },
+    {
+      "kind": "header",
+      "name": "include/xmlsec/platforms.h",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "installed public header",
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
     },
     {
       "kind": "header",
@@ -46518,13 +46550,12 @@
     {
       "kind": "macro",
       "name": "XMLSEC_ATTRIBUTE_UNUSED",
-      "source": "include/xmlsec/exports.h",
-      "detail": "#define XMLSEC_ATTRIBUTE_UNUSED",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_ATTRIBUTE_UNUSED",
       "conditions": [
-        "#ifndef XMLSEC_EXPORTS_H",
-        "#ifndef XMLSEC_ATTRIBUTE_UNUSED",
-        "#if defined(__GNUC__) || defined(__clang__)",
-        "#else"
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_ATTRIBUTE_UNUSED)",
+        "# if !defined(XMLSEC_ATTRIBUTE_UNUSED)"
       ],
       "only_in": "master",
       "classification": "binary-c-surface",
@@ -46533,12 +46564,13 @@
     {
       "kind": "macro",
       "name": "XMLSEC_ATTRIBUTE_UNUSED",
-      "source": "include/xmlsec/exports.h",
-      "detail": "#define XMLSEC_ATTRIBUTE_UNUSED __attribute__((unused))",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_ATTRIBUTE_UNUSED __attribute__((unused))",
       "conditions": [
-        "#ifndef XMLSEC_EXPORTS_H",
-        "#ifndef XMLSEC_ATTRIBUTE_UNUSED",
-        "#if defined(__GNUC__) || defined(__clang__)"
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_ATTRIBUTE_UNUSED)",
+        "# if defined(__has_attribute)",
+        "# if __has_attribute(unused)"
       ],
       "only_in": "master",
       "classification": "binary-c-surface",
@@ -46658,7 +46690,9 @@
         "# if defined(__GNUC__) || defined(__clang__)",
         "# else"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -46672,7 +46706,9 @@
         "# else",
         "# if defined(__GNUC__) || defined(__clang__)"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -46686,7 +46722,9 @@
         "# if defined(IN_XMLSEC_CRYPTO)",
         "# if !defined(XMLSEC_STATIC)"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -46701,7 +46739,9 @@
         "# else",
         "# if !defined(XMLSEC_STATIC)"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -46717,7 +46757,9 @@
         "# if !defined(XMLSEC_STATIC)",
         "# else"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -46732,7 +46774,126 @@
         "# if !defined(XMLSEC_STATIC)",
         "# else"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_CRYPTO_EXPORT",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_CRYPTO_EXPORT",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_CRYPTO_EXPORT)",
+        "# if defined(XMLSEC_WINDOWS)",
+        "# elif defined(__has_attribute)",
+        "# else"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_CRYPTO_EXPORT",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_CRYPTO_EXPORT",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_CRYPTO_EXPORT)",
+        "# if defined(XMLSEC_WINDOWS)",
+        "# elif defined(__has_attribute)",
+        "# if __has_attribute(visibility)",
+        "# else"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_CRYPTO_EXPORT",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_CRYPTO_EXPORT __attribute__((visibility(\"default\")))",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_CRYPTO_EXPORT)",
+        "# if defined(XMLSEC_WINDOWS)",
+        "# elif defined(__has_attribute)",
+        "# if __has_attribute(visibility)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_CRYPTO_EXPORT",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_CRYPTO_EXPORT __declspec(dllexport)",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_CRYPTO_EXPORT)",
+        "# if defined(XMLSEC_WINDOWS)",
+        "# if defined(IN_XMLSEC_CRYPTO)",
+        "# if !defined(XMLSEC_STATIC)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_CRYPTO_EXPORT",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_CRYPTO_EXPORT __declspec(dllimport)",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_CRYPTO_EXPORT)",
+        "# if defined(XMLSEC_WINDOWS)",
+        "# if defined(IN_XMLSEC_CRYPTO)",
+        "# else",
+        "# if !defined(XMLSEC_STATIC)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_CRYPTO_EXPORT",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_CRYPTO_EXPORT extern",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_CRYPTO_EXPORT)",
+        "# if defined(XMLSEC_WINDOWS)",
+        "# if defined(IN_XMLSEC_CRYPTO)",
+        "# else",
+        "# if !defined(XMLSEC_STATIC)",
+        "# else"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_CRYPTO_EXPORT",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_CRYPTO_EXPORT extern",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_CRYPTO_EXPORT)",
+        "# if defined(XMLSEC_WINDOWS)",
+        "# if defined(IN_XMLSEC_CRYPTO)",
+        "# if !defined(XMLSEC_STATIC)",
+        "# else"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
     },
     {
       "kind": "macro",
@@ -46747,13 +46908,12 @@
     {
       "kind": "macro",
       "name": "XMLSEC_DEPRECATED",
-      "source": "include/xmlsec/exports.h",
+      "source": "include/xmlsec/platforms.h",
       "detail": "# define XMLSEC_DEPRECATED",
       "conditions": [
-        "#ifndef XMLSEC_EXPORTS_H",
+        "#ifndef XMLSEC_PLATFORMS_H",
         "#if !defined(XMLSEC_DEPRECATED)",
-        "# if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)",
-        "# else"
+        "# if !defined(XMLSEC_DEPRECATED)"
       ],
       "only_in": "master",
       "classification": "binary-c-surface",
@@ -46762,30 +46922,15 @@
     {
       "kind": "macro",
       "name": "XMLSEC_DEPRECATED",
-      "source": "include/xmlsec/exports.h",
-      "detail": "# define XMLSEC_DEPRECATED",
-      "conditions": [
-        "#ifndef XMLSEC_EXPORTS_H",
-        "#if !defined(XMLSEC_DEPRECATED)",
-        "# if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)",
-        "# if defined(__GNUC__) || defined(__clang__)",
-        "# elif defined(_MSC_VER)",
-        "# else"
-      ],
-      "only_in": "master",
-      "classification": "binary-c-surface",
-      "divergence": "master-public-surface"
-    },
-    {
-      "kind": "macro",
-      "name": "XMLSEC_DEPRECATED",
-      "source": "include/xmlsec/exports.h",
+      "source": "include/xmlsec/platforms.h",
       "detail": "# define XMLSEC_DEPRECATED __attribute__((deprecated))",
       "conditions": [
-        "#ifndef XMLSEC_EXPORTS_H",
+        "#ifndef XMLSEC_PLATFORMS_H",
         "#if !defined(XMLSEC_DEPRECATED)",
         "# if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)",
-        "# if defined(__GNUC__) || defined(__clang__)"
+        "# if defined(_MSC_VER)",
+        "# elif defined(__has_attribute)",
+        "# if __has_attribute(deprecated)"
       ],
       "only_in": "master",
       "classification": "binary-c-surface",
@@ -46794,14 +46939,13 @@
     {
       "kind": "macro",
       "name": "XMLSEC_DEPRECATED",
-      "source": "include/xmlsec/exports.h",
+      "source": "include/xmlsec/platforms.h",
       "detail": "# define XMLSEC_DEPRECATED __declspec(deprecated)",
       "conditions": [
-        "#ifndef XMLSEC_EXPORTS_H",
+        "#ifndef XMLSEC_PLATFORMS_H",
         "#if !defined(XMLSEC_DEPRECATED)",
         "# if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)",
-        "# if defined(__GNUC__) || defined(__clang__)",
-        "# elif defined(_MSC_VER)"
+        "# if defined(_MSC_VER)"
       ],
       "only_in": "master",
       "classification": "binary-c-surface",
@@ -46873,13 +47017,12 @@
     {
       "kind": "macro",
       "name": "XMLSEC_DEPRECATED_MEMBER",
-      "source": "include/xmlsec/exports.h",
+      "source": "include/xmlsec/platforms.h",
       "detail": "# define XMLSEC_DEPRECATED_MEMBER",
       "conditions": [
-        "#ifndef XMLSEC_EXPORTS_H",
-        "#ifndef XMLSEC_DEPRECATED_MEMBER",
-        "# if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)",
-        "# else"
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_DEPRECATED_MEMBER)",
+        "# if !defined(XMLSEC_DEPRECATED_MEMBER)"
       ],
       "only_in": "master",
       "classification": "binary-c-surface",
@@ -46888,46 +47031,14 @@
     {
       "kind": "macro",
       "name": "XMLSEC_DEPRECATED_MEMBER",
-      "source": "include/xmlsec/exports.h",
-      "detail": "# define XMLSEC_DEPRECATED_MEMBER",
-      "conditions": [
-        "#ifndef XMLSEC_EXPORTS_H",
-        "#ifndef XMLSEC_DEPRECATED_MEMBER",
-        "# if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)",
-        "# if (__GNUC__ * 100 + __GNUC_MINOR__) >= 301",
-        "# elif defined(__clang__)",
-        "# else"
-      ],
-      "only_in": "master",
-      "classification": "binary-c-surface",
-      "divergence": "master-public-surface"
-    },
-    {
-      "kind": "macro",
-      "name": "XMLSEC_DEPRECATED_MEMBER",
-      "source": "include/xmlsec/exports.h",
+      "source": "include/xmlsec/platforms.h",
       "detail": "# define XMLSEC_DEPRECATED_MEMBER __attribute__((deprecated))",
       "conditions": [
-        "#ifndef XMLSEC_EXPORTS_H",
-        "#ifndef XMLSEC_DEPRECATED_MEMBER",
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_DEPRECATED_MEMBER)",
         "# if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)",
-        "# if (__GNUC__ * 100 + __GNUC_MINOR__) >= 301"
-      ],
-      "only_in": "master",
-      "classification": "binary-c-surface",
-      "divergence": "master-public-surface"
-    },
-    {
-      "kind": "macro",
-      "name": "XMLSEC_DEPRECATED_MEMBER",
-      "source": "include/xmlsec/exports.h",
-      "detail": "# define XMLSEC_DEPRECATED_MEMBER __attribute__((deprecated))",
-      "conditions": [
-        "#ifndef XMLSEC_EXPORTS_H",
-        "#ifndef XMLSEC_DEPRECATED_MEMBER",
-        "# if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)",
-        "# if (__GNUC__ * 100 + __GNUC_MINOR__) >= 301",
-        "# elif defined(__clang__)"
+        "# if defined(__has_attribute)",
+        "# if __has_attribute(deprecated)"
       ],
       "only_in": "master",
       "classification": "binary-c-surface",
@@ -47052,7 +47163,9 @@
         "#ifndef XMLSEC_XMLDSIG_H",
         "#ifndef XMLSEC_NO_XMLDSIG"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -47198,7 +47311,9 @@
         "#ifdef __GNUC__",
         "#else"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -47209,7 +47324,9 @@
         "#ifndef XMLSEC_ERRORS_H",
         "#ifdef __GNUC__"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -47844,7 +47961,9 @@
         "# if defined(__GNUC__) || defined(__clang__)",
         "# else"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -47858,7 +47977,9 @@
         "# else",
         "# if defined(__GNUC__) || defined(__clang__)"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -47872,7 +47993,9 @@
         "# if defined(IN_XMLSEC)",
         "# if !defined(XMLSEC_STATIC)"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -47887,7 +48010,9 @@
         "# else",
         "# if !defined(XMLSEC_STATIC)"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -47903,7 +48028,9 @@
         "# if !defined(XMLSEC_STATIC)",
         "# else"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -47918,7 +48045,126 @@
         "# if !defined(XMLSEC_STATIC)",
         "# else"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_EXPORT",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_EXPORT",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_EXPORT)",
+        "# if defined(XMLSEC_WINDOWS)",
+        "# elif defined(__has_attribute)",
+        "# else"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_EXPORT",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_EXPORT",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_EXPORT)",
+        "# if defined(XMLSEC_WINDOWS)",
+        "# elif defined(__has_attribute)",
+        "# if __has_attribute(visibility)",
+        "# else"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_EXPORT",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_EXPORT __attribute__((visibility(\"default\")))",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_EXPORT)",
+        "# if defined(XMLSEC_WINDOWS)",
+        "# elif defined(__has_attribute)",
+        "# if __has_attribute(visibility)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_EXPORT",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_EXPORT __declspec(dllexport)",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_EXPORT)",
+        "# if defined(XMLSEC_WINDOWS)",
+        "# if defined(IN_XMLSEC)",
+        "# if !defined(XMLSEC_STATIC)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_EXPORT",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_EXPORT __declspec(dllimport)",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_EXPORT)",
+        "# if defined(XMLSEC_WINDOWS)",
+        "# if defined(IN_XMLSEC)",
+        "# else",
+        "# if !defined(XMLSEC_STATIC)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_EXPORT",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_EXPORT extern",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_EXPORT)",
+        "# if defined(XMLSEC_WINDOWS)",
+        "# if defined(IN_XMLSEC)",
+        "# else",
+        "# if !defined(XMLSEC_STATIC)",
+        "# else"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_EXPORT",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_EXPORT extern",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_EXPORT)",
+        "# if defined(XMLSEC_WINDOWS)",
+        "# if defined(IN_XMLSEC)",
+        "# if !defined(XMLSEC_STATIC)",
+        "# else"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
     },
     {
       "kind": "macro",
@@ -47928,7 +48174,9 @@
       "conditions": [
         "#ifndef XMLSEC_EXPORTS_H"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -47942,7 +48190,9 @@
         "# else",
         "# if defined(__GNUC__) || defined(__clang__)"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -47957,7 +48207,9 @@
         "# elif defined(IN_XMLSEC_CRYPTO)",
         "# if !defined(XMLSEC_STATIC)"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -47971,7 +48223,9 @@
         "# if defined(IN_XMLSEC)",
         "# if !defined(XMLSEC_STATIC)"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -47987,7 +48241,9 @@
         "# else",
         "# if !defined(XMLSEC_STATIC)"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -48002,7 +48258,9 @@
         "# if defined(__GNUC__) || defined(__clang__)",
         "# else"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -48019,7 +48277,9 @@
         "# if !defined(XMLSEC_STATIC)",
         "# else"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -48035,7 +48295,9 @@
         "# if !defined(XMLSEC_STATIC)",
         "# else"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -48050,7 +48312,9 @@
         "# if !defined(XMLSEC_STATIC)",
         "# else"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -48096,6 +48360,51 @@
       "only_in": "release",
       "classification": "binary-c-surface",
       "divergence": "release-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_FUNCTION",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_FUNCTION \"\"",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_FUNCTION)",
+        "# if defined(_MSC_VER) && (_MSC_VER >= 1300)",
+        "# elif defined(__GNUC__)",
+        "# else"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_FUNCTION",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_FUNCTION __FUNCTION__",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_FUNCTION)",
+        "# if defined(_MSC_VER) && (_MSC_VER >= 1300)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_FUNCTION",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_FUNCTION __func__",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_FUNCTION)",
+        "# if defined(_MSC_VER) && (_MSC_VER >= 1300)",
+        "# elif defined(__GNUC__)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
     },
     {
       "kind": "macro",
@@ -49877,6 +50186,47 @@
     },
     {
       "kind": "macro",
+      "name": "XMLSEC_PLATFORMS_H",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "#define XMLSEC_PLATFORMS_H",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_PRINTF_ATTRIBUTE",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_PRINTF_ATTRIBUTE(string_index, first_to_check)",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_PRINTF_ATTRIBUTE)",
+        "# if !defined(XMLSEC_PRINTF_ATTRIBUTE)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_PRINTF_ATTRIBUTE",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_PRINTF_ATTRIBUTE(string_index, first_to_check) __attribute__ ((format (printf, string_index, first_to_check)))",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_PRINTF_ATTRIBUTE)",
+        "# if defined(__has_attribute)",
+        "# if __has_attribute(format)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
       "name": "XMLSEC_PRIVATE_H",
       "source": "include/xmlsec/private.h",
       "detail": "#define XMLSEC_PRIVATE_H",
@@ -50078,7 +50428,9 @@
       "conditions": [
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -50198,11 +50550,11 @@
     {
       "kind": "macro",
       "name": "XMLSEC_UNREFERENCED",
-      "source": "include/xmlsec/exports.h",
+      "source": "include/xmlsec/platforms.h",
       "detail": "#define XMLSEC_UNREFERENCED(param) ((void)(param))",
       "conditions": [
-        "#ifndef XMLSEC_EXPORTS_H",
-        "#ifndef XMLSEC_UNREFERENCED"
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_UNREFERENCED)"
       ],
       "only_in": "master",
       "classification": "binary-c-surface",
@@ -50347,7 +50699,9 @@
         "#if !defined(XMLSEC_WINDOWS)",
         "# if defined(WIN32) || defined(_WIN32) || defined(_WIN64) || defined(WIN64)"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -50360,7 +50714,9 @@
         "# if defined(WIN32) || defined(_WIN32) || defined(_WIN64) || defined(WIN64)",
         "# elif defined(_MSC_VER)"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -50374,7 +50730,9 @@
         "# elif defined(_MSC_VER)",
         "# elif defined(__CYGWIN__)"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
     },
     {
       "kind": "macro",
@@ -50389,7 +50747,71 @@
         "# elif defined(__CYGWIN__)",
         "# elif defined(__MINGW32__) || defined(__MINGW64__)"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "binary-c-surface",
+      "divergence": "release-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_WINDOWS",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_WINDOWS 1",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_WINDOWS)",
+        "# if defined(WIN32) || defined(_WIN32) || defined(_WIN64) || defined(WIN64)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_WINDOWS",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_WINDOWS 1",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_WINDOWS)",
+        "# if defined(WIN32) || defined(_WIN32) || defined(_WIN64) || defined(WIN64)",
+        "# elif defined(_MSC_VER)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_WINDOWS",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_WINDOWS 1",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_WINDOWS)",
+        "# if defined(WIN32) || defined(_WIN32) || defined(_WIN64) || defined(WIN64)",
+        "# elif defined(_MSC_VER)",
+        "# elif defined(__CYGWIN__)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_WINDOWS",
+      "source": "include/xmlsec/platforms.h",
+      "detail": "# define XMLSEC_WINDOWS 1",
+      "conditions": [
+        "#ifndef XMLSEC_PLATFORMS_H",
+        "#if !defined(XMLSEC_WINDOWS)",
+        "# if defined(WIN32) || defined(_WIN32) || defined(_WIN64) || defined(WIN64)",
+        "# elif defined(_MSC_VER)",
+        "# elif defined(__CYGWIN__)",
+        "# elif defined(__MINGW32__) || defined(__MINGW64__)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-public-surface"
     },
     {
       "kind": "macro",

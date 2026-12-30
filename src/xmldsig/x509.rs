@@ -49,6 +49,9 @@ pub struct X509ChainOptions<'a> {
     /// When the issuing certificates of the path, the anchor included, must
     /// be valid.
     pub validity_model: crate::policy::CertificateValidityModel,
+    /// Which trust anchor the issuer of a CRL must chain to when another
+    /// certificate than the path's signed the CRL.
+    pub crl_issuer_anchor: crate::policy::CrlIssuerAnchor,
 }
 
 /// Certificate-chain validation failure.
@@ -249,7 +252,15 @@ pub fn verify_x509_certificate_chain_with_resources(
         resources,
         &session,
     )?;
-    verify_x509_certificate_chain_in_session(info, options, provider, &[], &session).map(|_| ())
+    verify_x509_certificate_chain_in_session(
+        info,
+        options,
+        crate::hard_limits::X509_CANDIDATE_PATH_CEILING,
+        provider,
+        &[],
+        &session,
+    )
+    .map(|_| ())
 }
 
 /// Charges the evidence of one validation, the caller's anchors included,
@@ -455,7 +466,6 @@ pub fn verify_x509_certificate(
     // The pool is read once for discovery and every candidate's validation.
     let sources = session.read_sources(pool.certificates.iter().copied())?;
     let candidates = super::parse::build_x509_certificate_paths_to_trusted_prefix_in(
-        &pool,
         &sources,
         signing,
         trusted_prefix_len,
@@ -466,7 +476,15 @@ pub fn verify_x509_certificate(
     )
     .map_err(build_error)?;
     // The anchors lead the pool, already read with it.
-    let anchors = &sources[..trusted_prefix_len];
+    let (anchors, others) = sources.split_at(trusted_prefix_len);
+    let evidence = super::pkix::CrlEvidence::new(
+        (pool.crls(), &[]),
+        anchors,
+        others.iter(),
+        max_candidate_paths,
+        options,
+        &session,
+    )?;
     let mut first_error = None;
     let mut validated = None;
     for candidate in candidates {
@@ -477,14 +495,7 @@ pub fn verify_x509_certificate(
             path.try_push(sources.get(index).ok_or(X509ChainError::UntrustedRoot)?)
                 .map_err(|reason| path_storage(&session, reason))?;
         }
-        match verify_read_x509_chain(
-            &path,
-            anchors,
-            pool.crls(),
-            options,
-            (provider, &session),
-            &[],
-        ) {
+        match verify_read_x509_chain(&path, anchors, &evidence, options, (provider, &session)) {
             Ok(key) => {
                 validated = Some(key);
                 break;
@@ -512,9 +523,12 @@ pub fn verify_x509_certificate(
     })
 }
 
+/// Validate the path `info` assembled. `max_candidate_paths` bounds only the
+/// search for the path of a CRL issuer outside it.
 pub(crate) fn verify_x509_certificate_chain_in_session(
     info: &impl X509DataSource,
     options: &X509ChainOptions<'_>,
+    max_candidate_paths: usize,
     provider: &dyn crate::provider::CryptoProvider,
     additional_crls: &[Vec<u8>],
     session: &super::pkix::CertificateSession,
@@ -601,14 +615,33 @@ pub(crate) fn verify_x509_certificate_chain_in_session(
         path.try_push(certificate)
             .map_err(|reason| path_storage(session, reason))?;
     }
-    verify_read_x509_chain(
-        &path,
+    // A list signed by another key of a path issuer names a certificate beside
+    // the path; those are read only when a list may ask for one.
+    let mut beside = session.memory().vector();
+    if super::pkix::CrlEvidence::applies(info.crls(), additional_crls, options) {
+        for (index, der) in info.encoded_certificates().enumerate() {
+            if info.chain().contains(&index) {
+                continue;
+            }
+            match session.read(der) {
+                Ok(certificate) => beside
+                    .try_push(certificate)
+                    .map_err(|reason| path_storage(session, reason))?,
+                Err(error) if error.is_execution_failure() => return Err(error),
+                // Outside the path, an unreadable certificate certifies nothing.
+                Err(_) => {}
+            }
+        }
+    }
+    let crls = super::pkix::CrlEvidence::new(
+        (info.crls(), additional_crls),
         &anchors,
-        info.crls(),
+        path.iter().copied().chain(beside.iter()),
+        max_candidate_paths,
         options,
-        (provider, session),
-        additional_crls,
-    )
+        session,
+    )?;
+    verify_read_x509_chain(&path, &anchors, &crls, options, (provider, session))
 }
 
 /// [`verify_x509_certificate_chain_in_session`] over a target-first `path`
@@ -617,13 +650,12 @@ pub(crate) fn verify_x509_certificate_chain_in_session(
 pub(crate) fn verify_read_x509_chain<'a>(
     path: &[&'a structured_pkix::Certificate<'a>],
     anchors: &'a [structured_pkix::Certificate<'a>],
-    embedded_crls: &[Vec<u8>],
+    crls: &super::pkix::CrlEvidence<'a>,
     options: &X509ChainOptions<'_>,
     execution: (
         &dyn crate::provider::CryptoProvider,
-        &super::pkix::CertificateSession,
+        &'a super::pkix::CertificateSession,
     ),
-    additional_crls: &[Vec<u8>],
 ) -> Result<super::pkix::ValidatedX509Key, X509ChainError> {
     let (provider, session) = execution;
     if options.max_chain_depth == 0 {
@@ -636,7 +668,7 @@ pub(crate) fn verify_read_x509_chain<'a>(
         .iter()
         .any(|cert| cert.as_bytes() == last.as_bytes())
     {
-        return validate_path(path, embedded_crls, options, execution, additional_crls);
+        return validate_path(path, crls, options, execution);
     }
 
     let candidate_base = if replaceable_untrusted_root(path, last, options, provider, session)? {
@@ -672,13 +704,7 @@ pub(crate) fn verify_read_x509_chain<'a>(
         candidate_path
             .try_push(cert)
             .map_err(|reason| path_storage(session, reason))?;
-        match validate_path(
-            &candidate_path,
-            embedded_crls,
-            options,
-            execution,
-            additional_crls,
-        ) {
+        match validate_path(&candidate_path, crls, options, execution) {
             Ok(key) => return Ok(key),
             Err(error) if error.is_execution_failure() => return Err(error),
             Err(error) => first_validation_error.get_or_insert(error),
@@ -821,15 +847,57 @@ fn issued_by(
 
 fn validate_path<'a>(
     decoded: &[&'a structured_pkix::Certificate<'a>],
-    embedded_crls: &[Vec<u8>],
+    crls: &super::pkix::CrlEvidence<'a>,
     options: &X509ChainOptions<'_>,
     execution: (
         &dyn crate::provider::CryptoProvider,
-        &super::pkix::CertificateSession,
+        &'a super::pkix::CertificateSession,
     ),
-    additional_crls: &[Vec<u8>],
 ) -> Result<super::pkix::ValidatedX509Key, X509ChainError> {
     let (provider, session) = execution;
+    let key = validated_path_key(decoded, PathTarget::DataSigner, options, execution)?;
+    // RFC 5280 6.1.4(e): keep the target's authenticated working key for
+    // subsequent data verification; never rewrite the certificate's TBS.
+    // https://www.rfc-editor.org/rfc/rfc5280.html#section-6.1.4
+    let effective_key = super::pkix::effective_target_spki(key, session.memory())?;
+    super::pkix::verify_crls(decoded, crls, options, provider, session)?;
+    Ok(effective_key)
+}
+
+/// The working key of the CRL issuer `path` starts with, once the path to its
+/// trust anchor validates at the operation's time. The caller then applies the
+/// supplied CRLs to this path; whether the certificate may sign CRLs is decided
+/// with the CRL.
+pub(crate) fn validate_crl_issuer_path<'a>(
+    path: &[&'a structured_pkix::Certificate<'a>],
+    options: &X509ChainOptions<'_>,
+    execution: (
+        &dyn crate::provider::CryptoProvider,
+        &'a super::pkix::CertificateSession,
+    ),
+) -> Result<structured_pkix::path::EffectiveKey<'a>, X509ChainError> {
+    validated_path_key(path, PathTarget::CrlIssuer, options, execution)
+}
+
+/// What the first certificate of a path is trusted to sign.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathTarget {
+    /// XML data: the operation's key purposes apply to its path.
+    DataSigner,
+    /// Revocation lists, under a certificate that may itself be a CA's.
+    CrlIssuer,
+}
+
+/// The working key of a target-first path that validates, before revocation.
+fn validated_path_key<'a>(
+    decoded: &[&'a structured_pkix::Certificate<'a>],
+    role: PathTarget,
+    options: &X509ChainOptions<'_>,
+    (provider, session): (
+        &dyn crate::provider::CryptoProvider,
+        &'a super::pkix::CertificateSession,
+    ),
+) -> Result<structured_pkix::path::EffectiveKey<'a>, X509ChainError> {
     if decoded.len() > options.max_chain_depth {
         return Err(X509ChainError::DepthExceeded(options.max_chain_depth));
     }
@@ -838,48 +906,35 @@ fn validate_path<'a>(
     };
     target_in_validity(target, options)?;
 
-    let anchor_limit = validate_path_profile(decoded, options, session)?;
-    let mut effective_key = super::pkix::ValidatedX509Key {
-        effective_spki: None,
+    let anchor_limit = validate_path_profile(decoded, role, options, session)?;
+    let [chain @ .., anchor] = decoded else {
+        return Err(X509ChainError::UntrustedRoot);
     };
-    if let [chain @ .., anchor] = decoded
-        && !chain.is_empty()
+    if chain.is_empty() {
+        return Ok(structured_pkix::path::EffectiveKey::standing(
+            anchor.tbs().public_key(),
+        ));
+    }
+    let facts = super::pkix::validate_supplied_path(chain, anchor, options, provider, session)?;
+    // The anchor is a caller input, excluded by RFC 5280 6.1. Our existing
+    // certificate-anchor profile additionally honors its pathLenConstraint.
+    // https://www.rfc-editor.org/rfc/rfc5280.html#section-6.1
+    if let Some(limit) = anchor_limit
+        && facts.non_self_issued_intermediates > limit
     {
-        let facts = super::pkix::validate_supplied_path(chain, anchor, options, provider, session)?;
-        // The anchor is a caller input, excluded by RFC 5280 6.1. Our existing
-        // certificate-anchor profile additionally honors its pathLenConstraint.
-        // https://www.rfc-editor.org/rfc/rfc5280.html#section-6.1
-        if let Some(limit) = anchor_limit
-            && facts.non_self_issued_intermediates > limit
-        {
-            return Err(X509ChainError::PathLengthExceeded {
-                position: decoded.len() - 1,
-                limit,
-            });
-        }
-        // RFC 5280 6.1.4(e): keep the target's authenticated working key for
-        // subsequent data verification; never rewrite the certificate's TBS.
-        // https://www.rfc-editor.org/rfc/rfc5280.html#section-6.1.4
-        effective_key = super::pkix::effective_target_spki(facts.key, session.memory())?;
+        return Err(X509ChainError::PathLengthExceeded {
+            position: decoded.len() - 1,
+            limit,
+        });
     }
-
-    if options.check_crls {
-        super::pkix::verify_crls(
-            decoded,
-            embedded_crls,
-            additional_crls,
-            options,
-            provider,
-            session,
-        )?;
-    }
-    Ok(effective_key)
+    Ok(facts.key)
 }
 
 /// Apply this profile's per-certificate rules along a target-first path;
 /// returns the anchor's pathLenConstraint.
 fn validate_path_profile(
     decoded: &[&structured_pkix::Certificate<'_>],
+    role: PathTarget,
     options: &X509ChainOptions<'_>,
     session: &super::pkix::CertificateSession,
 ) -> Result<Option<u32>, X509ChainError> {
@@ -916,7 +971,8 @@ fn validate_path_profile(
         }
         let extensions = cert.tbs().extensions();
         if position == 0 {
-            if let Some(usage) = shared_key_usage(cert, position, session)?
+            if role == PathTarget::DataSigner
+                && let Some(usage) = shared_key_usage(cert, position, session)?
                 && !usage.digital_signature()
                 && !usage.content_commitment()
             {
@@ -948,23 +1004,26 @@ fn validate_path_profile(
                 });
             }
         }
-        validate_shared_extended_key_usage(
-            cert,
-            position,
-            &mut effective_extended_key_usages,
-            session,
-        )?;
+        if role == PathTarget::DataSigner {
+            validate_shared_extended_key_usage(
+                cert,
+                position,
+                &mut effective_extended_key_usages,
+                session,
+            )?;
+        }
         validate_shared_subject_identity(cert, session)?;
         if position == decoded.len() - 1 {
             validate_shared_anchor_extensions(cert, position, session)?;
         }
         // This strict issuance-profile rule is XML security policy, not an
         // additional RFC 5280 6.1 processor mandate. The common processor
-        // handles the actual name constraints and their provenance.
+        // handles the actual name constraints and their provenance. A CRL
+        // issuer may be a constrained CA; a data signer may not.
         if let Some(extension) = extensions
             .get(structured_pkix::oid::NAME_CONSTRAINTS, session.memory())
             .map_err(|error| session.error(error))?
-            && (position == 0 || !extension.is_critical())
+            && (!extension.is_critical() || (position == 0 && role == PathTarget::DataSigner))
         {
             return Err(X509ChainError::InvalidNameConstraints { position });
         }
@@ -2039,6 +2098,7 @@ mod tests {
             dsa_keys: DsaKeyPolicy::default(),
             certificate_signature_algorithms: None,
             validity_model: crate::policy::CertificateValidityModel::Shell,
+            crl_issuer_anchor: crate::policy::CrlIssuerAnchor::SameAsTarget,
         };
         let session = super::super::pkix::CertificateSession::new(&crate::policy::ResourcePolicy {
             max_x509_work: 0,
@@ -2048,6 +2108,7 @@ mod tests {
             verify_x509_certificate_chain_in_session(
                 &info,
                 &options,
+                1,
                 crate::provider::default_provider(),
                 &[],
                 &session,
@@ -2196,6 +2257,7 @@ mod tests {
                 dsa_keys: DsaKeyPolicy::default(),
                 certificate_signature_algorithms: None,
                 validity_model: crate::policy::CertificateValidityModel::Shell,
+                crl_issuer_anchor: crate::policy::CrlIssuerAnchor::SameAsTarget,
             },
         )
     }
@@ -2245,6 +2307,7 @@ mod tests {
             dsa_keys: DsaKeyPolicy::default(),
             certificate_signature_algorithms: None,
             validity_model: crate::policy::CertificateValidityModel::Shell,
+            crl_issuer_anchor: crate::policy::CrlIssuerAnchor::SameAsTarget,
         };
         super::super::pkix::validate_supplied_path(
             &[&leaf],
@@ -2925,6 +2988,7 @@ mod tests {
             utc_facts: None,
             certificate_signature_algorithms: None,
             validity_model: crate::policy::CertificateValidityModel::Shell,
+            crl_issuer_anchor: crate::policy::CrlIssuerAnchor::SameAsTarget,
         };
 
         verify_x509_certificate_chain(&info, &options)
@@ -2957,6 +3021,7 @@ mod tests {
             utc_facts: None,
             certificate_signature_algorithms: None,
             validity_model: crate::policy::CertificateValidityModel::Shell,
+            crl_issuer_anchor: crate::policy::CrlIssuerAnchor::SameAsTarget,
         };
 
         assert!(matches!(

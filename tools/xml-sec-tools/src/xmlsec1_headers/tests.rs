@@ -1,6 +1,6 @@
 use super::{
-    CALLER_NOTES, DOC_EDITS, HEADERS, Headers, LEDGER, TARGET, adapted, complete, declared_strings,
-    differences, installed_build, render, write,
+    CALLER_NOTES, DOC_EDITS, HEADERS, Headers, LEDGER, PLATFORMS_HEADER, TARGET, adapted, complete,
+    declared_strings, differences, installed_build, render, write,
 };
 use crate::test_support::read;
 use serde_json::{Value, json};
@@ -433,6 +433,77 @@ fn additions_of_one_branch_share_its_condition() {
                 "#endif /* ifdef A */\n",
             )
         )
+    );
+}
+
+/// Master's platform header offers the release's macros by including their
+/// header, not by a second definition, and adds the one the release lacks: a
+/// fallback that repeats the outer test comes after the attempts it backs up,
+/// since before them it would define the macro empty.
+#[test]
+fn the_platform_header_adds_what_the_release_lacks() {
+    let defines = |name: &str, header: &str, build: &str, detail: &str, conditions: &[&str]| {
+        json!({
+            "kind": "macro",
+            "name": name,
+            "detail": detail,
+            "source": format!("include/xmlsec/{header}"),
+            "conditions": conditions,
+            "only_in": build,
+            "divergence": "new",
+        })
+    };
+    let undefined = "#if !defined(XMLSEC_FORMAT)";
+    let mut texts = Headers::from([(PLATFORMS_HEADER.0.to_owned(), PLATFORMS_HEADER.1.to_owned())]);
+    complete(
+        &mut texts,
+        &ledger(&[
+            defines("XMLSEC_EXPORT", "exports.h", "release", "", &[]),
+            defines("XMLSEC_EXPORT", "platforms.h", "master", "", &[]),
+            defines(
+                "XMLSEC_PLATFORMS_H",
+                "platforms.h",
+                "master",
+                "#define XMLSEC_PLATFORMS_H",
+                &["#ifndef XMLSEC_PLATFORMS_H"],
+            ),
+            defines(
+                "XMLSEC_FORMAT",
+                "platforms.h",
+                "master",
+                "#define XMLSEC_FORMAT",
+                &[
+                    "#ifndef XMLSEC_PLATFORMS_H",
+                    undefined,
+                    "# if !defined(XMLSEC_FORMAT)",
+                ],
+            ),
+            defines(
+                "XMLSEC_FORMAT",
+                "platforms.h",
+                "master",
+                "# define XMLSEC_FORMAT 1",
+                &["#ifndef XMLSEC_PLATFORMS_H", undefined, "# if defined(A)"],
+            ),
+        ]),
+    )
+    .expect("complete");
+    let text = &texts["platforms.h"];
+    assert!(text.contains("#include <xmlsec/exports.h>\n"));
+    assert!(!text.contains("XMLSEC_EXPORT"), "{text}");
+    assert_eq!(text.matches("#define XMLSEC_PLATFORMS_H\n").count(), 1);
+    assert!(
+        text.contains(concat!(
+            "#if !defined(XMLSEC_FORMAT)\n",
+            "#if defined(A)\n",
+            "# define XMLSEC_FORMAT 1\n",
+            "#endif /* if defined(A) */\n",
+            "#if !defined(XMLSEC_FORMAT)\n",
+            "#define XMLSEC_FORMAT\n",
+            "#endif /* if !defined(XMLSEC_FORMAT) */\n",
+            "#endif /* if !defined(XMLSEC_FORMAT) */\n",
+        )),
+        "{text}"
     );
 }
 

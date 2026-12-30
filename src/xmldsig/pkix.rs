@@ -10,6 +10,10 @@ use structured_pkix::Certificate;
 use super::x509::X509ChainError;
 use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
 
+mod crl_issuer;
+pub(crate) use crl_issuer::CrlEvidence;
+use crl_issuer::{CrlAuthority, CrlProof};
+
 /// A certificate path's source bytes; display projections are not authority.
 /// Both parsed public data and private borrowed pools use this same view.
 pub(crate) trait X509DataSource {
@@ -553,87 +557,187 @@ pub(crate) fn test_utc_facts() -> structured_pkix::temporal::LeapTable<'static> 
 /// Consume only original sources and the already authenticated leaf-first path.
 pub(crate) fn verify_crls<'a>(
     path: &[&'a Certificate<'a>],
-    embedded: &'a [Vec<u8>],
-    additional: &'a [Vec<u8>],
+    evidence: &CrlEvidence<'a>,
     options: &super::x509::X509ChainOptions<'_>,
     provider: &dyn crate::provider::CryptoProvider,
     session: &'a CertificateSession,
 ) -> Result<(), X509ChainError> {
-    use structured_pkix::path::EffectiveKey;
-
-    if embedded.is_empty() && additional.is_empty() {
+    let &CrlEvidence {
+        embedded,
+        additional,
+        ..
+    } = evidence;
+    if !CrlEvidence::applies(embedded, additional, options) {
         return Ok(());
     }
     let Some(&anchor) = path.last() else {
         return Ok(());
     };
-    let execution = session.memory();
     let crls = read_crl_pool(embedded, additional, session)?;
     let verifier = ProviderVerifier {
         provider,
         allowed: options.certificate_signature_algorithms,
         edges: Some(session.edges()),
     };
-    let now = options.verification_time.into();
-    let mut issuer_key = EffectiveKey::standing(anchor.tbs().public_key());
+    match check_path_revocation(
+        path,
+        &CrlAuthority {
+            evidence,
+            crls: &crls,
+            anchor,
+            options,
+            verifier: &verifier,
+            session,
+            vouched: None,
+        },
+    )? {
+        RevocationStanding::Clear => Ok(()),
+        RevocationStanding::Disputed(index) => Err(X509ChainError::InvalidCrl(index)),
+    }
+}
+
+/// What the supplied lists say about a path none of whose certificates they
+/// conclusively revoke.
+enum RevocationStanding {
+    Clear,
+    /// The lists of one signer, the first of them at this index, do not clear a
+    /// certificate of the path, and whether the signer is itself revoked cannot
+    /// be told.
+    Disputed(usize),
+}
+
+/// Whether the supplied lists revoke a certificate of the authenticated
+/// leaf-first `path`, which ends in the anchor of `authority`.
+fn check_path_revocation<'a>(
+    path: &[&'a Certificate<'a>],
+    authority: &CrlAuthority<'_, 'a>,
+) -> Result<RevocationStanding, X509ChainError> {
+    use structured_pkix::path::EffectiveKey;
+
+    let session = authority.session;
+    let mut issuer_key = EffectiveKey::standing(authority.anchor.tbs().public_key());
+    // The first certificate whose standing the lists leave open. The check goes
+    // on below it: a certificate it issued and revoked is void whether or not
+    // the issuer itself is revoked, so that revocation is conclusive.
+    let mut unsettled = None;
     // RFC 5280 §6.1.4: project effective parameters once from the validated
     // anchor toward its subjects. Original SPKI/TBS bytes are never rewritten.
     // https://www.rfc-editor.org/rfc/rfc5280#section-6.1.4
     for position in (0..path.len() - 1).rev() {
-        let issuer = path[position + 1];
-        let target = path[position];
-        let mut reasons = structured_pkix::crl::Reasons::NONE;
-        let lists = authenticated_crls(&crls, issuer, issuer_key, position, &verifier, session)?;
-        // An issuing certificate under the chain model answers for the
-        // issuance of the certificate below it.
-        let issuance = match (options.validity_model, position.checked_sub(1)) {
-            (crate::policy::CertificateValidityModel::Chain, Some(below)) => {
-                Some(issuer_time(path[below], options, session)?)
+        match check_certificate_revocation(path, position, issuer_key, authority) {
+            Ok(RevocationStanding::Clear) => {}
+            Err(error @ X509ChainError::Revoked(_)) => return Err(error),
+            Err(error) if error.is_execution_failure() => return Err(error),
+            open => {
+                unsettled.get_or_insert(open);
             }
-            _ => None,
-        };
-        for list in lists.iter().filter(|list| !list.delta) {
-            let evaluation = CrlEvaluation {
-                utc: options.utc_facts.as_ref(),
-                now,
-                index: list.index,
-                position,
-                issued: issuance,
-            };
-            let covered = match newest_delta(list, &lists, session)? {
-                Some((delta, pair)) => delta_reasons(pair, target, delta, evaluation, session)?,
-                None => crl_reasons(&list.proof, target, evaluation, session)?,
-            };
-            let Some(covered) = covered else {
-                continue;
-            };
-            // RFC 5280 §6.3.3(d),(l): partial-list absence cannot establish
-            // non-revocation. All contributors share this authenticated path,
-            // target and operation time by construction; no new evidence pool.
-            // https://www.rfc-editor.org/rfc/rfc5280#section-6.3.3
-            reasons = reasons.union(covered);
-        }
-        for list in lists.iter().filter(|list| list.delta && !list.bound.get()) {
-            // A delta alone lists changes, not status (RFC 5280 §5.2.4), and it
-            // may carry a revocation, so an applicable unbound one fails closed.
-            let scope = list
-                .proof
-                .scope(target, execution)
-                .map_err(|error| session.error(error))?;
-            if matches!(scope, structured_pkix::crl::ScopeOutcome::Applicable(_)) {
-                return Err(X509ChainError::InvalidCrl(list.index));
-            }
-        }
-        // The existing policy validates supplied applicable lists, rather than
-        // requiring callers to provide a list for every path certificate.
-        if !reasons.is_empty() && !reasons.is_complete() {
-            return Err(X509ChainError::IncompleteCrlCoverage(position));
         }
         issuer_key = issuer_key
-            .subject(target, execution)
+            .subject(path[position], session.memory())
             .map_err(|error| session.error(error))?;
     }
-    Ok(())
+    unsettled.unwrap_or(Ok(RevocationStanding::Clear))
+}
+
+/// What the supplied lists say about the certificate at `position` of `path`,
+/// whose issuer has the working key `issuer_key`.
+fn check_certificate_revocation<'a>(
+    path: &[&'a Certificate<'a>],
+    position: usize,
+    issuer_key: structured_pkix::path::EffectiveKey<'a>,
+    authority: &CrlAuthority<'_, 'a>,
+) -> Result<RevocationStanding, X509ChainError> {
+    let &CrlAuthority {
+        crls,
+        options,
+        session,
+        ..
+    } = authority;
+    let target = path[position];
+    let lists = authenticated_crls(crls, path[position + 1], issuer_key, position, authority)?;
+    // An issuing certificate under the chain model answers for the
+    // issuance of the certificate below it.
+    let issuance = match (options.validity_model, position.checked_sub(1)) {
+        (crate::policy::CertificateValidityModel::Chain, Some(below)) => {
+            Some(issuer_time(path[below], options, session)?)
+        }
+        _ => None,
+    };
+    let context = CrlContext {
+        utc: options.utc_facts.as_ref(),
+        now: options.verification_time.into(),
+        position,
+        issued: issuance,
+    };
+    let none = structured_pkix::crl::Reasons::NONE;
+    let settled = evaluate_lists(&lists, None, none, target, context, session)?;
+    // Each signer in dispute is either valid, and its lists count beside the
+    // settled ones, or revoked, and they do not. The settled lists alone accept
+    // the certificate, so it stands if it does with the signer's lists as well.
+    // Signers in dispute are never taken together: not all of them are valid.
+    for (index, list) in lists.iter().enumerate() {
+        if list.disputed_group != Some(index) {
+            continue;
+        }
+        match evaluate_lists(&lists, Some(index), settled, target, context, session) {
+            Ok(_) => {}
+            Err(error @ X509ChainError::MissingUtcFacts) => return Err(error),
+            Err(error) if error.is_execution_failure() => return Err(error),
+            Err(_) => return Ok(RevocationStanding::Disputed(list.index)),
+        }
+    }
+    Ok(RevocationStanding::Clear)
+}
+
+/// The reasons for which the lists of one `group` (see
+/// [`AuthenticatedCrl::disputed_group`]) establish that `target` is not
+/// revoked, beside those already `covered`. A revocation, an unusable list and
+/// incomplete coverage are errors.
+fn evaluate_lists<'a>(
+    lists: &[AuthenticatedCrl<'_, 'a>],
+    group: Option<usize>,
+    covered: structured_pkix::crl::Reasons,
+    target: &'a Certificate<'a>,
+    context: CrlContext<'_>,
+    session: &CertificateSession,
+) -> Result<structured_pkix::crl::Reasons, X509ChainError> {
+    let mut reasons = covered;
+    let members = || lists.iter().filter(|list| list.disputed_group == group);
+    for list in members().filter(|list| !list.delta) {
+        let evaluation = CrlEvaluation {
+            context,
+            index: list.index,
+        };
+        let covered = match newest_delta(list, lists, session)? {
+            Some((delta, pair)) => delta_reasons(pair, target, delta, evaluation, session)?,
+            None => crl_reasons(&list.proof, target, evaluation, session)?,
+        };
+        let Some(covered) = covered else {
+            continue;
+        };
+        // RFC 5280 §6.3.3(d),(l): partial-list absence cannot establish
+        // non-revocation. All contributors share this authenticated path,
+        // target and operation time by construction; no new evidence pool.
+        // https://www.rfc-editor.org/rfc/rfc5280#section-6.3.3
+        reasons = reasons.union(covered);
+    }
+    for list in members().filter(|list| list.delta && !list.bound.get()) {
+        // A delta alone lists changes, not status (RFC 5280 §5.2.4), and it
+        // may carry a revocation, so an applicable unbound one fails closed.
+        let scope = list
+            .proof
+            .scope(target, session.memory())
+            .map_err(|error| session.error(error))?;
+        if matches!(scope, structured_pkix::crl::ScopeOutcome::Applicable(_)) {
+            return Err(X509ChainError::InvalidCrl(list.index));
+        }
+    }
+    // The existing policy validates supplied applicable lists, rather than
+    // requiring callers to provide a list for every path certificate.
+    if !reasons.is_empty() && !reasons.is_complete() {
+        return Err(X509ChainError::IncompleteCrlCoverage(context.position));
+    }
+    Ok(reasons)
 }
 
 /// One supplied list authenticated by the selected issuer key.
@@ -641,25 +745,29 @@ struct AuthenticatedCrl<'r, 'a> {
     /// Original embedded/inventory source index.
     index: usize,
     proof: structured_pkix::crl::Authenticated<'r, 'a>,
+    /// See [`CrlProof::disputed`].
+    disputed: Option<&'a Certificate<'a>>,
+    /// For a disputed list, the place in the pool of the first list signed with
+    /// the same key: the lists of one signer stand or fall together.
+    disputed_group: Option<usize>,
     delta: bool,
     /// A delta bound to some complete list of this issuer.
     bound: Cell<bool>,
 }
 
-/// The supplied lists of `issuer` that its key authenticates. A same-name list
-/// of another key is skipped; a list naming this key must verify.
+/// The supplied lists of `issuer` that its key, or another certified key of the
+/// same issuer, authenticates. A same-name list of an unknown key is skipped; a
+/// list naming this key must verify.
 fn authenticated_crls<'r, 'a>(
     crls: &'r [structured_pkix::crl::CertificateList<'a>],
-    issuer: &'r Certificate<'a>,
+    issuer: &'a Certificate<'a>,
     issuer_key: structured_pkix::path::EffectiveKey<'a>,
     position: usize,
-    verifier: &ProviderVerifier<'_>,
-    session: &'r CertificateSession,
+    authority: &CrlAuthority<'_, 'a>,
 ) -> Result<OwnedVec<AuthenticatedCrl<'r, 'a>>, X509ChainError> {
-    use structured_pkix::crl::{Authentication, AuthenticationFailure};
-    use structured_pkix::error::CallbackError;
+    let session = authority.session;
     let execution = session.memory();
-    let mut lists = execution.vector();
+    let mut lists = execution.vector::<AuthenticatedCrl<'r, 'a>>();
     for (index, crl) in crls.iter().enumerate() {
         if !crl
             .tbs()
@@ -669,31 +777,12 @@ fn authenticated_crls<'r, 'a>(
         {
             continue;
         }
-        let identified = match crl_key_identifier_match(crl, issuer, session)? {
-            KeyIdentifierMatch::Mismatch => continue,
-            KeyIdentifierMatch::Identified => true,
-            KeyIdentifierMatch::Unidentified => false,
-        };
-        let proof = crl
-            .authenticate(issuer, issuer_key, verifier, execution)
-            .map_err(|error| match error {
-                CallbackError::Processing(error) => session.error(error),
-                CallbackError::Callback(error) => error,
-            })?;
-        let proof = match proof {
-            Authentication::Authenticated(proof) => proof,
-            Authentication::Rejected(AuthenticationFailure::KeyUsage) => {
-                return Err(X509ChainError::InvalidKeyUsage {
-                    position: position + 1,
-                    required: "cRLSign",
-                });
-            }
-            Authentication::Rejected(AuthenticationFailure::Signature) if !identified => {
-                continue;
-            }
-            Authentication::Rejected(_) | Authentication::Unsupported => {
-                return Err(X509ChainError::InvalidCrl(index));
-            }
+        let Some(CrlProof {
+            list: proof,
+            disputed,
+        }) = authority.authenticate((index, crl), issuer, issuer_key, position)?
+        else {
+            continue;
         };
         validate_crl_serials(crl, session)?;
         let delta = crl
@@ -702,10 +791,25 @@ fn authenticated_crls<'r, 'a>(
             .get(structured_pkix::oid::DELTA_CRL_INDICATOR, execution)
             .map_err(|error| session.error(error))?
             .is_some();
+        let mut disputed_group = None;
+        if let Some(signer) = disputed {
+            let mut first = lists.len();
+            for (place, list) in lists.iter().enumerate() {
+                if let Some(earlier) = list.disputed
+                    && authority.same_key(earlier, signer)?
+                {
+                    first = place;
+                    break;
+                }
+            }
+            disputed_group = Some(first);
+        }
         lists
             .try_push(AuthenticatedCrl {
                 index,
                 proof,
+                disputed,
+                disputed_group,
                 delta,
                 bound: Cell::new(false),
             })
@@ -729,7 +833,10 @@ fn newest_delta<'b, 'r, 'a>(
 ) -> Result<Option<(usize, structured_pkix::crl::BoundDelta<'b, 'r, 'a>)>, X509ChainError> {
     use structured_pkix::crl::DeltaBinding;
     let mut newest: Option<(usize, structured_pkix::crl::BoundDelta<'b, 'r, 'a>)> = None;
-    for candidate in lists.iter().filter(|list| list.delta) {
+    for candidate in lists
+        .iter()
+        .filter(|list| list.disputed_group == base.disputed_group && list.delta)
+    {
         let binding = base
             .proof
             .bind_delta(&candidate.proof, session.memory())
@@ -805,16 +912,22 @@ fn crl_key_identifier_match(
     })
 }
 
-/// The operation facts one authenticated CRL is evaluated under.
+/// The operation facts the CRLs about one certificate are evaluated under.
 #[derive(Clone, Copy)]
-struct CrlEvaluation<'u> {
+struct CrlContext<'u> {
     utc: Option<&'u structured_pkix::temporal::LeapTable<'u>>,
     now: structured_pkix::temporal::Reading,
-    index: usize,
     position: usize,
-    /// Under the chain model, when the issuer this list speaks for issued its
+    /// Under the chain model, when the issuer these lists speak for issued its
     /// subordinate in the path.
     issued: Option<crate::policy::Instant>,
+}
+
+/// The evaluation of the authenticated CRL at `index`.
+#[derive(Clone, Copy)]
+struct CrlEvaluation<'u> {
+    context: CrlContext<'u>,
+    index: usize,
 }
 
 /// The caller's UTC history, a fact and no implicit clock/table default: `None`
@@ -826,8 +939,8 @@ fn required_utc<'u, 'a>(
     session: &CertificateSession,
 ) -> Result<Option<&'u structured_pkix::temporal::LeapTable<'u>>, X509ChainError> {
     use structured_pkix::crl::ScopeOutcome;
-    if evaluation.utc.is_some() {
-        return Ok(evaluation.utc);
+    if evaluation.context.utc.is_some() {
+        return Ok(evaluation.context.utc);
     }
     match proof
         .scope(target, session.memory())
@@ -855,7 +968,7 @@ fn crl_reasons<'a>(
         .evaluate(
             target,
             &Evaluation {
-                now: evaluation.now,
+                now: evaluation.context.now,
                 utc,
                 execution,
                 origin: SourceOrigin::Cached,
@@ -899,7 +1012,7 @@ fn delta_reasons<'a>(
         .evaluate(
             target,
             &Evaluation {
-                now: evaluation.now,
+                now: evaluation.context.now,
                 utc,
                 execution,
                 origin: SourceOrigin::Cached,
@@ -976,10 +1089,10 @@ fn validate_delta_entry(
             entry,
             source(origin),
             RevocationCheck {
-                now: evaluation.now,
+                now: evaluation.context.now,
                 utc,
-                position: evaluation.position,
-                issued: evaluation.issued,
+                position: evaluation.context.position,
+                issued: evaluation.context.issued,
             },
             session,
         ),
@@ -1083,10 +1196,10 @@ fn validate_complete_crl(
                 entry,
                 index,
                 RevocationCheck {
-                    now: evaluation.now,
+                    now: evaluation.context.now,
                     utc,
-                    position: evaluation.position,
-                    issued: evaluation.issued,
+                    position: evaluation.context.position,
+                    issued: evaluation.context.issued,
                 },
                 session,
             )?;
@@ -3542,6 +3655,7 @@ mod tests {
             dsa_keys: crate::policy::DsaKeyPolicy::default(),
             certificate_signature_algorithms: None,
             validity_model: crate::policy::CertificateValidityModel::Shell,
+            crl_issuer_anchor: crate::policy::CrlIssuerAnchor::SameAsTarget,
         };
         let validation = validate_supplied_path(
             &[&parsed],

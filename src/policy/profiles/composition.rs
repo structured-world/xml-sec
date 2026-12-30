@@ -571,6 +571,10 @@ fn key_trust(a: &KeyTrustPolicy, b: &KeyTrustPolicy) -> Result<KeyTrustPolicy, P
         // that expired after issuing, shell one that issued before its own
         // validity began. Layers must agree.
         validity_model: equal(a.validity_model, b.validity_model)?,
+        // Neither value is narrower: a CRL issuer under another anchor can
+        // revoke a certificate and can answer for one whose own issuer may not
+        // sign CRLs. Layers must agree.
+        crl_issuer_anchor: equal(a.crl_issuer_anchor, b.crl_issuer_anchor)?,
     })
 }
 

@@ -18,7 +18,7 @@
 #include <stddef.h>
 
 #include <xmlsec/version.h>
-#include <xmlsec/exports.h>
+#include <xmlsec/platforms.h>
 #include <xmlsec/strings.h>
 
 #ifdef __cplusplus
@@ -163,8 +163,8 @@ XMLSEC_EXPORT xmlChar *                         xmlSecPrintfOneString   (const x
     xmlSecCheckVersionExt(XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR, XMLSEC_VERSION_SUBMINOR, xmlSecCheckVersionExactMatch)
 
 /**
- * @brief Checks if the loaded library version is the caller's.
- * @details Macro. Compares version numbers only, not struct layouts: rebuild the caller with the library it runs against. Returns 1 if the loaded xmlsec library version is the same as
+ * @brief Checks if the loaded library has the caller's minor version, at the same or a later subminor.
+ * @details Macro. Compares version numbers only, not struct layouts: rebuild the caller with the library it runs against. Returns 1 if the loaded xmlsec library has the major and minor version, and at least the subminor version, of
  * the one used to compile the caller, 0 if it does not.
  */
 #define xmlSecCheckVersion()    \
@@ -175,7 +175,7 @@ XMLSEC_EXPORT xmlChar *                         xmlSecPrintfOneString   (const x
  */
 typedef enum {
     xmlSecCheckVersionExactMatch = 0,  /**< the version should match exactly. */
-    xmlSecCheckVersionABICompatible  /**< the version should match exactly; struct layouts are not compared. */
+    xmlSecCheckVersionABICompatible  /**< the major and minor versions should match exactly and the library subminor version should be greater than or equal to the required one; struct layouts are not compared. */
 } xmlSecCheckVersionMode;
 
 XMLSEC_EXPORT int       xmlSecCheckVersionExt   (int major,

@@ -25,6 +25,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+use core::borrow::Borrow;
 
 #[cfg(test)]
 use super::digest::compute_digest;
@@ -3280,7 +3281,6 @@ pub(crate) fn build_x509_certificate_paths_to_trusted_prefix(
         .read_sources(info.encoded_certificates())
         .map_err(X509ChainBuildError::from)?;
     build_x509_certificate_paths_to_trusted_prefix_in(
-        info,
         &source,
         signing_idx,
         trusted_prefix_len,
@@ -3292,15 +3292,10 @@ pub(crate) fn build_x509_certificate_paths_to_trusted_prefix(
 }
 
 /// `build_x509_certificate_paths_to_trusted_prefix` over `source`, the
-/// operation's already-read certificates of `info` in pool order, so a caller
-/// that validates every candidate reads each certificate once.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the pool, its read certificates and the operation's execution"
-)]
-pub(crate) fn build_x509_certificate_paths_to_trusted_prefix_in(
-    info: &impl X509DataSource,
-    source: &[structured_pkix::Certificate<'_>],
+/// operation's already-read certificates in pool order, so a caller that
+/// validates every candidate reads each certificate once.
+pub(crate) fn build_x509_certificate_paths_to_trusted_prefix_in<'c>(
+    source: &[impl Borrow<structured_pkix::Certificate<'c>>],
     signing_idx: usize,
     trusted_prefix_len: usize,
     bounds: X509PathBounds,
@@ -3308,11 +3303,10 @@ pub(crate) fn build_x509_certificate_paths_to_trusted_prefix_in(
     allowed: Option<&crate::policy::CertificateSignatureAlgorithms>,
     certificates: &super::pkix::CertificateSession,
 ) -> Result<X509CandidatePaths, X509ChainBuildError> {
-    if trusted_prefix_len > info.certificate_count() {
+    if trusted_prefix_len > source.len() {
         return Err(X509ChainBuildError::InconsistentMetadata);
     }
     build_x509_certificate_paths(
-        info,
         source,
         signing_idx,
         |index| index < trusted_prefix_len,
@@ -3341,12 +3335,11 @@ pub(crate) fn build_x509_certificate_paths_to_selector_targets(
     {
         return Err(X509ChainBuildError::InconsistentMetadata);
     }
-    check_path_request(info, signing_idx, bounds)?;
+    check_path_request(info.certificate_count(), signing_idx, bounds)?;
     let source = certificates
         .read_sources(info.encoded_certificates())
         .map_err(X509ChainBuildError::from)?;
     build_x509_certificate_paths(
-        info,
         &source,
         signing_idx,
         |index| targets.contains(&index),
@@ -3377,16 +3370,17 @@ pub(crate) fn check_trusted_prefix_request(
     if trusted_prefix_len > info.certificate_count() {
         return Err(X509ChainBuildError::InconsistentMetadata);
     }
-    check_path_request(info, signing_idx, bounds)
+    check_path_request(info.certificate_count(), signing_idx, bounds)
 }
 
-/// The refusals path discovery makes before reading any certificate.
+/// The refusals path discovery makes before reading any of the pool's
+/// `certificate_count` certificates.
 fn check_path_request(
-    info: &impl X509DataSource,
+    certificate_count: usize,
     signing_idx: usize,
     bounds: X509PathBounds,
 ) -> Result<(), X509ChainBuildError> {
-    if signing_idx >= info.certificate_count() {
+    if signing_idx >= certificate_count {
         return Err(X509ChainBuildError::InconsistentMetadata);
     }
     if bounds.max_candidate_paths == 0 {
@@ -3396,16 +3390,11 @@ fn check_path_request(
 }
 
 #[expect(
-    clippy::too_many_arguments,
-    reason = "the pool, its read certificates, the terminal rule and the operation's execution"
-)]
-#[expect(
     clippy::expect_used,
     reason = "every candidate path starts with the signing certificate, and an empty cache entry is filled just before it is read"
 )]
-fn build_x509_certificate_paths(
-    info: &impl X509DataSource,
-    source: &[structured_pkix::Certificate<'_>],
+fn build_x509_certificate_paths<'c>(
+    source: &[impl Borrow<structured_pkix::Certificate<'c>>],
     signing_idx: usize,
     is_terminal: impl Fn(usize) -> bool,
     continue_after_terminal: bool,
@@ -3417,10 +3406,7 @@ fn build_x509_certificate_paths(
         max_depth,
         max_candidate_paths,
     } = bounds;
-    check_path_request(info, signing_idx, bounds)?;
-    if source.len() != info.certificate_count() {
-        return Err(X509ChainBuildError::InconsistentMetadata);
-    }
+    check_path_request(source.len(), signing_idx, bounds)?;
 
     let memory = certificates.memory();
     let allocation_error = |reason| {
@@ -3440,14 +3426,14 @@ fn build_x509_certificate_paths(
     let mut rejections = IssuerRejections::default();
     let mut issuer_cache = memory.vector();
     issuer_cache
-        .try_reserve_exact(info.certificate_count())
+        .try_reserve_exact(source.len())
         .map_err(allocation_error)?;
-    for _ in 0..info.certificate_count() {
+    for _ in source {
         issuer_cache.try_push(None).map_err(allocation_error)?;
     }
     while let Some(path) = pending.pop() {
         memory
-            .charge_work(info.certificate_count() as u64)
+            .charge_work(source.len() as u64)
             .map_err(allocation_error)?;
         let current_idx = *path
             .last()
@@ -3471,7 +3457,7 @@ fn build_x509_certificate_paths(
 
         if issuer_cache[current_idx].is_none() {
             issuer_cache[current_idx] = Some(verified_issuers(
-                &source[current_idx],
+                source[current_idx].borrow(),
                 source,
                 verifier,
                 certificates,
@@ -3545,9 +3531,9 @@ type EdgeVerifier<'a> = (
 );
 
 /// Indices of same-DN issuers whose edge signature does not disprove `current`.
-fn verified_issuers(
+fn verified_issuers<'c>(
     current: &structured_pkix::Certificate<'_>,
-    source: &[structured_pkix::Certificate<'_>],
+    source: &[impl Borrow<structured_pkix::Certificate<'c>>],
     (provider, allowed): EdgeVerifier<'_>,
     certificates: &super::pkix::CertificateSession,
     rejections: &mut IssuerRejections,
@@ -3560,7 +3546,7 @@ fn verified_issuers(
         )))
     };
     let mut issuers = certificates.memory().vector();
-    for (issuer_idx, issuer) in source.iter().enumerate() {
+    for (issuer_idx, issuer) in source.iter().map(Borrow::borrow).enumerate() {
         if !certificates
             .source_names_equal(issuer.tbs().subject(), current.tbs().issuer())
             .map_err(X509ChainBuildError::from)?

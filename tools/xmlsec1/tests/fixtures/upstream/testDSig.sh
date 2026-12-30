@@ -518,17 +518,6 @@ execDSigTest $res_success \
     "rsa" \
     "--enabled-key-data key-value,rsa"
 
-# Verify-only re-check of the same document with --optimize-for-memory, so
-# the unoptimized (linear) C14N node-set path must produce the same result
-# as the default pre-computed hash-set path above.
-extra_message="Rerun without nodeset performance optimizations"
-execDSigTest $res_success \
-    "xmldsig11-interop-2012" \
-    "signature-enveloping-rsa-sha256" \
-    "c14n sha1 rsa-sha256" \
-    "rsa" \
-    "--enabled-key-data key-value,rsa --optimize-for-memory"
-
 execDSigTest $res_success \
     "xmldsig11-interop-2012" \
     "signature-enveloping-rsa_sha384" \
@@ -1807,11 +1796,11 @@ execDSigTest $res_success \
 
 # Relationship transform: the number of SourceId values collected from the
 # <mdssi:RelationshipReference/> elements is capped at compile time by the
-# XMLSEC_TRANSFORMS_RELATIONSHIP_MAX_SOURCE_IDS constant (default 100); as each accepted
+# XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS constant (default 100); as each accepted
 # element contributes exactly one SourceId, this also caps the number of such
 # elements. This vector has exactly 100 references: it must keep signing and
 # verifying successfully, pinning the default limit and its boundary.
-# This test might break if the default limit for XMLSEC_TRANSFORMS_RELATIONSHIP_MAX_SOURCE_IDS is changed.
+# This test might break if the default limit for XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS is changed.
 execDSigTest $res_success \
     "aleksey-xmldsig-01" \
     "enveloping-sha256-rsa-sha256-relationship-max-refs" \
@@ -1827,7 +1816,7 @@ execDSigTest $res_success \
 # failure below is caused by the limit alone. Only the existing signature is verified:
 # signing this template with the default limit is expected to fail too, so the sign and
 # sign+verify steps are skipped. This test might break if the default limit is changed
-# for XMLSEC_TRANSFORMS_RELATIONSHIP_MAX_SOURCE_IDS.
+# for XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS.
 execDSigTest $res_fail \
     "aleksey-xmldsig-01" \
     "enveloping-sha256-rsa-sha256-relationship-too-many-refs" \
@@ -3033,17 +3022,6 @@ execDSigTest $res_success \
     "--enabled-key-data key-value,key-name,dsa $priv_key_option:TestKeyName-dsa-1024 $topfolder/keys/dsa/dsa-1024-key.$priv_key_format --pwd secret123" \
     "--enabled-key-data key-value,key-name,dsa"
 
-# Verify-only re-check of the same document with --optimize-for-memory, so
-# the unoptimized (linear) RemoveXmlTags node-set path used before the
-# base64 transform must produce the same result as above.
-extra_message="Rerun without nodeset performance optimizations"
-execDSigTest $res_success \
-    "" \
-    "merlin-xmldsig-twenty-three/signature-enveloping-b64-dsa" \
-    "base64 sha1 dsa-sha1" \
-    "dsa" \
-    "--enabled-key-data key-value,key-name,dsa --optimize-for-memory"
-
 execDSigTest $res_success \
     "" \
     "merlin-xmldsig-twenty-three/signature-enveloping-hmac-sha1-40" \
@@ -3613,18 +3591,6 @@ execDSigTest $res_success \
     "enveloped-signature xpath2 sha1 dsa-sha1" \
     "dsa" \
     "--allow-empty-input --enabled-key-data key-value,dsa"
-
-# Verify-only re-check of the same document with --optimize-for-memory, so
-# the unoptimized (linear) XPath2 filter2 clip node-set path must produce
-# the same result as above.
-extra_message="Rerun without nodeset performance optimizations"
-execDSigTest $res_success \
-    "" \
-    "merlin-xpath-filter2-three/sign-spec" \
-    "enveloped-signature xpath2 sha1 dsa-sha1" \
-    "dsa" \
-    "--allow-empty-input --enabled-key-data key-value,dsa --optimize-for-memory"
-
 ##########################################################################
 #
 # phaos-xmldsig-three

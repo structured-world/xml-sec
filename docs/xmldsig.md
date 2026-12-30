@@ -759,6 +759,16 @@ CRL structure is validated before authority-key applicability is selected: dupli
 CRL-entry extension OIDs fail closed.
 Applicable CRLs must include the RFC 5280 `nextUpdate` field and the verification time must remain
 inside the bounded `thisUpdate` through `nextUpdate` validity window.
+A CRL may be signed by another key of the issuer than the one that signed the certificate, as after a
+CA key rollover. Every supplied certificate with the issuer's name is then tried: it must verify the
+CRL, be allowed to sign CRLs, and have a valid path to the trust anchor the signer's path ends in, the
+same name with the same key (RFC 5280 section 6.3.3 (f)). `KeyTrustPolicy::crl_issuer_anchor` admits any
+configured anchor instead; the libxmlsec1-compatible profiles select that. The supplied CRLs apply to
+the CRL issuer's path too: a revoked key authenticates no CRL, and a CRL whose issuer's status cannot be
+established refuses the path. A CRL is no evidence about the key that signed it. When CRL signers revoke
+each other, neither signer's CRLs are passed over: what they would refuse were their signer valid is
+refused, a certificate they list as well as an expired CRL or a delta CRL without its complete CRL. A
+CRL that none of the certificates signed is passed over.
 A delta CRL is evaluated together with the complete CRL it binds to under RFC 5280 section 5.2.4:
 same issuer, key and scope, a critical `deltaCRLIndicator`, and a complete CRL number from
 `BaseCRLNumber` up to but excluding the delta's own. The newest bound delta decides, and its

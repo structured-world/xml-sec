@@ -331,6 +331,7 @@ fn options(trusted_certs: &[Vec<u8>], check_crls: bool) -> X509ChainOptions<'_> 
         dsa_keys: xml_sec::policy::DsaKeyPolicy::default(),
         certificate_signature_algorithms: None,
         validity_model: xml_sec::policy::CertificateValidityModel::Shell,
+        crl_issuer_anchor: xml_sec::policy::CrlIssuerAnchor::SameAsTarget,
     }
 }
 

@@ -1277,6 +1277,22 @@ XMLSEC_VERSION_INFO="${XMLSEC_VERSION_CURRENT}:0:0""#;
     let error = render_configured_header("@UNKNOWN_VALUE@", configure)
         .expect_err("unknown substitutions must fail closed");
     assert!(error.contains("UNKNOWN_VALUE"), "{error}");
+
+    // Master counts its compatible subminor versions in the libtool age.
+    let template = "\"@XMLSEC_VERSION_INFO@\"";
+    let aged = configure
+        .replace("[1.3.14]", "[1.4.2]")
+        .replace(":0:0", ":0:${XMLSEC_VERSION_SUBMINOR}");
+    assert_eq!(
+        render_configured_header(template, &aged).as_deref(),
+        Ok("\"10402:0:2\"")
+    );
+
+    // Any other rule is a change to review, not a value to guess.
+    let unknown = configure.replace(":0:0", ":1:0");
+    let error =
+        render_configured_header(template, &unknown).expect_err("an unknown rule must fail closed");
+    assert!(error.contains("XMLSEC_VERSION_INFO"), "{error}");
 }
 
 #[test]
