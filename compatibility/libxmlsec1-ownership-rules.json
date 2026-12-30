@@ -96,6 +96,18 @@
       "rationale": "String literals from static tables."
     },
     {
+      "id": "mask-digest-href",
+      "names": ["xmlSecTransformMgf1HrefGetDigestHref"],
+      "returns": {"kind": "static"},
+      "rationale": "One of the library's constant algorithm identifiers (transform_helpers.c)."
+    },
+    {
+      "id": "extra-algorithms",
+      "names": ["xmlSecTransformGetExtraAlgorithms"],
+      "returns": {"kind": "borrowed", "owner": "$first"},
+      "rationale": "The klass method returns the NULL-terminated array it keeps in the transform's own context (transforms.c, openssl/kt_rsa.c, openssl/kdf.c); the klasses it names are static."
+    },
+    {
       "id": "deprecated-stubs",
       "names": ["xmlSecKeyDataGetIdentifier", "xmlSecNodeSetAddList"],
       "returns": {"kind": "static"},
@@ -250,6 +262,27 @@
       "parameter": "in",
       "gives": {"kind": "borrowed", "owner": "in"},
       "rationale": "An in/out cursor moved forward within the caller's string as it is parsed (x509_helpers.c); nothing is allocated."
+    },
+    {
+      "id": "digest-klass-lookups",
+      "names": ["xmlSecTransformConcatKdfParamsGetExtraAlgorithms", "xmlSecTransformRsaOaepParamsGetExtraAlgorithms"],
+      "parameter": "digestId",
+      "gives": {"kind": "static"},
+      "rationale": "The registered klass of the digest, which is static (transform_helpers.c)."
+    },
+    {
+      "id": "mask-digest-klass-lookup",
+      "names": ["xmlSecTransformRsaOaepParamsGetExtraAlgorithms"],
+      "parameter": "mgf1Id",
+      "gives": {"kind": "static"},
+      "rationale": "The registered klass of the mask generation digest, which is static (transform_helpers.c)."
+    },
+    {
+      "id": "prf-klass-lookups",
+      "names": ["xmlSecTransformHkdfParamsGetExtraAlgorithms", "xmlSecTransformPbkdf2ParamsGetExtraAlgorithms"],
+      "parameter": "prfId",
+      "gives": {"kind": "static"},
+      "rationale": "The registered klass of the HMAC a derivation uses, which is static (transform_helpers.c)."
     },
     {
       "id": "id-attribute-names",
