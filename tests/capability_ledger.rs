@@ -207,7 +207,7 @@ fn complete_surface_categories_are_stable() {
     );
     assert!(!ledger.upstream.release.is_empty() && !ledger.upstream.master.is_empty());
     assert_eq!(ledger.generated_by, "xml-sec-capability-ledger/4");
-    assert_eq!(ledger.classifications.len(), 36);
+    assert_eq!(ledger.classifications.len(), 37);
 
     let counts = ledger
         .items
@@ -229,13 +229,13 @@ fn complete_surface_categories_are_stable() {
             ("cli-option", 85),
             ("deprecated-api", 28),
             ("enum", 15),
-            ("export-function", 859),
+            ("export-function", 866),
             ("export-variable", 422),
             ("header", 59),
             ("internal-export", 69),
             ("key-format", 11),
             ("macro", 1_715),
-            ("registry", 21),
+            ("registry", 25),
             ("struct-layout", 25),
             ("test-family", 29),
             ("typedef", 81),
@@ -1691,11 +1691,15 @@ fn registry_inventory_covers_complete_id_families() {
         "xmlSecKeyDataIdsRegisterDefault",
         "xmlSecKeyDataIdsRegister",
         "xmlSecKeyDataIdsRegisterDisabled",
+        "xmlSecKeyDataIdsIsEnabled",
         "xmlSecTransformIdsGet",
         "xmlSecTransformIdsInit",
         "xmlSecTransformIdsShutdown",
         "xmlSecTransformIdsRegisterDefault",
         "xmlSecTransformIdsRegister",
+        "xmlSecTransformIdsRegisterDisabled",
+        "xmlSecTransformIdsIsEnabled",
+        "xmlSecTransformIdsGetEnabled",
     ] {
         assert!(
             ledger

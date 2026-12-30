@@ -237,7 +237,7 @@
     {
       "id": "c-registry-functions",
       "kinds": ["registry"],
-      "name_regex": "^xmlSec(?:CryptoDLFunctionsRegisterKeyDataAndTransforms|IORegisterCallbacks|IORegisterDefaultCallbacks|KeyDataIds(?:FindByName|Get|GetAllEnabled|GetAllRegistered|GetEnabled|Init|Register|RegisterDefault|RegisterDisabled|Shutdown)|TransformIds(?:FindByHref|FindByName|Get|GetRegistered|Init|Register|RegisterDefault|Shutdown))$",
+      "name_regex": "^xmlSec(?:CryptoDLFunctionsRegisterKeyDataAndTransforms|IORegisterCallbacks|IORegisterDefaultCallbacks|KeyDataIds(?:FindByName|Get|GetAllEnabled|GetAllRegistered|GetEnabled|Init|IsEnabled|Register|RegisterDefault|RegisterDisabled|Shutdown)|TransformIds(?:FindByHref|FindByName|Get|GetEnabled|GetRegistered|Init|IsEnabled|Register|RegisterDefault|RegisterDisabled|Shutdown))$",
       "outcome": "binary-abi-incompatible",
       "rationale": "The library exports this registry function with libxmlsec1's behavior over its emulated process-global registries (klass registries keeping libxmlsec1's order and enabled subset, input callbacks the caller registers); no C tier is claimed yet.",
       "evidence": "c-library-surface"
@@ -264,6 +264,14 @@
       "outcome": "intentionally-unsupported",
       "rationale": "The format names an OpenSSL ENGINE or OSSL_STORE source that reads the key itself; the library loads no C library and reads no resource, so the key loader refuses it as an invalid format and the caller passes the key bytes in another format.",
       "evidence": "c-key-format-tests"
+    },
+    {
+      "id": "planned-cli-commands",
+      "kinds": ["cli-command"],
+      "name_regex": "^(?:--)?(?:check|list)-enabled-(?:key-data|transforms)$",
+      "outcome": "planned",
+      "rationale": "No release has this command yet; the xmlsec1 command of this project follows the newest release and refuses it as unknown.",
+      "evidence": "native-cli-tests"
     },
     {
       "id": "native-cli-commands",
@@ -331,7 +339,7 @@
     {
       "id": "planned-cli-options",
       "kinds": ["cli-option"],
-      "name_regex": "^--(?:allow-empty-input|base64-line-size|camellia-key|chacha20-key|concatkdf-key|crl-der|crl-pem|depth|dtd-file|enabled-cipher-reference-uris|enabled-key-info-reference-uris|enabled-retrieval-method-uris|hkdf-key|hmac-min-out-len|keyinfo-flags|max-encrypted-key-level|node-xpath|optimize-for-memory|pbkdf2-key|repeat|store-references|store-signatures|transform-binary-chunk-size|transform-max-depth|verification-gmt-time|verification-time|verify-keys|X509-skip-time-checks)$",
+      "name_regex": "^--(?:allow-empty-input|base64-line-size|camellia-key|chacha20-key|concatkdf-key|crl-der|crl-pem|depth|dtd-file|enabled-cipher-reference-uris|enabled-enc-transforms|enabled-key-info-reference-transforms|enabled-key-info-reference-uris|enabled-reference-transforms|enabled-retrieval-method-transforms|enabled-retrieval-method-uris|enabled-signature-transforms|enabled-transforms|hkdf-key|hmac-min-out-len|keyinfo-flags|max-encrypted-key-level|node-xpath|optimize-for-memory|pbkdf2-key|repeat|store-references|store-signatures|transform-binary-chunk-size|transform-max-depth|verification-gmt-time|verification-time|verify-keys|X509-skip-time-checks)$",
       "outcome": "planned",
       "rationale": "No command implements this libxmlsec1 option yet; the command refuses it, as not applicable when it parses the name, as unsupported otherwise.",
       "evidence": "native-cli-tests"
@@ -387,8 +395,8 @@
     {
       "id": "master-backend-surface",
       "only_in": "master",
-      "kinds": ["macro"],
-      "source_regex": "^include/xmlsec/openssl/",
+      "kinds": ["backend-api", "class-id", "deprecated-api", "header", "macro"],
+      "source_regex": "^include/xmlsec/(?:gcrypt|gnutls|mscng|mscrypto|nss|openssl)/",
       "followed": false,
       "rationale": "A backend header of master; no backend header is shipped for any build."
     },
@@ -425,16 +433,16 @@
     {
       "id": "release-command-options",
       "only_in": "release",
-      "kinds": ["cli-option"],
+      "kinds": ["cli-command", "cli-option"],
       "followed": true,
-      "rationale": "An option master removed from its command; the xmlsec1 command of this project follows the newest release, which has it."
+      "rationale": "A command or option master removed from its command-line tool; the xmlsec1 command of this project follows the newest release, which has it."
     },
     {
       "id": "master-command-options",
       "only_in": "master",
-      "kinds": ["cli-option"],
+      "kinds": ["cli-command", "cli-option"],
       "followed": false,
-      "rationale": "An option master added to its command; the xmlsec1 command of this project follows the newest release."
+      "rationale": "A command or option master added to its command-line tool; the xmlsec1 command of this project follows the newest release."
     }
   ]
 }

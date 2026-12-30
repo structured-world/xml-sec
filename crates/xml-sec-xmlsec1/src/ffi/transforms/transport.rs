@@ -30,11 +30,12 @@ use super::super::keysdata::check_id;
 use super::super::tree::XmlNode;
 use super::super::{contain, policy, strings};
 use super::builtin::klass;
-use super::ctx::run_policy;
+use super::ctx::{registered_klass, run_policy};
 use super::{
     OPERATION_DECRYPT, OPERATION_ENCRYPT, STATUS_FINISHED, STATUS_NONE, STATUS_WORKING,
-    USAGE_ENCRYPTION_METHOD, WithContext, XmlSecKeyReq, XmlSecTransform, XmlSecTransformCtx,
-    XmlSecTransformKlass, valid, xmlSecTransformDefaultPopBin, xmlSecTransformDefaultPushBin,
+    USAGE_DIGEST_METHOD, USAGE_ENCRYPTION_METHOD, WithContext, XmlSecKeyReq, XmlSecTransform,
+    XmlSecTransformCtx, XmlSecTransformKlass, valid, xmlSecTransformDefaultPopBin,
+    xmlSecTransformDefaultPushBin,
 };
 
 /// `xmlSecKeyUsageEncrypt`.
@@ -47,6 +48,9 @@ struct Transport {
     /// The OAEP parameters the `EncryptionMethod` names; the defaults
     /// without one.
     method: Option<EncryptionMethod>,
+    /// The digest klasses a read OAEP method uses, its digest and its mask
+    /// digest once when they are the same, null-terminated; empty before.
+    extra_algorithms: [*const XmlSecTransformKlass; 3],
     /// The key's public key, from `setKey`.
     spki: Option<Vec<u8>>,
     /// The key's PKCS#8 private key, from `setKey` when decrypting.
@@ -84,12 +88,17 @@ const fn transport_klass(name: &'static [u8], href: &'static [u8]) -> XmlSecTran
     }
 }
 
-static RSA_OAEP: XmlSecTransformKlass =
-    transport_klass(&strings::xmlSecNameRsaOaep, &strings::xmlSecHrefRsaOaep);
-static RSA_OAEP_ENC11: XmlSecTransformKlass = transport_klass(
-    &strings::xmlSecNameRsaOaepEnc11,
-    &strings::xmlSecHrefRsaOaepEnc11,
-);
+static RSA_OAEP: XmlSecTransformKlass = XmlSecTransformKlass {
+    get_extra_algorithms: Some(extra_algorithms),
+    ..transport_klass(&strings::xmlSecNameRsaOaep, &strings::xmlSecHrefRsaOaep)
+};
+static RSA_OAEP_ENC11: XmlSecTransformKlass = XmlSecTransformKlass {
+    get_extra_algorithms: Some(extra_algorithms),
+    ..transport_klass(
+        &strings::xmlSecNameRsaOaepEnc11,
+        &strings::xmlSecHrefRsaOaepEnc11,
+    )
+};
 
 /// The built-in table's `rsa-oaep-mgf1p` klass.
 pub(crate) extern "C" fn rsa_oaep() -> *const XmlSecTransformKlass {
@@ -192,6 +201,7 @@ unsafe extern "C" fn initialize(transform: *mut XmlSecTransform) -> c_int {
             }
             (&raw mut (*transform.cast::<WithContext<Transport>>()).context).write(Transport {
                 method: None,
+                extra_algorithms: [std::ptr::null(); 3],
                 spki: None,
                 private: None,
                 data: Zeroizing::new(Vec::new()),
@@ -252,34 +262,63 @@ unsafe extern "C" fn read_node(
             parse_method(node, &*pinned.decryption, &pinned.decryption.resources)
         };
         // An OAEP method's digest and MGF identifiers are resolved as they
-        // are read, as libxmlsec1's reader resolves them; whether the policy
-        // admits them is decided when the transform runs.
-        let parsed = parsed.and_then(|method| {
-            if matches!(
-                algorithm,
-                KeyTransportAlgorithm::RsaOaepMgf1p | KeyTransportAlgorithm::RsaOaep11
-            ) {
-                parameters(algorithm, Some(&method)).map_err(|error| error.to_string())?;
-            }
-            Ok(method)
-        });
-        match parsed {
+        // are read, as libxmlsec1's reader resolves them; the reader then
+        // checks that the context enables them, and whether the policy admits
+        // them is decided when the transform runs.
+        let read = parsed
+            .map_err(|error| (errors::R_INVALID_TRANSFORM, error))
+            .and_then(|method| {
+                if matches!(
+                    algorithm,
+                    KeyTransportAlgorithm::RsaOaepMgf1p | KeyTransportAlgorithm::RsaOaep11
+                ) {
+                    transport.extra_algorithms = parameters(algorithm, Some(&method))
+                        .map_err(|error| error.to_string())
+                        .and_then(|parameters| digest_klasses(&parameters))
+                        .map_err(|error| (errors::R_INVALID_ALGORITHM, error))?;
+                }
+                Ok(method)
+            });
+        match read {
             Ok(method) => {
                 transport.method = Some(method);
                 0
             }
-            Err(error) => {
-                errors::report(
-                    here,
-                    name_of(object),
-                    std::ptr::null(),
-                    errors::R_INVALID_TRANSFORM,
-                    &error,
-                );
+            Err((reason, error)) => {
+                errors::report(here, name_of(object), std::ptr::null(), reason, &error);
                 -1
             }
         }
     })
+}
+
+/// `getExtraAlgorithms`: the digest klasses of the OAEP method read.
+unsafe extern "C" fn extra_algorithms(
+    transform: *mut XmlSecTransform,
+) -> *const *const XmlSecTransformKlass {
+    contain(std::ptr::null(), || {
+        let here = here!("xmlSecOpenSSLRsaOaepGetExtraAlgorithms");
+        // SAFETY: the dispatcher passes a transform.
+        let Some((_, _, transport)) = (unsafe { object(transform, here) }) else {
+            return std::ptr::null();
+        };
+        transport.extra_algorithms.as_ptr()
+    })
+}
+
+/// The registered klasses of the digest and the mask digest of `parameters`,
+/// once when they are the same, null-terminated.
+fn digest_klasses(
+    parameters: &RsaOaepParameters,
+) -> Result<[*const XmlSecTransformKlass; 3], String> {
+    let digest = registered_klass(parameters.digest.uri(), USAGE_DIGEST_METHOD)?;
+    let mask = registered_klass(parameters.mgf_digest.uri(), USAGE_DIGEST_METHOD)?;
+    let second = if std::ptr::eq(digest, mask) {
+        std::ptr::null()
+    } else {
+        mask
+    };
+    Ok([digest, second, std::ptr::null()])
 }
 
 /// The `EncryptionMethod` element `node` as the core parses it, read under

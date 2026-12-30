@@ -13,7 +13,9 @@
 #include <xs_tree.h>
 #include <xmlsec/xmlsec.h>
 #include <xmlsec/app.h>
+#include <xmlsec/crypto.h>
 #include <xmlsec/keys.h>
+#include <xmlsec/transforms.h>
 
 /* The bytes of `file`, allocated with malloc, and their count in `size`; NULL
  * when the file cannot be read. */
@@ -118,6 +120,23 @@ static inline int portCryptoAppKeysMngrCertLoad(xmlSecKeysMngrPtr mngr, const ch
     }
     free(data);
     return result;
+}
+
+/* xmlSecCryptoInit. The library registers weak algorithms disabled, as master
+ * does; a program written for the release, which enables them, enables the
+ * ones its documents use. Against master it stays as the donor wrote it. */
+static inline int portCryptoInit(void) {
+    if (xmlSecCryptoInit() < 0) {
+        return -1;
+    }
+#ifdef XS_ORACLE_RELEASE
+    if (xmlSecTransformIdsRegister(xmlSecTransformSha1Id) < 0 ||
+        xmlSecTransformIdsRegister(xmlSecTransformRsaSha1Id) < 0 ||
+        xmlSecTransformIdsRegister(xmlSecTransformRsaPkcs1Id) < 0) {
+        return -1;
+    }
+#endif
+    return 0;
 }
 
 /* xmlSecKeyReadBinaryFile. */

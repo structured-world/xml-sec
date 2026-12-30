@@ -29,8 +29,91 @@ fn rsa_key() -> *mut XmlSecKey {
     key.cast()
 }
 
+/// Fills the registries as a program does: an OAEP method resolves its
+/// digests among the registered klasses.
+fn start_up() {
+    // SAFETY: the process's first calls; each test runs in its own.
+    unsafe {
+        assert_eq!(crate::ffi::library::xmlSecInit(), 0);
+        assert_eq!(
+            crate::ffi::crypto::xmlSecCryptoDLLoadLibrary(std::ptr::null()),
+            0
+        );
+        assert_eq!(crate::ffi::crypto::xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(crate::ffi::crypto::xmlSecCryptoInit(), 0);
+    }
+}
+
+/// Whether the RSA-OAEP `EncryptionMethod` holding `parameters` is read in a
+/// context that enables `klasses`, or in one that names none when empty.
+fn reads_oaep(parameters: &str, klasses: &[*const XmlSecTransformKlass]) -> bool {
+    let method = format!(
+        "<EncryptionMethod xmlns=\"http://www.w3.org/2001/04/xmlenc#\" \
+         Algorithm=\"http://www.w3.org/2009/xmlenc11#rsa-oaep\">{parameters}</EncryptionMethod>"
+    );
+    // SAFETY: a document, a context and its transform, created and released
+    // here; the klasses are static.
+    unsafe {
+        let doc = xml_sec_libxml2::ffi::tree::xsReadMemory(
+            method.as_ptr().cast(),
+            c_int::try_from(method.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let ctx = xmlSecTransformCtxCreate();
+        for klass in klasses {
+            assert_eq!(
+                crate::ffi::list::xmlSecPtrListAdd(
+                    &raw mut (*ctx).enabled_transforms,
+                    klass.cast_mut().cast(),
+                ),
+                0
+            );
+        }
+        let node = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc);
+        let read =
+            super::super::ctx::xmlSecTransformCtxNodeRead(ctx, node, USAGE_ENCRYPTION_METHOD);
+        xmlSecTransformCtxDestroy(ctx);
+        xml_sec_libxml2::ffi::tree::xsFreeDoc(doc);
+        !read.is_null()
+    }
+}
+
+#[test]
+fn oaep_over_a_disabled_digest_is_refused() {
+    // The digest and the mask digest of RSA-OAEP are algorithms the document
+    // uses too: libxmlsec1 refuses the method when either is disabled, the
+    // SHA-1 defaults of XML Encryption 1.1 section 5.5.2 included.
+    use super::super::digests::{sha1, sha256};
+    const SHA256: &str = "<DigestMethod xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
+         Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>";
+    const MGF_SHA256: &str = "<MGF xmlns=\"http://www.w3.org/2009/xmlenc11#\" \
+         Algorithm=\"http://www.w3.org/2009/xmlenc11#mgf1sha256\"/>";
+    let both = format!("{SHA256}{MGF_SHA256}");
+    start_up();
+    assert!(reads_oaep(&both, &[]), "neither digest is SHA-1");
+    assert!(!reads_oaep("", &[]), "both digests default to SHA-1");
+    assert!(!reads_oaep(SHA256, &[]), "the mask digest defaults to it");
+    assert!(!reads_oaep(MGF_SHA256, &[]), "the digest defaults to it");
+
+    // A context's own list decides for the digests as for the method.
+    let oaep = rsa_oaep_enc11();
+    assert!(!reads_oaep(&both, &[oaep]));
+    assert!(reads_oaep(&both, &[oaep, sha256()]));
+    assert!(!reads_oaep(SHA256, &[oaep, sha256()]));
+    assert!(reads_oaep(SHA256, &[oaep, sha256(), sha1()]));
+
+    // SAFETY: a static klass.
+    let registered = unsafe { super::super::xmlSecTransformIdsRegister(sha1()) };
+    assert_eq!(registered, 0);
+    assert!(reads_oaep("", &[]), "the process enables SHA-1");
+}
+
 #[test]
 fn oaep_parameters_beyond_the_metadata_limit_are_refused() {
+    start_up();
     // The operation's policy bounds encryption metadata at 64 octets: an
     // OAEP label longer than that is refused as the core's policy-aware
     // parser refuses it, not admitted up to the hard ceiling.
@@ -116,6 +199,7 @@ fn read_oaep_label(
 
 #[test]
 fn encryption_reads_oaep_parameters_under_the_encryption_policy() {
+    start_up();
     // The two policies bound encryption metadata separately, in decoded
     // octets: an encrypting transform reads its label under the encryption
     // policy, whichever way the decryption policy differs from it. A label of
@@ -142,6 +226,7 @@ fn encryption_reads_oaep_parameters_under_the_encryption_policy() {
 
 #[test]
 fn an_unknown_oaep_digest_is_refused_when_the_method_is_read() {
+    start_up();
     // libxmlsec1's reader resolves an OAEP method's DigestMethod as it reads
     // it: an unknown identifier is refused there, before the caller sets the
     // transform up, rather than when it runs. A known one is read.
@@ -182,6 +267,7 @@ fn an_unknown_oaep_digest_is_refused_when_the_method_is_read() {
 
 #[test]
 fn a_label_read_before_the_operation_is_known_is_bounded_when_encrypting() {
+    start_up();
     // A standalone chain reads its method before its operation is set; an
     // encryption still refuses a label beyond the encryption policy's
     // metadata limit when it transports the key. The same flow under the

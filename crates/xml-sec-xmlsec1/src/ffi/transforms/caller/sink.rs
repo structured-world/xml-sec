@@ -70,7 +70,7 @@ static SINK: XmlSecTransformKlass = XmlSecTransformKlass {
     push_xml: Some(sink_push_xml),
     pop_xml: None,
     execute: None,
-    reserved0: std::ptr::null_mut(),
+    get_extra_algorithms: None,
     reserved1: std::ptr::null_mut(),
 };
 

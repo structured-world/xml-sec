@@ -304,9 +304,16 @@ static void references(void) {
     printf("references\n");
     read_reference("retrieval", doc, 2, ctx);
     read_reference("retrieval without type", doc, 3, ctx);
-    read_reference("retrieval of unknown type", doc, 4, ctx);
+    /* The release reads through an unknown type unless told to stop on it;
+     * master always refuses it. */
+    if (XS_MASTER_BEHAVIOR) {
+        XS_MASTER_BEGIN();
+        read_reference("retrieval of unknown type", doc, 4, ctx);
+        ctx->flags = XMLSEC_KEYINFO_FLAGS_RETRMETHOD_STOP_ON_UNKNOWN_HREF;
+        read_reference("unknown type stops", doc, 4, ctx);
+        XS_MASTER_END();
+    }
     ctx->flags = XMLSEC_KEYINFO_FLAGS_RETRMETHOD_STOP_ON_UNKNOWN_HREF;
-    read_reference("unknown type stops", doc, 4, ctx);
     /* The flag is fail-closed on an absent Type as well. */
     read_reference("absent type stops", doc, 3, ctx);
     ctx->flags = 0;
@@ -413,6 +420,8 @@ static void stores(void) {
 int main(void) {
     xmlSecErrorsSetCallback(record);
     xmlSecKeyDataIdsInit();
+    /* The transforms a reference selects its target with. */
+    xmlSecTransformIdsInit();
     xmlSecKeyDataIdsRegister(&secretKlass);
     context();
     reading();
@@ -420,6 +429,7 @@ int main(void) {
     references();
     managers();
     stores();
+    xmlSecTransformIdsShutdown();
     xmlSecKeyDataIdsShutdown();
     printf("done\n");
     return 0;

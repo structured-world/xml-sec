@@ -226,6 +226,51 @@ static void klasses(void) {
     TRUE_IF(holds_transform(transforms, xmlSecTransformSha256Id));
     TRUE_IF(holds_transform(transforms, xmlSecTransformMemBufId));
     xsFree(transforms);
+    transforms = xmlSecTransformIdsGetEnabled();
+    TRUE_IF(holds_transform(transforms, xmlSecTransformSha256Id));
+    TRUE_IF(holds_transform(transforms, xmlSecTransformSha1Id));
+    xsFree(transforms);
+
+    /* The crypto library registers its weak algorithms disabled. */
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformChaCha20Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformChaCha20Poly1305Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformDhEsId));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformDsaSha1Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformDsaSha256Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformEcdsaSha1Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformHmacSha1Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaPkcs1Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaOaepId));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaPssSha1Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaSha1Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformSha1Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformCamellia128CbcId));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformCamellia192CbcId));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformCamellia256CbcId));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformKWCamellia128Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformX25519Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformX448Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformEcdsaSha224Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformEcdsaSha3_224Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformEcdsaSha256Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformHmacSha224Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformHmacSha256Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaSha224Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaPssSha224Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformRsaPssSha3_224Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformSha224Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformSha3_224Id));
+
+    /* A klass is enabled when it is registered and not as disabled only;
+     * registering it again as disabled leaves it enabled. */
+    SIGNED(xmlSecKeyDataIdsIsEnabled(xmlSecKeyDataNameId));
+    SIGNED(xmlSecKeyDataIdsIsEnabled(xmlSecKeyDataValueId));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformSha256Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformMemBufId));
+    SET(xmlSecTransformIdsRegisterDisabled(xmlSecTransformMemBufId));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformMemBufId));
+    SET(xmlSecTransformIdsRegisterDisabled(xmlSecTransformSha256Id));
+    SIGNED(xmlSecTransformIdsIsEnabled(xmlSecTransformSha256Id));
     SIGNED(xmlSecBase64GetDefaultLineSize());
     xmlSecBase64SetDefaultLineSize(48);
     SIGNED(xmlSecBase64GetDefaultLineSize());
@@ -324,6 +369,7 @@ static void key_info_context(void) {
     xmlSecKeyInfoCtxPtr bare;
     xmlSecTransformCtxPtr ensured;
     xmlSecKeyDataId *enabled;
+    xmlSecTransformId *transforms;
 
     printf("key info context\n");
     TRUE_IF(xmlSecKeyInfoCtxGetKeysMngr(ctx) == mngr);
@@ -405,13 +451,28 @@ static void key_info_context(void) {
     SET(xmlSecKeyInfoCtxAddEnabledKeyData(ctx, xmlSecKeyDataValueId));
     SET(xmlSecKeyInfoCtxAddEnabledKeyData(ctx, NULL));
     enabled = xmlSecKeyInfoCtxGetEnabledKeyData(ctx);
-    TRUE_IF(enabled != NULL && enabled[0] == xmlSecKeyDataNameId &&
-            enabled[1] == xmlSecKeyDataValueId && enabled[2] == NULL);
+    /* Master keeps them in a set, whose order is that of the addresses. */
+    TRUE_IF(holds_data(enabled, xmlSecKeyDataNameId) &&
+            holds_data(enabled, xmlSecKeyDataValueId) && enabled[2] == NULL);
     xsFree(enabled);
     SET(xmlSecKeyInfoCtxClearEnabledKeyData(ctx));
     enabled = xmlSecKeyInfoCtxGetEnabledKeyData(ctx);
     TRUE_IF(enabled != NULL && enabled[0] == NULL);
     xsFree(enabled);
+
+    /* The transforms the encryption context of an EncryptedKey may use. */
+    transforms = xmlSecKeyInfoCtxGetEncCtxEnabledTransforms(ctx);
+    TRUE_IF(transforms != NULL && transforms[0] == NULL);
+    xsFree(transforms);
+    SET(xmlSecKeyInfoCtxAddEncCtxEnabledTransform(ctx, xmlSecTransformSha256Id));
+    SET(xmlSecKeyInfoCtxAddEncCtxEnabledTransform(ctx, xmlSecTransformSha256Id));
+    transforms = xmlSecKeyInfoCtxGetEncCtxEnabledTransforms(ctx);
+    TRUE_IF(transforms != NULL && transforms[0] == xmlSecTransformSha256Id && transforms[1] == NULL);
+    xsFree(transforms);
+    SET(xmlSecKeyInfoCtxClearEncCtxEnabledTransforms(ctx));
+    transforms = xmlSecKeyInfoCtxGetEncCtxEnabledTransforms(ctx);
+    TRUE_IF(transforms != NULL && transforms[0] == NULL);
+    xsFree(transforms);
     xmlSecKeyInfoCtxDestroy(ctx);
     xmlSecKeysMngrDestroy(mngr);
 }
@@ -699,6 +760,9 @@ static void null_objects(void) {
     TRUE_IF(xmlSecTransformIdGetHref(NULL) == NULL);
     TRUE_IF(xmlSecTransformIdsFindByHref(NULL, xmlSecTransformUsageAny) == NULL);
     TRUE_IF(xmlSecTransformIdsFindByName(NULL, xmlSecTransformUsageAny) == NULL);
+    SIGNED(xmlSecKeyDataIdsIsEnabled(NULL));
+    SIGNED(xmlSecTransformIdsIsEnabled(NULL));
+    SET(xmlSecTransformIdsRegisterDisabled(NULL));
     TRUE_IF(xmlSecTransformGetId(NULL) == NULL);
     SIGNED(xmlSecTransformGetStatus(NULL));
     SIGNED(xmlSecTransformGetOperation(NULL));
@@ -732,6 +796,9 @@ static void null_objects(void) {
     SET(xmlSecKeyInfoCtxAddEnabledKeyData(NULL, xmlSecKeyDataNameId));
     SET(xmlSecKeyInfoCtxClearEnabledKeyData(NULL));
     SET(xmlSecKeyInfoCtxSetEncCtxTransformCtxFlags(NULL, 0));
+    SET(xmlSecKeyInfoCtxAddEncCtxEnabledTransform(NULL, xmlSecTransformSha256Id));
+    SET(xmlSecKeyInfoCtxClearEncCtxEnabledTransforms(NULL));
+    TRUE_IF(xmlSecKeyInfoCtxGetEncCtxEnabledTransforms(NULL) == NULL);
     TRUE_IF(xmlSecKeyStoreGetId(NULL) == NULL);
     TRUE_IF(xmlSecKeyDataStoreGetId(NULL) == NULL);
     NUMBER(xmlSecKeysMngrDataStoresGetSize(NULL));

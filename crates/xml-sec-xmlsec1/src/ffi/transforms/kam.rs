@@ -47,10 +47,10 @@ use super::super::xmltree::{next_element, xmlSecCheckNodeName};
 use super::super::{contain, write_stream};
 use super::builtin::klass;
 use super::ctx::{
-    Limit, charge_key_info, enabled_klass, operation_side, run_budget, run_policy, run_spent,
-    xmlSecTransformCtxExtraKeyDataEnsure, xmlSecTransformCtxExtraKeyDataGet,
+    Limit, admits_extra, charge_key_info, enabled_klass, operation_side, run_budget, run_policy,
+    run_spent, xmlSecTransformCtxExtraKeyDataEnsure, xmlSecTransformCtxExtraKeyDataGet,
 };
-use super::kdf::{method_under, parse_method, scope};
+use super::kdf::{digest_klass, method_under, parse_method, scope};
 use super::{
     OPERATION_DECRYPT, OPERATION_ENCRYPT, OPERATION_SIGN, STATUS_FINISHED, STATUS_NONE,
     STATUS_WORKING, USAGE_AGREEMENT_METHOD, USAGE_KEY_DERIVATION_METHOD, WithContext, XmlSecKeyReq,
@@ -423,8 +423,9 @@ unsafe fn read(
 }
 
 /// Reads the `KeyDerivationMethod` element `node` into `kam`: a derivation
-/// the registry knows and the context enables, parsed by the core under the
-/// policy of the agreement's side; `false` after a report.
+/// the registry knows and the context enables, its digest or PRF included,
+/// parsed by the core under the policy of the agreement's side; `false` after
+/// a report.
 ///
 /// # Safety
 /// `ctx` is an initialized context; `node` a live element.
@@ -464,19 +465,30 @@ unsafe fn read_method(
         let Some((pinned, side)) = scope(object, ctx, here) else {
             return false;
         };
-        match parse_method(node, pinned.of(side)) {
-            Ok(method) => {
+        let read = parse_method(node, pinned.of(side))
+            .map_err(|error| (errors::R_INVALID_TRANSFORM, error))
+            .and_then(|method| {
+                digest_klass(&method)
+                    .map(|digest| (method, digest))
+                    .map_err(|error| (errors::R_INVALID_ALGORITHM, error))
+            });
+        match read {
+            Ok((method, digest)) => {
+                if !admits_extra(ctx, [digest, std::ptr::null()].as_ptr(), node_read) {
+                    errors::internal(here, std::ptr::null(), c"xmlSecTransformNodeRead");
+                    return false;
+                }
                 kam.default_width = default_width(&method);
                 kam.method = Some((method, side));
                 kam.method_node = node;
                 true
             }
-            Err(error) => {
+            Err((reason, error)) => {
                 errors::report(
                     node_read,
                     std::ptr::null(),
                     std::ptr::null(),
-                    errors::R_INVALID_TRANSFORM,
+                    reason,
                     &error,
                 );
                 errors::internal(here, std::ptr::null(), c"xmlSecTransformNodeRead");

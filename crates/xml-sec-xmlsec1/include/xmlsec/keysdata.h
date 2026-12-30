@@ -714,6 +714,7 @@ XMLSEC_EXPORT const xmlChar* xmlSecKeyDataIdGetName(xmlSecKeyDataId klass);
 XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataIdsFindByName(const xmlChar* name, xmlSecKeyDataUsage usage);
 XMLSEC_EXPORT xmlSecKeyDataId* xmlSecKeyDataIdsGetAllEnabled(void);
 XMLSEC_EXPORT xmlSecKeyDataId* xmlSecKeyDataIdsGetAllRegistered(void);
+XMLSEC_EXPORT int xmlSecKeyDataIdsIsEnabled(xmlSecKeyDataId id);
 XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataKeyInfoReferenceGetKlass(void);
 XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataNameGetKlass(void);
 XMLSEC_EXPORT xmlSecKeyDataId xmlSecKeyDataRetrievalMethodGetKlass(void);

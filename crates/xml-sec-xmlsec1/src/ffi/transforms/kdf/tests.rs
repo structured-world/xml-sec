@@ -27,6 +27,123 @@ const PBKDF2_ONE_ITERATION: &str = "<KeyDerivationMethod \
 
 const SECRET: &[u8] = b"the master key";
 
+/// Fills the registries once, as a program does: a derivation resolves its
+/// digest or PRF among the registered klasses.
+fn start_up() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    // SAFETY: the process's first calls; each test runs in its own.
+    STARTED.call_once(|| unsafe {
+        assert_eq!(crate::ffi::library::xmlSecInit(), 0);
+        assert_eq!(
+            crate::ffi::crypto::xmlSecCryptoDLLoadLibrary(std::ptr::null()),
+            0
+        );
+        assert_eq!(crate::ffi::crypto::xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(crate::ffi::crypto::xmlSecCryptoInit(), 0);
+    });
+}
+
+/// The error codes reported since the last [`reads`] began.
+static REPORTED: std::sync::Mutex<Vec<c_int>> = std::sync::Mutex::new(Vec::new());
+
+unsafe extern "C" fn record(
+    _file: *const std::ffi::c_char,
+    _line: c_int,
+    _func: *const std::ffi::c_char,
+    _object: *const std::ffi::c_char,
+    _subject: *const std::ffi::c_char,
+    reason: c_int,
+    _msg: *const std::ffi::c_char,
+) {
+    REPORTED.lock().expect("one thread").push(reason);
+}
+
+/// Whether the derivation `method` is read in a context that enables
+/// `klasses`, or in one that names none when empty; the first error reported
+/// otherwise.
+fn reads(method: &str, klasses: &[*const XmlSecTransformKlass]) -> Result<(), c_int> {
+    start_up();
+    REPORTED.lock().expect("one thread").clear();
+    // SAFETY: a document, a context and its transform, created and released
+    // here; the klasses are static.
+    let read = unsafe {
+        errors::xmlSecErrorsSetCallback(Some(record));
+        let doc = xml_sec_libxml2::ffi::tree::xsReadMemory(
+            method.as_ptr().cast(),
+            c_int::try_from(method.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let ctx = xmlSecTransformCtxCreate();
+        for klass in klasses {
+            assert_eq!(
+                crate::ffi::list::xmlSecPtrListAdd(
+                    &raw mut (*ctx).enabled_transforms,
+                    klass.cast_mut().cast(),
+                ),
+                0
+            );
+        }
+        let node = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc);
+        let read =
+            super::super::ctx::xmlSecTransformCtxNodeRead(ctx, node, USAGE_KEY_DERIVATION_METHOD);
+        xmlSecTransformCtxDestroy(ctx);
+        xml_sec_libxml2::ffi::tree::xsFreeDoc(doc);
+        !read.is_null()
+    };
+    if read {
+        return Ok(());
+    }
+    let reported = REPORTED.lock().expect("one thread");
+    Err(*reported.first().expect("a refusal is reported"))
+}
+
+#[test]
+fn a_derivation_over_a_disabled_digest_is_refused() {
+    // The digest of a ConcatKDF and the PRF of PBKDF2 and HKDF are
+    // algorithms the document uses too: libxmlsec1 refuses the method when
+    // one is disabled, and when no registered klass implements it.
+    use super::super::{digests, hmac};
+    let concat = |digest: &str| {
+        format!(
+            "<KeyDerivationMethod xmlns=\"http://www.w3.org/2009/xmlenc11#\" \
+             Algorithm=\"http://www.w3.org/2009/xmlenc11#ConcatKDF\"><ConcatKDFParams>\
+             <DigestMethod xmlns=\"http://www.w3.org/2000/09/xmldsig#\" Algorithm=\"{digest}\"/>\
+             </ConcatKDFParams></KeyDerivationMethod>"
+        )
+    };
+    let concat_sha1 = concat("http://www.w3.org/2000/09/xmldsig#sha1");
+    let concat_sha256 = concat("http://www.w3.org/2001/04/xmlenc#sha256");
+    let hkdf_sha256 = "<KeyDerivationMethod xmlns=\"http://www.w3.org/2009/xmlenc11#\" \
+         Algorithm=\"http://www.w3.org/2021/04/xmldsig-more#hkdf\">\
+         <HKDFParams xmlns=\"http://www.w3.org/2021/04/xmldsig-more#\">\
+         <PRF Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>\
+         </HKDFParams></KeyDerivationMethod>";
+    let disabled = Err(errors::R_TRANSFORM_DISABLED);
+
+    assert_eq!(reads(&concat_sha256, &[]), Ok(()));
+    assert_eq!(reads(PBKDF2_SHA256, &[]), Ok(()));
+    assert_eq!(reads(hkdf_sha256, &[]), Ok(()));
+    assert_eq!(reads(&concat_sha1, &[]), disabled, "SHA-1 is disabled");
+    assert_eq!(
+        reads(&concat("urn:unknown:digest"), &[]),
+        Err(errors::R_INVALID_ALGORITHM)
+    );
+
+    // A context's own list decides for the digest as for the method.
+    for (method, klass, digest) in [
+        (concat_sha1.as_str(), concat_kdf(), digests::sha1()),
+        (concat_sha256.as_str(), concat_kdf(), digests::sha256()),
+        (PBKDF2_SHA256, pbkdf2(), hmac::hmac_sha256()),
+        (hkdf_sha256, hkdf(), hmac::hmac_sha256()),
+    ] {
+        assert_eq!(reads(method, &[klass]), disabled);
+        assert_eq!(reads(method, &[klass, digest]), Ok(()));
+    }
+}
+
 /// The PBKDF2 key `PBKDF2_SHA256` names, computed by the provider itself.
 fn expected_pbkdf2() -> Vec<u8> {
     RUST_CRYPTO_PROVIDER
@@ -55,6 +172,7 @@ fn derive_with(
     secret: &[u8],
     prepare: impl FnOnce(*mut XmlSecTransformCtx, *mut XmlSecTransform),
 ) -> Option<(Vec<u8>, bool)> {
+    start_up();
     // SAFETY: a document, a key, a context and its transform, created and
     // released here.
     unsafe {
@@ -264,6 +382,7 @@ fn a_derivation_read_before_its_chain_runs_under_its_operation() {
 fn a_refused_allowance_ends_the_operation() {
     // The limit that refused a derivation is the operation's: the run
     // records it, so its later reads fail naming it.
+    start_up();
     let mut pinned = Pinned::current(here!("test")).expect("the library policy compiles");
     std::sync::Arc::make_mut(&mut pinned.decryption)
         .key_establishment
@@ -306,6 +425,7 @@ fn a_refused_allowance_ends_the_operation() {
 /// # Safety
 /// `ctx` is an initialized context.
 unsafe fn execute_once(ctx: *mut XmlSecTransformCtx, method: &str) -> c_int {
+    start_up();
     // SAFETY: by the caller's contract; a document, a key and a transform
     // created and released here.
     unsafe {

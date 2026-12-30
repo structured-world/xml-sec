@@ -310,10 +310,7 @@ static void key_data(void) {
             ? -1
             : 0);
     begin("find by a null href");
-    end(xmlSecKeyDataIdListFindByHref(xmlSecKeyDataIdsGet(), NULL, xmlSecKeyDataUsageAny) ==
-                NULL
-            ? -1
-            : 0);
+    end(xsTestDataByHref(NULL, xmlSecKeyDataUsageAny) == NULL ? -1 : 0);
     begin("store create without klass");
     end(xmlSecKeyDataStoreCreate(NULL) == NULL ? -1 : 0);
 

@@ -195,6 +195,39 @@ be accepted even when every cryptographic signature is valid.
   document. Here every node belongs to a document, an unlinked one included,
   and the handle of a freed node is refused, so the case cannot arise. Input
   from another document is refused in both.
+- The key-data and transform registries follow libxmlsec1 master. A program
+  written for 1.3 meets these differences: registering a second klass under a
+  name, algorithm identifier or element already taken fails; the list of klasses
+  a context enables selects among the registered ones, so a klass is registered
+  before it is put there; a klass registered with
+  `xmlSecKeyDataIdsRegisterDisabled` or `xmlSecTransformIdsRegisterDisabled`
+  works only in a context that enables it; and a `RetrievalMethod` whose `Type`
+  names no enabled klass is refused, whatever the flags. A program that calls
+  `xmlSecInit` has both registries filled. The debug dumps keep the release's
+  text for an empty list, `all`.
+- As in libxmlsec1 master, the crypto library registers these transforms
+  disabled: `camellia128-cbc`, `camellia192-cbc`, `camellia256-cbc`,
+  `chacha20`, `dsa-sha1`, `dsa-sha256`, `ecdsa-ripemd160`, `ecdsa-sha1`,
+  `ecdsa-sha224`, `ecdsa-sha3-224`, `hmac-md5`, `hmac-ripemd160`, `hmac-sha1`,
+  `hmac-sha224`, `kw-tripledes`, `md5`, `ripemd160`, `rsa-1_5`, `rsa-md5`,
+  `rsa-pss-sha1`, `rsa-pss-sha224`, `rsa-pss-sha3-224`, `rsa-ripemd160`,
+  `rsa-sha1`, `rsa-sha224`, `sha1`, `sha224`, `sha3-224`, `tripledes-cbc`,
+  `x25519` and `x448`. Reading a document that uses one fails with
+  `XMLSEC_ERRORS_R_TRANSFORM_DISABLED`, where 1.3.14 processes it. RSA-OAEP
+  uses its digest and its mask generation digest too: both are SHA-1 when the
+  document names none, so such a document needs `sha1` enabled. A key
+  derivation, in a `DerivedKey` or an `AgreementMethod`, uses the digest of
+  its ConcatKDF or the HMAC of its PBKDF2 or HKDF the same way. A program
+  that needs one enables it for the whole process, with
+  `xmlSecTransformIdsRegister` after `xmlSecCryptoInit`, or for one context,
+  with a function such as `xmlSecDSigCtxEnableSignatureTransform`. The list of
+  a context replaces the enabled ones of the process, so it names every
+  transform the document uses, canonicalization included. Enabling a klass
+  admits nothing the operation's policy refuses.
+- A same-document `URI` written as a bare name (`#id`) needs no enabled
+  XPointer transform; one written as `#xpointer(...)` or `#xmlns(...)` does,
+  except `#xpointer(/)`: it selects the whole document without a transform, so
+  a context that leaves XPointer out still accepts it, as in libxmlsec1.
 - A signature is made and checked by the Rust core, not by running the
   transform contexts of the C library. After `xmlSecDSigCtxSign` or
   `xmlSecDSigCtxVerify`, the `transformCtx` of the signature context and of its

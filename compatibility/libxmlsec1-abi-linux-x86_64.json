@@ -1578,85 +1578,6 @@
       }
     },
     {
-      "name": "xmlSecEnabledKeyDataAdd",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
-      }
-    },
-    {
-      "name": "xmlSecEnabledKeyDataClear",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
-      }
-    },
-    {
-      "name": "xmlSecEnabledKeyDataCopy",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
-      }
-    },
-    {
-      "name": "xmlSecEnabledKeyDataCreate",
-      "only_in": "master",
-      "returns": {
-        "kind": "owned",
-        "release": "xmlSecEnabledKeyDataDestroy"
-      }
-    },
-    {
-      "name": "xmlSecEnabledKeyDataDestroy",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
-      }
-    },
-    {
-      "name": "xmlSecEnabledKeyDataFinalize",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
-      }
-    },
-    {
-      "name": "xmlSecEnabledKeyDataFindByHref",
-      "only_in": "master",
-      "returns": {
-        "kind": "static"
-      }
-    },
-    {
-      "name": "xmlSecEnabledKeyDataFindByNode",
-      "only_in": "master",
-      "returns": {
-        "kind": "static"
-      }
-    },
-    {
-      "name": "xmlSecEnabledKeyDataGetList",
-      "only_in": "master",
-      "returns": {
-        "kind": "borrowed",
-        "owner": "list"
-      }
-    },
-    {
-      "name": "xmlSecEnabledKeyDataInitialize",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
-      }
-    },
-    {
-      "name": "xmlSecEnabledKeyDataIsEmpty",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
-      }
-    },
-    {
       "name": "xmlSecEncCtxAgreementMethodGenerate",
       "returns": {
         "kind": "owned",
@@ -2647,6 +2568,13 @@
       }
     },
     {
+      "name": "xmlSecKeyDataIdsFindByHref",
+      "only_in": "master",
+      "returns": {
+        "kind": "static"
+      }
+    },
+    {
       "name": "xmlSecKeyDataIdsFindByName",
       "only_in": "master",
       "returns": {
@@ -2654,14 +2582,7 @@
       }
     },
     {
-      "name": "xmlSecKeyDataIdsFindEnabledByHref",
-      "only_in": "master",
-      "returns": {
-        "kind": "static"
-      }
-    },
-    {
-      "name": "xmlSecKeyDataIdsFindEnabledByNode",
+      "name": "xmlSecKeyDataIdsFindByNode",
       "only_in": "master",
       "returns": {
         "kind": "static"
@@ -2697,6 +2618,13 @@
     },
     {
       "name": "xmlSecKeyDataIdsInit",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecKeyDataIdsIsEnabled",
+      "only_in": "master",
       "returns": {
         "kind": "value"
       }
@@ -3021,7 +2949,21 @@
       }
     },
     {
+      "name": "xmlSecKeyInfoCtxAddEncCtxEnabledTransform",
+      "only_in": "master",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
       "name": "xmlSecKeyInfoCtxClearEnabledKeyData",
+      "only_in": "master",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecKeyInfoCtxClearEncCtxEnabledTransforms",
       "only_in": "master",
       "returns": {
         "kind": "value"
@@ -3121,6 +3063,14 @@
       "returns": {
         "kind": "borrowed",
         "owner": "keyInfoCtx"
+      }
+    },
+    {
+      "name": "xmlSecKeyInfoCtxGetEncCtxEnabledTransforms",
+      "only_in": "master",
+      "returns": {
+        "kind": "owned",
+        "release": "xmlFree"
       }
     },
     {
@@ -5388,6 +5338,13 @@
       }
     },
     {
+      "name": "xmlSecPtrHashSetAppend",
+      "only_in": "master",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
       "name": "xmlSecPtrHashSetClear",
       "only_in": "master",
       "returns": {
@@ -6343,6 +6300,18 @@
       }
     },
     {
+      "name": "xmlSecTransformConcatKdfParamsGetExtraAlgorithms",
+      "only_in": "master",
+      "outputs": {
+        "digestId": {
+          "kind": "static"
+        }
+      },
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
       "name": "xmlSecTransformConcatKdfParamsGetFixedInfo",
       "returns": {
         "kind": "value"
@@ -6474,13 +6443,6 @@
       "returns": {
         "kind": "owned",
         "release": "xmlFree"
-      }
-    },
-    {
-      "name": "xmlSecTransformCtxEnabledTransformsIsEnabled",
-      "only_in": "master",
-      "returns": {
-        "kind": "value"
       }
     },
     {
@@ -6683,6 +6645,13 @@
     },
     {
       "name": "xmlSecTransformCtxInitialize",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecTransformCtxIsTransformEnabled",
+      "only_in": "master",
       "returns": {
         "kind": "value"
       }
@@ -7037,6 +7006,14 @@
       }
     },
     {
+      "name": "xmlSecTransformGetExtraAlgorithms",
+      "only_in": "master",
+      "returns": {
+        "kind": "borrowed",
+        "owner": "transform"
+      }
+    },
+    {
       "name": "xmlSecTransformGetFlags",
       "only_in": "master",
       "returns": {
@@ -7139,6 +7116,18 @@
     },
     {
       "name": "xmlSecTransformHkdfParamsFinalize",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecTransformHkdfParamsGetExtraAlgorithms",
+      "only_in": "master",
+      "outputs": {
+        "prfId": {
+          "kind": "static"
+        }
+      },
       "returns": {
         "kind": "value"
       }
@@ -7298,6 +7287,14 @@
       }
     },
     {
+      "name": "xmlSecTransformIdsGetEnabled",
+      "only_in": "master",
+      "returns": {
+        "kind": "owned",
+        "release": "xmlFree"
+      }
+    },
+    {
       "name": "xmlSecTransformIdsGetRegistered",
       "only_in": "master",
       "returns": {
@@ -7312,6 +7309,13 @@
       }
     },
     {
+      "name": "xmlSecTransformIdsIsEnabled",
+      "only_in": "master",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
       "name": "xmlSecTransformIdsRegister",
       "returns": {
         "kind": "value"
@@ -7319,6 +7323,13 @@
     },
     {
       "name": "xmlSecTransformIdsRegisterDefault",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecTransformIdsRegisterDisabled",
+      "only_in": "master",
       "returns": {
         "kind": "value"
       }
@@ -7565,6 +7576,13 @@
       }
     },
     {
+      "name": "xmlSecTransformMgf1HrefGetDigestHref",
+      "only_in": "master",
+      "returns": {
+        "kind": "static"
+      }
+    },
+    {
       "name": "xmlSecTransformNodeRead",
       "returns": {
         "kind": "owned",
@@ -7594,6 +7612,18 @@
     },
     {
       "name": "xmlSecTransformPbkdf2ParamsFinalize",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecTransformPbkdf2ParamsGetExtraAlgorithms",
+      "only_in": "master",
+      "outputs": {
+        "prfId": {
+          "kind": "static"
+        }
+      },
       "returns": {
         "kind": "value"
       }
@@ -7696,6 +7726,21 @@
     },
     {
       "name": "xmlSecTransformRsaOaepParamsFinalize",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecTransformRsaOaepParamsGetExtraAlgorithms",
+      "only_in": "master",
+      "outputs": {
+        "digestId": {
+          "kind": "static"
+        },
+        "mgf1Id": {
+          "kind": "static"
+        }
+      },
       "returns": {
         "kind": "value"
       }
@@ -9566,72 +9611,6 @@
           "declaration": "internal-export",
           "kind": "function",
           "name": "xmlSecDepthFirstTreeWalk",
-          "only_in": "master"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecEnabledKeyDataAdd",
-          "only_in": "master"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecEnabledKeyDataClear",
-          "only_in": "master"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecEnabledKeyDataCopy",
-          "only_in": "master"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecEnabledKeyDataCreate",
-          "only_in": "master"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecEnabledKeyDataDestroy",
-          "only_in": "master"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecEnabledKeyDataFinalize",
-          "only_in": "master"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecEnabledKeyDataFindByHref",
-          "only_in": "master"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecEnabledKeyDataFindByNode",
-          "only_in": "master"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecEnabledKeyDataGetList",
-          "only_in": "master"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecEnabledKeyDataInitialize",
-          "only_in": "master"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecEnabledKeyDataIsEmpty",
           "only_in": "master"
         },
         {
@@ -11568,6 +11547,12 @@
           "only_in": "master"
         },
         {
+          "declaration": "internal-export",
+          "kind": "function",
+          "name": "xmlSecKeyDataIdsFindByHref",
+          "only_in": "master"
+        },
+        {
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecKeyDataIdsFindByName",
@@ -11576,13 +11561,7 @@
         {
           "declaration": "internal-export",
           "kind": "function",
-          "name": "xmlSecKeyDataIdsFindEnabledByHref",
-          "only_in": "master"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecKeyDataIdsFindEnabledByNode",
+          "name": "xmlSecKeyDataIdsFindByNode",
           "only_in": "master"
         },
         {
@@ -11631,6 +11610,12 @@
           "declaration": "internal-export",
           "kind": "function",
           "name": "xmlSecKeyDataIdsInit",
+          "only_in": "master"
+        },
+        {
+          "declaration": "export-function",
+          "kind": "function",
+          "name": "xmlSecKeyDataIdsIsEnabled",
           "only_in": "master"
         },
         {
@@ -11944,7 +11929,19 @@
         {
           "declaration": "export-function",
           "kind": "function",
+          "name": "xmlSecKeyInfoCtxAddEncCtxEnabledTransform",
+          "only_in": "master"
+        },
+        {
+          "declaration": "export-function",
+          "kind": "function",
           "name": "xmlSecKeyInfoCtxClearEnabledKeyData",
+          "only_in": "master"
+        },
+        {
+          "declaration": "export-function",
+          "kind": "function",
+          "name": "xmlSecKeyInfoCtxClearEncCtxEnabledTransforms",
           "only_in": "master"
         },
         {
@@ -12036,6 +12033,12 @@
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecKeyInfoCtxGetEncCtx",
+          "only_in": "master"
+        },
+        {
+          "declaration": "export-function",
+          "kind": "function",
+          "name": "xmlSecKeyInfoCtxGetEncCtxEnabledTransforms",
           "only_in": "master"
         },
         {
@@ -14761,6 +14764,12 @@
         {
           "declaration": "internal-export",
           "kind": "function",
+          "name": "xmlSecPtrHashSetAppend",
+          "only_in": "master"
+        },
+        {
+          "declaration": "internal-export",
+          "kind": "function",
           "name": "xmlSecPtrHashSetClear",
           "only_in": "master"
         },
@@ -15872,6 +15881,12 @@
         {
           "declaration": "internal-export",
           "kind": "function",
+          "name": "xmlSecTransformConcatKdfParamsGetExtraAlgorithms",
+          "only_in": "master"
+        },
+        {
+          "declaration": "internal-export",
+          "kind": "function",
           "name": "xmlSecTransformConcatKdfParamsGetFixedInfo"
         },
         {
@@ -16031,12 +16046,6 @@
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecTransformCtxEnabledTransformsGetAll",
-          "only_in": "master"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecTransformCtxEnabledTransformsIsEnabled",
           "only_in": "master"
         },
         {
@@ -16221,6 +16230,12 @@
           "declaration": "internal-export",
           "kind": "function",
           "name": "xmlSecTransformCtxInitialize",
+          "only_in": "master"
+        },
+        {
+          "declaration": "internal-export",
+          "kind": "function",
+          "name": "xmlSecTransformCtxIsTransformEnabled",
           "only_in": "master"
         },
         {
@@ -16613,6 +16628,12 @@
           "only_in": "master"
         },
         {
+          "declaration": "internal-export",
+          "kind": "function",
+          "name": "xmlSecTransformGetExtraAlgorithms",
+          "only_in": "master"
+        },
+        {
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecTransformGetFlags",
@@ -16699,6 +16720,12 @@
           "declaration": "internal-export",
           "kind": "function",
           "name": "xmlSecTransformHkdfParamsFinalize"
+        },
+        {
+          "declaration": "internal-export",
+          "kind": "function",
+          "name": "xmlSecTransformHkdfParamsGetExtraAlgorithms",
+          "only_in": "master"
         },
         {
           "declaration": "internal-export",
@@ -16881,6 +16908,12 @@
         {
           "declaration": "export-function",
           "kind": "function",
+          "name": "xmlSecTransformIdsGetEnabled",
+          "only_in": "master"
+        },
+        {
+          "declaration": "export-function",
+          "kind": "function",
           "name": "xmlSecTransformIdsGetRegistered",
           "only_in": "master"
         },
@@ -16899,6 +16932,12 @@
         {
           "declaration": "export-function",
           "kind": "function",
+          "name": "xmlSecTransformIdsIsEnabled",
+          "only_in": "master"
+        },
+        {
+          "declaration": "export-function",
+          "kind": "function",
           "name": "xmlSecTransformIdsRegister",
           "only_in": "release"
         },
@@ -16918,6 +16957,12 @@
           "declaration": "internal-export",
           "kind": "function",
           "name": "xmlSecTransformIdsRegisterDefault",
+          "only_in": "master"
+        },
+        {
+          "declaration": "export-function",
+          "kind": "function",
+          "name": "xmlSecTransformIdsRegisterDisabled",
           "only_in": "master"
         },
         {
@@ -17156,6 +17201,12 @@
           "only_in": "master"
         },
         {
+          "declaration": "internal-export",
+          "kind": "function",
+          "name": "xmlSecTransformMgf1HrefGetDigestHref",
+          "only_in": "master"
+        },
+        {
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecTransformNodeRead",
@@ -17188,6 +17239,12 @@
           "declaration": "internal-export",
           "kind": "function",
           "name": "xmlSecTransformPbkdf2ParamsFinalize"
+        },
+        {
+          "declaration": "internal-export",
+          "kind": "function",
+          "name": "xmlSecTransformPbkdf2ParamsGetExtraAlgorithms",
+          "only_in": "master"
         },
         {
           "declaration": "internal-export",
@@ -17314,6 +17371,12 @@
           "declaration": "internal-export",
           "kind": "function",
           "name": "xmlSecTransformRsaOaepParamsFinalize"
+        },
+        {
+          "declaration": "internal-export",
+          "kind": "function",
+          "name": "xmlSecTransformRsaOaepParamsGetExtraAlgorithms",
+          "only_in": "master"
         },
         {
           "declaration": "internal-export",
@@ -18001,6 +18064,11 @@
           "declaration": "backend-api",
           "kind": "function",
           "name": "xmlSecOpenSSLGetDefaultTrustedCertsFolder"
+        },
+        {
+          "kind": "function",
+          "name": "xmlSecOpenSSLGetDigest",
+          "only_in": "master"
         },
         {
           "declaration": "backend-api",

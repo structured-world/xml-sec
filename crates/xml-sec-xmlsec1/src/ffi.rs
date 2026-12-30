@@ -27,6 +27,7 @@ pub(crate) mod mlkemkeys;
 pub(crate) mod nodeset;
 pub(crate) mod parser;
 pub(crate) mod policy;
+pub(crate) mod registry;
 pub(crate) mod resources;
 pub(crate) mod sigkeys;
 pub(crate) mod strings;

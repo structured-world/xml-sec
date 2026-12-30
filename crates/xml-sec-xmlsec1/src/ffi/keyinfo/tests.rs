@@ -13,7 +13,8 @@ use crate::ffi::keys::{
 };
 use crate::ffi::keysdata::{
     xmlSecKeyDataBinaryValueSetBuffer, xmlSecKeyDataCreate, xmlSecKeyDataIdsInit,
-    xmlSecKeyDataValueGetKlass, xmlSecKeyDataXmlRead, xmlSecKeyDataXmlWrite,
+    xmlSecKeyDataIdsRegister, xmlSecKeyDataValueGetKlass, xmlSecKeyDataXmlRead,
+    xmlSecKeyDataXmlWrite,
 };
 use crate::ffi::keysmngr::{
     xmlSecKeyStoreCreate, xmlSecKeysMngrAdoptKeysStore, xmlSecKeysMngrCreate,
@@ -22,6 +23,7 @@ use crate::ffi::keysmngr::{
 };
 use crate::ffi::list::xmlSecPtrListAdd;
 use crate::ffi::policy;
+use crate::ffi::registry::tests::{enable, start};
 use crate::ffi::tests::own_process;
 use crate::ffi::transforms::io::{xmlSecIOInit, xmlSecIORegisterCallbacks, xmlSecIOShutdown};
 use crate::ffi::tree::{XmlDoc, nodes};
@@ -73,6 +75,7 @@ unsafe fn read_reported(
     xml: &str,
     ctx: *mut super::XmlSecKeyInfoCtx,
 ) -> (std::ffi::c_int, Vec<std::ffi::c_int>) {
+    start();
     let doc = parse(xml);
     // SAFETY: the callback has the callback's signature; the key and the
     // document are released here.
@@ -97,13 +100,11 @@ fn a_retrieval_method_reaches_only_the_uri_classes_policy_admits_for_keys() {
     unsafe {
         assert_eq!(xmlSecKeyDataIdsInit(), 0);
         let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
-        let enabled = &raw mut (*ctx).enabled_key_data;
-        let retrieval = crate::ffi::keysdata::xmlSecKeyDataRetrievalMethodGetKlass();
-        assert_eq!(xmlSecPtrListAdd(enabled, retrieval.cast_mut().cast()), 0);
-        assert_eq!(
-            xmlSecPtrListAdd(enabled, asymkeys::rsa().cast_mut().cast()),
-            0
+        enable(
+            ctx,
+            crate::ffi::keysdata::xmlSecKeyDataRetrievalMethodGetKlass(),
         );
+        enable(ctx, asymkeys::rsa());
         let (read, reasons) = read_reported(
             "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><RetrievalMethod \
              URI=\"http://example.com/key\" \
@@ -144,13 +145,11 @@ fn an_encryption_reaches_only_the_uri_classes_its_policy_admits_for_keys() {
             (*ctx).operation = crate::ffi::transforms::OPERATION_ENCRYPT;
             // The context's own setting opens every class; the policy decides.
             (*ctx).retrieval_method_ctx.enabled_uris = 0xFFFF;
-            let enabled = &raw mut (*ctx).enabled_key_data;
-            let retrieval = crate::ffi::keysdata::xmlSecKeyDataRetrievalMethodGetKlass();
-            assert_eq!(xmlSecPtrListAdd(enabled, retrieval.cast_mut().cast()), 0);
-            assert_eq!(
-                xmlSecPtrListAdd(enabled, asymkeys::rsa().cast_mut().cast()),
-                0
+            enable(
+                ctx,
+                crate::ffi::keysdata::xmlSecKeyDataRetrievalMethodGetKlass(),
             );
+            enable(ctx, asymkeys::rsa());
             let (_, reasons) = read_reported(xml, ctx);
             assert_eq!(
                 reasons.first() == Some(&errors::R_INVALID_URI_TYPE),
@@ -173,12 +172,11 @@ fn an_empty_reference_uri_reaches_the_core() {
     unsafe {
         assert_eq!(xmlSecKeyDataIdsInit(), 0);
         let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
-        let enabled = &raw mut (*ctx).enabled_key_data;
         for klass in [
             crate::ffi::keysdata::xmlSecKeyDataRetrievalMethodGetKlass(),
             crate::ffi::keysdata::xmlSecKeyDataKeyInfoReferenceGetKlass(),
         ] {
-            assert_eq!(xmlSecPtrListAdd(enabled, klass.cast_mut().cast()), 0);
+            enable(ctx, klass);
         }
         for name in ["RetrievalMethod", "dsig11:KeyInfoReference"] {
             let reasons = |attributes: &str| {
@@ -296,12 +294,11 @@ fn the_xml_check_of_a_binary_retrieval_parses_within_the_reads_allowance() {
     unsafe {
         assert_eq!(xmlSecKeyDataIdsInit(), 0);
         let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
-        let enabled = &raw mut (*ctx).enabled_key_data;
         for klass in [
             crate::ffi::keysdata::xmlSecKeyDataRetrievalMethodGetKlass(),
             crate::ffi::x509::data::raw_x509_cert(),
         ] {
-            assert_eq!(xmlSecPtrListAdd(enabled, klass.cast_mut().cast()), 0);
+            enable(ctx, klass);
         }
         let (read, reasons) = read_reported(xml, ctx);
         assert_eq!(read, -1);
@@ -338,12 +335,11 @@ fn a_binary_retrieval_type_refuses_an_xml_element() {
         ] {
             let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
             (*ctx).flags = flags;
-            let enabled = &raw mut (*ctx).enabled_key_data;
             for klass in [
                 crate::ffi::keysdata::xmlSecKeyDataRetrievalMethodGetKlass(),
                 crate::ffi::x509::data::raw_x509_cert(),
             ] {
-                assert_eq!(xmlSecPtrListAdd(enabled, klass.cast_mut().cast()), 0);
+                enable(ctx, klass);
             }
             let (read, reasons) = read_reported(xml, ctx);
             assert_eq!(read, -1, "flags {flags:#x}: {reasons:?}");
@@ -637,9 +633,7 @@ unsafe fn x509_context(
     // SAFETY: by the caller's contract.
     unsafe {
         let ctx = xmlSecKeyInfoCtxCreate(mngr);
-        let enabled = &raw mut (*ctx).enabled_key_data;
-        let klass = crate::ffi::x509::x509_data();
-        assert_eq!(xmlSecPtrListAdd(enabled, klass.cast_mut().cast()), 0);
+        enable(ctx, crate::ffi::x509::x509_data());
         ctx
     }
 }
@@ -1172,6 +1166,7 @@ fn a_retrieval_of_skipped_x509_data_is_passed_over_before_it_is_followed() {
     // SAFETY: a context created and destroyed here.
     unsafe {
         assert_eq!(xmlSecKeyDataIdsInit(), 0);
+        assert_eq!(xmlSecKeyDataIdsRegister(crate::ffi::x509::x509_data()), 0);
         let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
         policy::republish(
             |verification| verification.key_sources.set_skip_disabled(true),
@@ -1598,11 +1593,7 @@ fn every_key_value_read_is_a_candidate_of_the_read() {
         let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
         (*ctx).key_req.key_id = asymkeys::rsa().cast();
         (*ctx).flags |= super::FLAGS_DONT_STOP_ON_KEY_FOUND;
-        let enabled = &raw mut (*ctx).enabled_key_data;
-        assert_eq!(
-            xmlSecPtrListAdd(enabled, asymkeys::der_encoded_key_value().cast_mut().cast()),
-            0
-        );
+        enable(ctx, asymkeys::der_encoded_key_value());
         policy::republish(
             |verification| verification.resources.max_key_candidates = 3,
             |_| {},

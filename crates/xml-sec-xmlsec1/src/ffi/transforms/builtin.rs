@@ -85,13 +85,15 @@ pub(crate) const fn klass(
         push_xml: None,
         pop_xml: None,
         execute: None,
-        reserved0: std::ptr::null_mut(),
+        get_extra_algorithms: None,
         reserved1: std::ptr::null_mut(),
     }
 }
 
-/// libxmlsec1's own transform klasses in its registration order.
-pub(crate) fn defaults() -> [*const XmlSecTransformKlass; 14] {
+/// libxmlsec1's own transform klasses in its registration order. The
+/// `Visa3D` one has no identifier: no document names it, and a context asks
+/// for it by a flag.
+pub(crate) fn defaults() -> [*const XmlSecTransformKlass; 15] {
     [
         base64(),
         &raw const ENVELOPED,
@@ -105,6 +107,7 @@ pub(crate) fn defaults() -> [*const XmlSecTransformKlass; 14] {
         xpath::xpath2(),
         xpath::xpointer(),
         xpath::xpointer_legacy(),
+        xpath::visa3d_hack(),
         relationship::relationship(),
         xslt::xslt(),
     ]
