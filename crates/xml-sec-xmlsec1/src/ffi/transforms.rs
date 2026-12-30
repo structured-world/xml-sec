@@ -784,18 +784,33 @@ pub(crate) unsafe extern "C" fn xmlSecTransformIdsRegister(
             if !registrable(id, here) || !add_registered(id, here) {
                 return -1;
             }
-            let disabled = DISABLED_TRANSFORM_IDS.get();
-            if let Some(pos) = registry::items(disabled)
-                .iter()
-                .position(|held| *held == id)
-                && xmlSecPtrListRemove(disabled, pos) < 0
-            {
-                errors::internal(here, (*id).name.cast(), c"xmlSecPtrListRemove");
+            if !unmark_disabled(id, here) {
                 return -1;
             }
         }
         0
     })
+}
+
+/// Takes `id` out of the disabled klasses, if it is among them.
+///
+/// # Safety
+/// `id` is a klass; the registry is not read concurrently.
+unsafe fn unmark_disabled(id: *const XmlSecTransformKlass, here: errors::Here) -> bool {
+    let disabled = DISABLED_TRANSFORM_IDS.get();
+    // SAFETY: by the caller's contract; the registry has a fixed address.
+    unsafe {
+        let position = registry::items(disabled)
+            .iter()
+            .position(|held| *held == id);
+        if let Some(position) = position
+            && xmlSecPtrListRemove(disabled, position) < 0
+        {
+            errors::internal(here, (*id).name.cast(), c"xmlSecPtrListRemove");
+            return false;
+        }
+    }
+    true
 }
 
 /// `xmlSecTransformIdsRegisterDisabled`: registers `id` without enabling it: a
@@ -830,9 +845,12 @@ pub(crate) unsafe extern "C" fn xmlSecTransformIdsRegisterDisabled(
             if !add_registered(id, here) {
                 // The registry does not hold the refused klass, so its caller
                 // may release it: a mark left behind would disable whatever
-                // klass takes its address or its caller lists later.
-                if marked && xmlSecPtrListRemove(disabled, (*disabled).used - 1) < 0 {
-                    errors::internal(here, (*id).name.cast(), c"xmlSecPtrListRemove");
+                // klass takes its address or its caller lists later. The
+                // refusal's report may have marked other klasses since, so
+                // the mark is found again. A failure to take it is reported
+                // and the registration has failed either way.
+                if marked {
+                    unmark_disabled(id, here);
                 }
                 return -1;
             }

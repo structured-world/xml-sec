@@ -6,6 +6,7 @@
 
 use std::ffi::{CStr, c_char, c_int};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::ffi::accessors::{
     xmlSecKeyDataIdsGetAllEnabled, xmlSecKeyDataIdsGetAllRegistered,
@@ -57,6 +58,26 @@ unsafe extern "C" fn record(
         reason,
         text(message),
     ));
+}
+
+/// The klass [`register_disabled`] registers at its first report.
+static REGISTERED_BY_REPORT: AtomicPtr<XmlSecTransformKlass> = AtomicPtr::new(std::ptr::null_mut());
+
+/// A report callback that registers a klass of its own as disabled.
+unsafe extern "C" fn register_disabled(
+    _file: *const c_char,
+    _line: c_int,
+    _func: *const c_char,
+    _object: *const c_char,
+    _subject: *const c_char,
+    _reason: c_int,
+    _message: *const c_char,
+) {
+    let klass = REGISTERED_BY_REPORT.swap(std::ptr::null_mut(), Ordering::AcqRel);
+    if !klass.is_null() {
+        // SAFETY: the test leaked the klass.
+        assert_eq!(unsafe { xmlSecTransformIdsRegisterDisabled(klass) }, 0);
+    }
 }
 
 /// The reports made since the last call, in the form the tests write them.
@@ -265,6 +286,21 @@ fn a_transform_with_a_taken_text_is_refused() {
             assert_eq!(xmlSecPtrListRemove(ids, size), 0);
         }
         assert_eq!(xmlSecPtrListGetSize(xmlSecTransformIdsGet()), size);
+        // The report of a refusal may register another klass disabled: the
+        // refusal takes back the refused klass's mark, not the newest one.
+        let refused = transform(c"other", href);
+        let fresh = Box::leak(Box::new(transform(c"fresh", std::ptr::null())));
+        REGISTERED_BY_REPORT.store(&raw mut *fresh, Ordering::Release);
+        xmlSecErrorsSetCallback(Some(register_disabled as ErrorsCallback));
+        assert_eq!(xmlSecTransformIdsRegisterDisabled(&raw const refused), -1);
+        xmlSecErrorsSetCallback(Some(record as ErrorsCallback));
+        assert_eq!(xmlSecPtrListGetSize(xmlSecTransformIdsGet()), size + 1);
+        assert_eq!(xmlSecTransformIdsIsEnabled(&raw const *fresh), 0);
+        let ids = xmlSecTransformIdsGet();
+        let listed = (&raw const refused).cast_mut().cast();
+        assert_eq!(xmlSecPtrListAdd(ids, listed), 0);
+        assert_eq!(xmlSecTransformIdsIsEnabled(&raw const refused), 1);
+        assert_eq!(xmlSecPtrListRemove(ids, size + 1), 0);
         // Two klasses without an identifier do not share one.
         for name in [c"first", c"second"] {
             let klass = Box::leak(Box::new(transform(name, std::ptr::null())));
