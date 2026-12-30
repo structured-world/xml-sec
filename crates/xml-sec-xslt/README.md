@@ -6,6 +6,10 @@ documents. The caller states what each compilation and each transformation may
 consume, and supplies every external resource: the engine reads no file, opens
 no connection and looks at no environment variable or global registry.
 
+```sh
+cargo add xml-sec-xslt
+```
+
 ```rust
 use std::sync::Arc;
 use xml_sec_xslt::{

@@ -9,7 +9,7 @@ changelog_update = true
 # release-plz defines `package` only when one package is released and `version`
 # whenever all released packages share one version, which the shared group
 # below guarantees; a joint release is therefore titled by its version alone.
-pr_name = "chore(release): {% if package %}{{ package }} {% endif %}{% if version %}v{{ version }}{% else %}xml-sec and xml-sec-xades{% endif %}"
+pr_name = "chore(release): {% if package %}{{ package }} {% endif %}{% if version %}v{{ version }}{% else %}xml-sec, xml-sec-xades and xml-sec-xslt{% endif %}"
 publish = false
 release_always = false
 release_commits = "^(feat|fix|perf|refactor|docs)(\\([^)]+\\))?!?:"
@@ -25,15 +25,29 @@ git_tag_name = "v{{ version }}"
 
 [[package]]
 name = "xml-sec-xades"
-# The group is symmetric: a releasable adapter commit also releases a core
-# with unreleased commits. That keeps one version per joint release; a core
-# without unreleased commits stays where it is.
+# The group is symmetric: a releasable commit of any member releases them all,
+# at the highest next version among them.
 version_group = "xml"
 release = true
 git_release_enable = true
 git_release_latest = false
 git_tag_enable = true
 git_tag_name = "xml-sec-xades-v{{ version }}"
+
+[[package]]
+name = "xml-sec-xslt"
+# The engine's sources lie in the core's package, outside the engine's crate
+# directory, where release-plz looks for its commits. The group releases the
+# engine with every change to them, including one to the XPath engine or the
+# decoder alone, and at the core's breaking version. The changelog lists the
+# core's commits, because release-plz cannot tell which of them touch the engine.
+version_group = "xml"
+changelog_include = ["xml-sec"]
+release = true
+git_release_enable = true
+git_release_latest = false
+git_tag_enable = true
+git_tag_name = "xml-sec-xslt-v{{ version }}"
 
 [changelog]
 commit_parsers = [

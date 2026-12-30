@@ -1,7 +1,6 @@
 [package]
 name = "xml-sec-xslt"
 version = "0.1.1"
-publish = false
 edition = "2024"
 rust-version = "1.92"
 # The XPath engine and its document tree derive from the MIT-licensed SXD
@@ -16,8 +15,8 @@ categories = ["text-processing", "template-engine"]
 [lib]
 name = "xml_sec_xslt"
 # The sources are shared with xml-sec, which compiles them for its XSLT
-# transform. `xml-sec-tools xslt-package` copies them into a self-contained
-# package, where this file is src/lib.rs.
+# transform. `xml-sec-tools` copies them into a self-contained package, where
+# this file is src/lib.rs: `xslt-package` tests it, `publish-crate` uploads it.
 path = "../../src/xslt_crate.rs"
 
 [features]

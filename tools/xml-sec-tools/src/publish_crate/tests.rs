@@ -2,6 +2,7 @@ use super::{ATTEMPTS, execute, prepare, version};
 use crate::repo::{Run, Step};
 use serde_json::json;
 use std::os::unix::process::ExitStatusExt as _;
+use std::path::Path;
 use std::process::ExitStatus;
 
 /// A registry that shows the version from the `visible_from`-th lookup on.
@@ -29,7 +30,15 @@ fn exit(success: bool) -> ExitStatus {
 
 impl Run for Registry {
     fn status(&mut self, step: &Step) -> Result<ExitStatus, String> {
-        assert_eq!(step.args, ["publish", "-p", "xml-sec"]);
+        // The engine is uploaded from its staged package; the workspace crate
+        // of that name lacks the library.
+        match step.directory.as_deref() {
+            None => assert_eq!(step.args, ["publish", "-p", "xml-sec"]),
+            Some(directory) => {
+                assert_eq!(directory, Path::new("/staged"));
+                assert_eq!(step.args, ["publish"]);
+            }
+        }
         self.publishes += 1;
         Ok(exit(self.publish_succeeds))
     }
@@ -37,16 +46,19 @@ impl Run for Registry {
     fn stdout(&mut self, _: &Step) -> Result<(ExitStatus, String), String> {
         let metadata = json!({ "packages": [
             { "name": "xml-sec", "version": "0.3.0" },
-            { "name": "xml-sec-xades", "version": "0.1.1" }
+            { "name": "xml-sec-xades", "version": "0.1.1" },
+            { "name": "xml-sec-xslt", "version": "0.2.0" }
         ] });
         Ok((exit(true), metadata.to_string()))
     }
 
     fn combined(&mut self, step: &Step) -> Result<(ExitStatus, String), String> {
         // The lookup names the registry, so the workspace copy cannot answer it.
-        assert_eq!(
-            step.args,
-            ["info", "--registry", "crates-io", "xml-sec@0.3.0"]
+        assert_eq!(step.args[..3], ["info", "--registry", "crates-io"]);
+        assert!(
+            ["xml-sec@0.3.0", "xml-sec-xslt@0.2.0"].contains(&step.args[3].as_str()),
+            "{:?}",
+            step.args
         );
         self.lookups += 1;
         Ok((
@@ -61,7 +73,16 @@ fn release_tags_select_only_the_matching_manifest() {
     // Independent versions must not route an adapter tag to the core or vice versa.
     let mut registry = Registry::new(None, true);
     assert_eq!(prepare(&mut registry, "v0.3.0", || {}).unwrap(), "xml-sec");
-    for tag in ["v0.1.1", "xml-sec-xades-v0.3.0", "v0.3.0-rc.1", "other"] {
+    // The engine depends on no other package here, so it waits for none.
+    let engine = prepare(&mut registry, "xml-sec-xslt-v0.2.0", || {}).unwrap();
+    assert_eq!(engine, "xml-sec-xslt");
+    for tag in [
+        "v0.1.1",
+        "xml-sec-xades-v0.3.0",
+        "xml-sec-xslt-v0.3.0",
+        "v0.3.0-rc.1",
+        "other",
+    ] {
         assert!(prepare(&mut registry, tag, || {}).is_err(), "{tag}");
     }
     assert_eq!((registry.lookups, registry.publishes), (0, 0));
@@ -89,7 +110,7 @@ fn missing_core_stops_the_adapter_release() {
 fn an_already_published_version_is_never_uploaded_again() {
     // A rerun of the release after a successful upload does nothing.
     let mut registry = Registry::new(Some(1), true);
-    execute(&mut registry, "xml-sec", || {}).unwrap();
+    execute(&mut registry, "xml-sec", None, || {}).unwrap();
     assert_eq!(registry.publishes, 0);
 }
 
@@ -98,15 +119,24 @@ fn a_publish_succeeds_once_the_index_shows_it() {
     // Visibility, not the command alone, completes the release.
     let mut registry = Registry::new(Some(4), true);
     let mut waits = 0;
-    execute(&mut registry, "xml-sec", || waits += 1).unwrap();
+    execute(&mut registry, "xml-sec", None, || waits += 1).unwrap();
     assert_eq!((registry.publishes, waits), (1, 2));
+}
+
+#[test]
+fn the_engine_is_uploaded_from_its_staged_package() {
+    // The registry stand-in accepts only `cargo publish` in that directory.
+    let mut registry = Registry::new(Some(2), true);
+    let staged = Some(Path::new("/staged"));
+    execute(&mut registry, "xml-sec-xslt", staged, || {}).unwrap();
+    assert_eq!(registry.publishes, 1);
 }
 
 #[test]
 fn a_failed_command_with_an_accepted_upload_still_succeeds() {
     // crates.io may accept the upload before Cargo's index wait times out.
     let mut registry = Registry::new(Some(2), false);
-    execute(&mut registry, "xml-sec", || {}).unwrap();
+    execute(&mut registry, "xml-sec", None, || {}).unwrap();
     assert_eq!(registry.publishes, 1);
 }
 
@@ -115,7 +145,7 @@ fn a_version_that_never_appears_fails_after_every_attempt() {
     // A real publish failure is reported, not mistaken for a slow index.
     let mut registry = Registry::new(None, true);
     let mut waits = 0;
-    let failure = execute(&mut registry, "xml-sec", || waits += 1).unwrap_err();
+    let failure = execute(&mut registry, "xml-sec", None, || waits += 1).unwrap_err();
     assert_eq!(failure.message, "xml-sec 0.3.0 was not published");
     assert_eq!(waits, ATTEMPTS);
 }
@@ -127,7 +157,7 @@ fn only_a_workspace_package_has_a_version() {
     assert_eq!(version(&metadata, "xml-sec").as_deref(), Some("0.3.0"));
     assert_eq!(version(&metadata, "xml-sec-cli"), None);
     let mut registry = Registry::new(Some(1), true);
-    let failure = execute(&mut registry, "xml-sec-cli", || {}).unwrap_err();
+    let failure = execute(&mut registry, "xml-sec-cli", None, || {}).unwrap_err();
     assert_eq!(
         failure.message,
         "workspace package xml-sec-cli was not found"

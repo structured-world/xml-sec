@@ -89,7 +89,8 @@ pass. The lints and tests run again without default features, where the engine
 uses ordered lookup tables instead of hash tables, and the contract tests also run
 on the toolchain its `rust-version` names.
 The oracle corpus and the tests that read it stay in the repository. The command
-publishes nothing.
+publishes nothing: a release tagged `xml-sec-xslt-v<version>` does, with
+`publish-crate xml-sec-xslt`, which uploads a package staged the same way.
 
 ## Pedantic Lint
 

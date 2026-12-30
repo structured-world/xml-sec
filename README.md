@@ -257,9 +257,8 @@ passes those files.
 XAdES is opt-in. Depending on `xml-sec` alone does not pull in the adapter,
 even with all core features enabled. Add `xml-sec-xades` for validation or
 enable its `produce` feature for signing, augmentation and renewal. The adapter
-declares the compatible core version. Joint releases share a version number.
-An adapter change releases the adapter alone when the core has no unreleased
-commits; when it has some, the core is released with it, at the same version.
+declares the compatible core version. `xml-sec`, `xml-sec-xades` and
+`xml-sec-xslt` are released together, at one version number.
 
 ## Safe-Rust XSLT
 
@@ -272,8 +271,9 @@ request host-clock compatibility.
 Resolver authorization also gates cached documents and retained stylesheet dependencies, with
 typed expiry/revocation failures that cannot be hidden by resource fallback.
 
-The engine is not published yet. Its package is self-contained: it depends on registry crates
-alone and on no XML Security code, and CI builds and tests it from the unpacked archive (see
+An application that only transforms XML adds the engine with `cargo add xml-sec-xslt`. The package
+is self-contained: it depends on registry crates alone and on no XML Security code, and CI builds
+and tests it from the unpacked archive (see
 [Standalone XSLT Engine](docs/ci-hardening.md#standalone-xslt-engine)).
 The optional `xslt` feature of `xml-sec` compiles the same
 engine sources and executes the XMLDSig XSLT transform with them; see

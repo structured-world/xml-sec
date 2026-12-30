@@ -6,7 +6,7 @@ on:
 
 jobs:
   publish:
-    if: startsWith(github.event.release.tag_name, 'v') || startsWith(github.event.release.tag_name, 'xml-sec-xades-v')
+    if: startsWith(github.event.release.tag_name, 'v') || startsWith(github.event.release.tag_name, 'xml-sec-xades-v') || startsWith(github.event.release.tag_name, 'xml-sec-xslt-v')
     runs-on: ubuntu-latest
     environment: release
     permissions:
