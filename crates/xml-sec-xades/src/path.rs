@@ -99,25 +99,43 @@ pub(crate) fn key_info_certificates<W: Work, Q: Work>(
     signatures: impl IntoIterator<Item = NodeIdentity>,
     storage: &Q,
 ) -> Result<OwnedVec<(NodeIdentity, OwnedVec<u8>)>, Error> {
+    let mut decoded = storage.vector();
+    for signature in signatures {
+        each_key_info_certificate(session, signature, storage, |value, bytes| {
+            Ok(decoded.try_push((value, bytes?))?)
+        })?;
+    }
+    Ok(decoded.into_owned())
+}
+
+/// Give `receive` every `KeyInfo` certificate element of `signature` with its
+/// decoded bytes, or why they could not be decoded.
+pub(crate) fn each_key_info_certificate<W: Work, Q: Work>(
+    session: &VerifiedSession<'_, '_, '_, W>,
+    signature: NodeIdentity,
+    storage: &Q,
+    mut receive: impl FnMut(NodeIdentity, Result<OwnedVec<u8>, Error>) -> Result<(), Error>,
+) -> Result<(), Error> {
     // Navigation and base64 decoding are XML queries on the request's own
     // execution; only the retained certificate bytes belong to `storage`.
     let (view, work) = (session.view(), session.execution());
-    let mut decoded = storage.vector();
-    for signature in signatures {
-        for key_info in &children(session, signature, "KeyInfo", work)? {
-            for data in &children(session, *key_info, "X509Data", work)? {
-                for value in &children(session, *data, "X509Certificate", work)? {
-                    let bytes = extension::with_base64(view, *value, work, |bytes| {
-                        let mut copy = storage.vector();
-                        copy.try_extend_from_slice(bytes)
-                            .map(|()| copy.into_owned())
-                    })??;
-                    decoded.try_push((*value, bytes))?;
-                }
+    for key_info in &children(session, signature, "KeyInfo", work)? {
+        for data in &children(session, *key_info, "X509Data", work)? {
+            for value in &children(session, *data, "X509Certificate", work)? {
+                let bytes = extension::with_base64(view, *value, work, |bytes| {
+                    let mut copy = storage.vector();
+                    copy.try_extend_from_slice(bytes)
+                        .map(|()| copy.into_owned())
+                });
+                let bytes = match bytes {
+                    Ok(copied) => copied.map_err(Error::from),
+                    Err(error) => Err(error.into()),
+                };
+                receive(*value, bytes)?;
             }
         }
     }
-    Ok(decoded.into_owned())
+    Ok(())
 }
 
 /// The instant verification validated `signature`'s path at, if it did.

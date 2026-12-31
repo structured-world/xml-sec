@@ -8,8 +8,10 @@
 use super::chains::refuses_chain;
 use crate::Error;
 use crate::basic::{EnclosingError, TimestampCheckError, ValidationError};
+use crate::ts101903::Ts101903Error;
 use structured_cms::content_source::ContentError;
 use structured_cms::directory;
+use structured_cms::stream::StreamError;
 use structured_cms::timestamp::{
     CheckError, ImprintError, InfoCheckError, InfoError, ProfileCheckError, SignatureError,
 };
@@ -22,12 +24,14 @@ use structured_xades::material::{Cause, PipelineError, RetainError};
 use structured_xades::prepare;
 use structured_xades::timestamp::{self, InputError, TokenPipelineError};
 use structured_xades::xml::{AccessError, ChildError};
-use structured_xades::{binary, counter, properties, validation};
+use structured_xades::{binary, certificate, counter, legacy, properties, scalar, validation};
+use xml_sec::c14n::C14nError;
 use xml_sec::document::NodeIdentity;
 use xml_sec::policy::PolicyViolation;
-use xml_sec::xmldsig::DsigError;
 use xml_sec::xmldsig::cms::CmsProviderError;
 use xml_sec::xmldsig::extension::TreeError;
+use xml_sec::xmldsig::parse::ParseError;
+use xml_sec::xmldsig::{DsigError, TransformError};
 
 type Node = NodeIdentity;
 
@@ -38,8 +42,33 @@ pub(super) fn is_unreadable(error: &ValidationError) -> bool {
         ValidationError::Prepare(error) => preparation(error),
         ValidationError::Tokens(error) => tokens(error),
         ValidationError::Material(error) => values(error),
+        ValidationError::Ts101903(error) => match &**error {
+            Ts101903Error::Container(error) => container(error),
+            Ts101903Error::Properties(error) => historical(error),
+            Ts101903Error::Inventory(error) => match error {
+                legacy::ValidationError::Input(error) => input(error),
+                legacy::ValidationError::Child(error) => historical(error),
+            },
+            _ => false,
+        },
         _ => false,
     }
+}
+
+/// Whether `error` says that a signed certificate reference does not read or
+/// uses a digest the policy refuses.
+pub(super) fn is_reference_unusable<D, G>(
+    error: &binary::Error<Error, certificate::DigestError<Error>, Node, D, G>,
+) -> bool {
+    encoded(
+        error,
+        |cause| matches!(cause, certificate::DigestError::Provider(error) if xml(error)),
+    )
+}
+
+/// Whether `error` says that a `KeyInfo` value is not base64.
+pub(super) fn is_undecodable(error: &Error) -> bool {
+    matches!(error, Error::Tree(TreeError::Base64(_)))
 }
 
 /// Whether `error` says that a countersignature does not sign the value of the
@@ -72,7 +101,35 @@ fn refuses(violation: &PolicyViolation) -> bool {
 fn xml(error: &Error) -> bool {
     match error {
         Error::Tree(TreeError::Base64(_)) | Error::MalformedUri | Error::ProhibitedDigest => true,
-        Error::Verification(error) => is_refused(error),
+        Error::Verification(error) => is_refused(error) || is_malformed(error),
+        _ => false,
+    }
+}
+
+/// Whether `error` says that a reference, transform or canonicalization the
+/// document writes does not read, or names what nothing here implements.
+fn is_malformed(error: &DsigError) -> bool {
+    let canonical = |error: &C14nError| {
+        matches!(
+            error,
+            C14nError::RelativeNamespace | C14nError::UnsupportedAlgorithm(_)
+        )
+    };
+    match error {
+        DsigError::Canonicalization(error) => canonical(error),
+        DsigError::ParseManifestReference(error) => match error {
+            ParseError::Policy(violation) => refuses(violation),
+            ParseError::Transform(error) => match error {
+                TransformError::Policy(violation) => refuses(violation),
+                TransformError::C14n(error) => canonical(error),
+                TransformError::UnsupportedTransform(_)
+                | TransformError::AccountedUnsupportedTransform(_)
+                | TransformError::Base64(_) => true,
+                _ => false,
+            },
+            ParseError::Certificate(_) | ParseError::Provider(_) => false,
+            _ => true,
+        },
         _ => false,
     }
 }
@@ -119,14 +176,36 @@ fn validation_data(error: &validation::Error<Error, Node>) -> bool {
     }
 }
 
+fn container(error: &ContainerError<Error, Node>) -> bool {
+    match error {
+        ContainerError::Access(error) => access(error),
+        ContainerError::Child(error) => child(error),
+        _ => true,
+    }
+}
+
+fn binding(error: &BindingError<Error, Node>) -> bool {
+    match error {
+        BindingError::Access(error) => access(error),
+        _ => true,
+    }
+}
+
+fn historical(error: &legacy::Error<Error, Node>) -> bool {
+    match error {
+        legacy::Error::Binding(error) => binding(error),
+        legacy::Error::Property(error) => property(error),
+        legacy::Error::Serial(scalar::Error::Access(error)) => access(error),
+        legacy::Error::Serial(scalar::Error::Value { .. }) => true,
+    }
+}
+
 fn preparation(error: &prepare::Error<Error, Node>) -> bool {
     use prepare::Error as E;
     match error {
-        E::Container(ContainerError::Access(error))
-        | E::Binding(BindingError::Access(error))
-        | E::Format(CoverageError::Access(error))
-        | E::Access(error) => access(error),
-        E::Container(ContainerError::Child(error)) => child(error),
+        E::Format(CoverageError::Access(error)) | E::Access(error) => access(error),
+        E::Container(error) => container(error),
+        E::Binding(error) => binding(error),
         E::Property(error)
         | E::Format(CoverageError::Format(FormatError::Property(error)))
         | E::Commitment(AssociationError::Property(error)) => property(error),
@@ -135,7 +214,7 @@ fn preparation(error: &prepare::Error<Error, Node>) -> bool {
         E::Timestamp(error) => input(error),
         E::Validation(error) => validation_data(error),
         E::Resource { .. } => false,
-        E::Container(_) | E::Binding(_) | E::Format(_) | E::Commitment(_) => true,
+        E::Format(_) | E::Commitment(_) => true,
     }
 }
 
@@ -224,6 +303,11 @@ fn information(
         InfoCheckError::Signature(error) => token_signature(error),
         InfoCheckError::Imprint(ImprintError::Processing(error)) => !error.is_resource(),
         InfoCheckError::Imprint(ImprintError::Digest(error)) => cms_digest(error),
+        InfoCheckError::Imprint(ImprintError::Pass(error)) => match error {
+            StreamError::Source(error) => input(error),
+            StreamError::Callback(error) => cms_digest(error),
+            StreamError::Processing(error) => !error.is_resource(),
+        },
         _ => false,
     }
 }

@@ -10,6 +10,9 @@ use structured_ltv::validation::long_term::{Object, Validity};
 use structured_pkix::Certificate;
 use xml_sec::document::NodeIdentity;
 
+#[cfg(test)]
+mod tests;
+
 /// One encoded value and the element that carries it; none for what only the
 /// caller supplies.
 pub(super) struct Placed<'d, T> {
@@ -167,8 +170,13 @@ impl<'d> Catalogue<'d> {
         certificate: &Certificate<'_>,
         memory: &Memory,
     ) -> Result<Option<(Object, Validity)>, Error> {
+        // Each step compares at most the whole encoding.
         let steps = u64::from(usize::BITS - self.ordered.len().leading_zeros());
-        memory.charge_work(steps)?;
+        let read = u64::try_from(certificate.as_bytes().len())
+            .ok()
+            .and_then(|length| length.checked_mul(steps))
+            .ok_or(MemoryError::WorkExceeded)?;
+        memory.charge_work(read)?;
         let values = &self.certificates.values;
         let found = self
             .ordered

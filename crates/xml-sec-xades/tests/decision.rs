@@ -15,20 +15,22 @@ use structured_ltv::validation::{
 };
 use structured_pkix::temporal::{Instant, LeapTable};
 use xml_sec::XmlDocument;
-use xml_sec::policy::{Instant as PolicyInstant, VerificationPolicy};
+use xml_sec::policy::{Instant as PolicyInstant, VerificationPolicy, XadesSyntax};
 use xml_sec::xmldsig::{
-    DefaultKeyResolver, DigestAlgorithm, DsigError, KeyResolverConfig, SignatureAlgorithm,
-    UriTypeSet, VerificationRequest, VerifyContext, with_verified_request,
+    DefaultKeyResolver, DigestAlgorithm, DsigError, KeyInfo, KeyResolver, KeyResolverConfig,
+    SignatureAlgorithm, UriTypeSet, VerificationRequest, VerifyContext, VerifyingKey,
+    with_verified_request,
 };
 use xml_sec_xades::{
-    ChainDecision, ChainRejection, Conditions, SignatureDecision, TimestampRole, TokenDecision,
-    TokenIntegrity, TrustedAnchor, ValidationError, decide, hash_of, suite_of,
+    AlgorithmConstraints, ChainDecision, ChainRejection, Conditions, SignatureDecision,
+    TimestampRole, TokenDecision, TokenIntegrity, TrustedAnchor, ValidationError, decide,
 };
 
 const ROOT: &[u8] = include_bytes!("fixtures/levels/root.der");
 const ISSUER: &[u8] = include_bytes!("fixtures/levels/issuer.der");
 const OUTSIDER: &[u8] = include_bytes!("fixtures/levels/outsider.der");
 const IMPOSTOR: &[u8] = include_bytes!("fixtures/levels/impostor-root.der");
+const TS101903_ROOT: &[u8] = include_bytes!("fixtures/ts101903/root.der");
 const DETACHED: &[u8] = include_bytes!("fixtures/levels/detached.txt");
 const B_T: &str = include_str!("fixtures/levels/b-t.xml");
 const B_T_NO_ACCURACY: &str = include_str!("fixtures/levels/b-t-no-accuracy.xml");
@@ -107,6 +109,26 @@ struct Case<'a> {
     /// The bytes of `detached.txt`.
     detached: Option<&'a [u8]>,
     budget: (usize, usize),
+    syntax: XadesSyntax,
+    /// The root the session itself validates chains to.
+    root: &'a [u8],
+    /// Whether the session's resolver makes a key of what `KeyInfo` carries.
+    resolves_key: bool,
+    /// Certificates, CRLs and OCSP responses the caller holds.
+    held: [&'a [&'a [u8]]; 3],
+}
+
+/// A resolver that finds no key.
+struct NoKey;
+
+impl KeyResolver for NoKey {
+    fn resolve<'a>(
+        &'a self,
+        _: Option<&KeyInfo>,
+        _: SignatureAlgorithm,
+    ) -> Result<Option<Box<dyn VerifyingKey + 'a>>, DsigError> {
+        Ok(None)
+    }
 }
 
 impl<'a> Case<'a> {
@@ -121,6 +143,10 @@ impl<'a> Case<'a> {
             signature: 0,
             detached: None,
             budget: AMPLE,
+            syntax: XadesSyntax::En319132,
+            root: ROOT,
+            resolves_key: true,
+            held: [&[]; 3],
         }
     }
 
@@ -139,13 +165,14 @@ impl<'a> Case<'a> {
         visitor: impl for<'d> FnOnce(&SignatureDecision<'d>) -> R,
     ) -> Result<Result<R, ValidationError>, DsigError> {
         let resolver = DefaultKeyResolver::new(KeyResolverConfig {
-            trusted_certs: vec![ROOT.to_vec()],
+            trusted_certs: vec![self.root.to_vec()],
             ..KeyResolverConfig::default()
         });
         let mut policy = VerificationPolicy::default();
         policy.key_trust.verify_x509_chains = true;
         policy.key_trust.verification_time = PolicyInstant::new(AT, 0);
         policy.uris.references = UriTypeSet::ALL;
+        policy.xades_syntax = self.syntax;
         let resources: Option<BTreeMap<String, Vec<u8>>> = self
             .detached
             .map(|bytes| [("detached.txt".to_owned(), bytes.to_vec())].into());
@@ -153,7 +180,8 @@ impl<'a> Case<'a> {
             external_resources: resources.as_ref(),
             ..VerificationRequest::default()
         };
-        let context = VerifyContext::new().policy(policy).key_resolver(&resolver);
+        let resolver: &dyn KeyResolver = if self.resolves_key { &resolver } else { &NoKey };
+        let context = VerifyContext::new().policy(policy).key_resolver(resolver);
         let document = XmlDocument::parse(self.xml).expect("fixture parses");
         let account = Memory::new(Arc::new(MemoryAccount::new(self.budget.0, self.budget.1)));
         let utc = LeapTable::new(-2_208_988_800, 4_102_444_800, &[]).expect("UTC coverage");
@@ -166,11 +194,11 @@ impl<'a> Case<'a> {
                 now: instant(self.now),
                 utc: &utc,
                 anchors: self.anchors,
-                certificates: &[],
+                certificates: self.held[0],
                 accuracies: &[],
                 responders: &[],
-                crls: &[],
-                responses: &[],
+                crls: self.held[1],
+                responses: self.held[2],
             };
             Ok(decide(&session, signature, &conditions, visitor))
         })
@@ -386,8 +414,8 @@ fn a_changed_token_proves_nothing_and_leaves_the_signature() {
 
 #[test]
 fn an_unreadable_token_is_reported_beside_the_decision() {
-    // The first token is no longer DER, so nothing of the timestamps or the
-    // validation data is used; the signature itself is still decided.
+    // The first token is no longer DER, so no timestamp is used; the values
+    // the signature embeds do not depend on it and still decide the signer.
     let anchors = [recognized(ROOT)];
     let open = "<xades:EncapsulatedTimeStamp>";
     let start = B_LT.find(open).expect("a token") + open.len();
@@ -403,10 +431,225 @@ fn an_unreadable_token_is_reported_beside_the_decision() {
         })
         .expect("the decision completes");
     assert_eq!(best, Some(instant(AT)));
-    let missing = SubIndication::CertificateChainGeneralFailure;
-    assert_eq!(decision, Decision::Finding(missing));
+    assert_eq!(decision, Decision::Passed);
     assert_eq!(tokens, 0);
     assert!(unread, "the refused reading is reported");
+}
+
+#[test]
+fn an_embedded_value_that_does_not_read_costs_only_itself() {
+    // One CRL or OCSP answer is no longer DER: the others keep their places,
+    // and what the lost one alone answered is open.
+    let anchors = [recognized(ROOT)];
+    for open in [
+        "<xades:EncapsulatedX509Certificate>",
+        "<xades:EncapsulatedCRLValue>",
+        "<xades:EncapsulatedOCSPValue>",
+    ] {
+        let start = B_LT.find(open).expect("a value") + open.len();
+        let xml = format!("{}AAAA{}", &B_LT[..start], &B_LT[start + 4..]);
+        let (tokens, signer, unread) = Case::new(&xml, &anchors)
+            .run(|found| {
+                (
+                    found.tokens().len(),
+                    found.signer().is_some(),
+                    matches!(found.unread(), Some(ValidationError::Material(_))),
+                )
+            })
+            .expect("the decision completes");
+        assert_eq!(tokens, 1, "{open}");
+        assert!(signer && unread, "{open}");
+    }
+}
+
+/// One DER value with its length octets.
+fn der(tag: u8, contents: &[u8]) -> Vec<u8> {
+    let length = contents.len().to_be_bytes();
+    let first = length.iter().position(|byte| *byte != 0).unwrap_or(7);
+    let mut value = vec![tag];
+    if contents.len() >= 128 {
+        value.push(0x80 | u8::try_from(length.len() - first).expect("a short length"));
+    }
+    value.extend_from_slice(&length[first..]);
+    value.extend_from_slice(contents);
+    value
+}
+
+/// A CRL with `entries` revoked serial numbers and a signature of no key.
+fn long_crl(entries: u32) -> Vec<u8> {
+    // sha256WithRSAEncryption with its NULL parameters.
+    let algorithm = der(
+        0x30,
+        b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b\x05\x00",
+    );
+    let name = der(0x06, b"\x55\x04\x03");
+    let attribute = der(0x30, &[name, der(0x0c, b"Long CRL")].concat());
+    let revoked: Vec<u8> = (0..entries)
+        .flat_map(|serial| {
+            let serial = der(0x02, &(0x0100_0000 + serial).to_be_bytes());
+            der(0x30, &[serial, der(0x17, b"260101000000Z")].concat())
+        })
+        .collect();
+    let list = [
+        der(0x02, &[1]),
+        algorithm.clone(),
+        der(0x30, &der(0x31, &attribute)),
+        der(0x17, b"260101000000Z"),
+        der(0x17, b"280101000000Z"),
+        der(0x30, &revoked),
+    ]
+    .concat();
+    der(
+        0x30,
+        &[der(0x30, &list), algorithm, der(0x03, &[0, 0])].concat(),
+    )
+}
+
+#[test]
+fn an_embedded_crl_is_read_up_to_the_policy_ceiling() {
+    // National CAs publish CRLs of a hundred thousand entries and signatures
+    // embed them. Reading one is bounded by the certificate work the policy
+    // admits, not by a lower limit of the decoder.
+    let anchors = [recognized(ROOT)];
+    let open = "<xades:EncapsulatedCRLValue>";
+    let at = B_LT.find(open).expect("a CRL");
+    let value = structured_base64::STANDARD
+        .encode(&long_crl(40_000))
+        .expect("the CRL encodes");
+    let close = "</xades:EncapsulatedCRLValue>";
+    let xml = [&B_LT[..at], open, &value, close, &B_LT[at..]].concat();
+    let (decision, unread) = Case::new(&xml, &anchors)
+        .run(|found| (found.decision(), found.unread().is_some()))
+        .expect("the decision completes");
+    assert_eq!(decision, Decision::Passed);
+    assert!(!unread);
+}
+
+/// Every `XAdES` value of `xml` in an element `name`, decoded.
+fn embedded(xml: &str, name: &str) -> Vec<Vec<u8>> {
+    let (open, close) = (format!("<xades:{name}>"), format!("</xades:{name}>"));
+    xml.split(&open)
+        .skip(1)
+        .map(|rest| {
+            let value: String = rest
+                .split(&close)
+                .next()
+                .expect("a closed element")
+                .split_ascii_whitespace()
+                .collect();
+            structured_base64::STANDARD
+                .decode(value.as_bytes())
+                .expect("a base64 value")
+        })
+        .collect()
+}
+
+fn slices(values: &[Vec<u8>]) -> Vec<&[u8]> {
+    values.iter().map(Vec::as_slice).collect()
+}
+
+#[test]
+fn signed_properties_that_are_not_read_never_leave_a_pass() {
+    // Target and QualifyingProperties itself are outside the signature, so
+    // anyone can change them. The signed certificate reference is then out of
+    // reach, and KeyInfo, which nothing signs either, must not replace it.
+    // The caller holds every status, so nothing else keeps the decision open.
+    let anchors = [recognized(ROOT)];
+    let held = [
+        "EncapsulatedX509Certificate",
+        "EncapsulatedCRLValue",
+        "EncapsulatedOCSPValue",
+    ]
+    .map(|name| embedded(B_LT, name));
+    let held = held.each_ref().map(|values| slices(values));
+    let held = held.each_ref().map(Vec::as_slice);
+    for (from, to) in [
+        ("Target=\"#sig\"", "Target=\"#other\""),
+        ("xades:QualifyingProperties", "xades:Unqualified"),
+    ] {
+        let xml = B_LT.replace(from, to);
+        assert_ne!(xml, B_LT);
+        let case = Case {
+            held,
+            ..Case::new(&xml, &anchors)
+        };
+        assert_eq!(
+            case.decision(),
+            Decision::Finding(SubIndication::NoSigningCertificateFound),
+            "{to}"
+        );
+    }
+}
+
+#[test]
+fn a_signature_whose_key_is_not_found_has_no_signer() {
+    // EN 319 102-1 §5.2.3: a certificate no key was taken from verified
+    // nothing, so it is not known to be the signer's.
+    let anchors = [recognized(ROOT)];
+    let case = Case {
+        resolves_key: false,
+        ..Case::new(B_LT, &anchors)
+    };
+    let (decision, signer) = case
+        .run(|found| (found.decision(), found.signer().is_some()))
+        .expect("the decision completes");
+    assert_eq!(
+        decision,
+        Decision::Finding(SubIndication::NoSigningCertificateFound)
+    );
+    assert!(!signer);
+}
+
+#[test]
+fn a_timestamp_whose_input_cannot_be_formed_is_rejected() {
+    // An empty CanonicalizationMethod names no algorithm, so the imprint of
+    // this one token cannot be checked. The signature is decided without it.
+    let anchors = [recognized(ROOT)];
+    let property = B_T.find("<xades:SignatureTimeStamp").expect("a timestamp");
+    let method = "Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"";
+    let xml = [
+        &B_T[..property],
+        &B_T[property..].replacen(method, "Algorithm=\"\"", 1),
+    ]
+    .concat();
+    assert_ne!(xml, B_T);
+    let (tokens, best) = Case::new(&xml, &anchors)
+        .run(|found| (found.tokens().to_vec(), found.best_signature_time()))
+        .expect("the decision completes");
+    assert_eq!(tokens[0].integrity(), TokenIntegrity::Rejected);
+    assert_eq!(best, Some(instant(AT)));
+}
+
+#[test]
+fn a_historical_vocabulary_is_read_only_where_the_policy_admits_it() {
+    // ETSI TS 101 903 V1.2.2. One fixture's signed SigningCertificate names
+    // the signer, the other's names the root: read, the second identifies no
+    // signer (EN 319 102-1 §5.2.3); a policy that does not read the
+    // vocabulary sees the KeyInfo certificate alone.
+    let anchors = [recognized(TS101903_ROOT)];
+    let found = |xml, syntax| {
+        Case {
+            syntax,
+            root: TS101903_ROOT,
+            ..Case::new(xml, &anchors)
+        }
+        .run(|found| (found.signer().is_some(), found.claimed_time().is_some()))
+        .expect("the decision completes")
+    };
+    let named = include_str!("fixtures/ts101903/signing-certificate.xml");
+    let other = include_str!("fixtures/ts101903/other-certificate.xml");
+    let protected = include_str!("fixtures/ts101903/key-info.xml");
+    for syntax in [
+        XadesSyntax::WithTs101903V122,
+        XadesSyntax::WithHistoricalVocabularies,
+    ] {
+        assert_eq!(found(named, syntax), (true, true));
+        assert_eq!(found(other, syntax), (false, true));
+        assert!(found(protected, syntax).0);
+    }
+    for xml in [named, other, protected] {
+        assert_eq!(found(xml, XadesSyntax::En319132), (true, false));
+    }
 }
 
 #[test]
@@ -631,15 +874,81 @@ fn a_chain_that_never_held_is_told_from_a_missing_one() {
 }
 
 #[test]
-fn algorithms_are_named_in_the_constraints_vocabulary() {
-    assert_eq!(hash_of(DigestAlgorithm::Sha256), Hash::Sha256);
-    assert_eq!(
-        suite_of(SignatureAlgorithm::RsaSha256),
-        Some((Family::RsaPkcs1, Some(Hash::Sha256)))
+fn the_constraints_of_a_policy_admit_what_the_policy_admits() {
+    // One policy governs the session and the decision: an algorithm it does
+    // not admit appears in no list, and its key sizes are the minimums.
+    let mut policy = VerificationPolicy::default();
+    policy.key_trust.rsa_keys.minimum_modulus_bits = 3072;
+    policy.digest_algorithms = Some([DigestAlgorithm::Sha256].into());
+    policy.signature_algorithms = Some(
+        [
+            SignatureAlgorithm::RsaSha256,
+            SignatureAlgorithm::RsaSha512,
+            SignatureAlgorithm::EcdsaSha512,
+            SignatureAlgorithm::Ed25519,
+            // Only a further permission admits SHA-1.
+            SignatureAlgorithm::RsaSha1,
+        ]
+        .into(),
     );
+    let rules = AlgorithmConstraints::from_policy(&policy);
+    assert_eq!(rules.reference_hashes(), [Hash::Sha256]);
+    rules.with(|crypto| {
+        // A suite's hash joins the one list the process has, once.
+        let mut hashes: Vec<String> = crypto
+            .hashes
+            .iter()
+            .map(|rule| format!("{:?}", rule.hash))
+            .collect();
+        hashes.sort();
+        assert_eq!(hashes, ["Sha256", "Sha512"]);
+        let mut suites: Vec<String> = crypto
+            .suites
+            .iter()
+            .map(|rule| format!("{:?} {:?}", rule.family, rule.hashes))
+            .collect();
+        suites.sort();
+        assert_eq!(
+            suites,
+            ["Ecdsa [Sha512]", "Ed25519 []", "RsaPkcs1 [Sha256, Sha512]"]
+        );
+        let bits = |family| {
+            let rule = crypto.schemes.iter().find(|rule| rule.family == family);
+            rule.expect("every family is sized").min_bits
+        };
+        assert_eq!(bits(Family::RsaPkcs1), 3072);
+        assert_eq!(bits(Family::RsaPss), 3072);
+        assert_eq!(bits(Family::Ecdsa), 256);
+    });
+}
+
+#[test]
+fn a_policy_with_a_larger_minimum_key_refuses_the_signature() {
+    // The fixture's RSA keys have 2048 bits. The constraints of the default
+    // policy pass them; those of a policy asking for 4096 do not, although
+    // the value itself verified.
+    let anchors = [recognized(ROOT)];
+    let under = |minimum| {
+        let mut policy = VerificationPolicy::default();
+        policy.key_trust.rsa_keys.minimum_modulus_bits = minimum;
+        let rules = AlgorithmConstraints::from_policy(&policy);
+        rules.with(|crypto| {
+            Case {
+                requirements: Requirements {
+                    crypto,
+                    elements: Elements::NONE,
+                    timestamp_delay: None,
+                },
+                reference_hashes: rules.reference_hashes(),
+                ..Case::new(B_LT, &anchors)
+            }
+            .run(decided)
+            .expect("the decision completes")
+        })
+    };
+    assert_eq!(under(2048), Decision::Passed);
     assert_eq!(
-        suite_of(SignatureAlgorithm::Ed25519),
-        Some((Family::Ed25519, None))
+        under(4096),
+        Decision::Finding(SubIndication::CryptoConstraintsFailureNoPoe)
     );
-    assert_eq!(suite_of(SignatureAlgorithm::HmacSha256), None);
 }

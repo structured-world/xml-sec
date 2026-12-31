@@ -143,8 +143,8 @@ pub use create::{
     Prefixes, Request, Signer, SuppliedEntry, countersign, create, request_content_timestamps,
 };
 pub use decision::{
-    ChainDecision, ChainRejection, Conditions, SignatureDecision, TokenDecision, TrustedAnchor,
-    decide, hash_of, suite_of,
+    AlgorithmConstraints, ChainDecision, ChainRejection, Conditions, SignatureDecision,
+    TokenDecision, TrustedAnchor, decide,
 };
 #[cfg(feature = "produce")]
 pub use draft::{Draft, DraftError};

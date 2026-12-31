@@ -1,28 +1,22 @@
 //! Identification of the signing certificate and what the signature signs
 //! about itself (EN 319 102-1 V1.4.1 §5.2.3).
 
-use super::fault::is_refused;
 use super::material::readable;
+use super::reading::Signed;
 use crate::basic::ValidationError;
 use crate::{Document, Error};
-use alloc::boxed::Box;
-use structured_asn1::memory::{Memory, OwnedVec, Work};
-use structured_ltv::validation::{Element, Elements};
+use structured_asn1::memory::{Memory, Work};
 use structured_pkix::Certificate;
 use structured_pkix::path::EffectiveKey;
 use structured_pkix::temporal::Instant;
-use structured_xades::binary;
-use structured_xades::certificate::{self, Agreement, DigestError};
-use structured_xades::prepare::Prepared;
-use structured_xades::properties::{self, ClaimedTimeBinding, ClaimedTimeError};
 use structured_xades::xml::Access;
 use xml_sec::document::NodeIdentity;
 use xml_sec::provider::KeyAssociation;
-use xml_sec::xmldsig::LexicalSource;
 use xml_sec::xmldsig::extension::{
     self, DateTimeLexical, InspectionError, ScalarFact, ScalarType, ScalarValue,
 };
 use xml_sec::xmldsig::verify::CatalogueError;
+use xml_sec::xmldsig::{DsigStatus, FailureReason, LexicalSource};
 
 /// The certificates a signature's signer is looked for among.
 pub(super) struct Candidates<'c, 'd> {
@@ -30,35 +24,6 @@ pub(super) struct Candidates<'c, 'd> {
     pub(super) known: &'c [&'d Certificate<'d>],
     /// The certificates of the signature's own `KeyInfo`.
     pub(super) key_info: &'c [&'d Certificate<'d>],
-}
-
-/// Whether the signed reference `index` names `certificate` by its digest. A
-/// reference under a digest the policy refuses names none.
-fn names<W: Work>(
-    document: &Document<'_, '_, '_, '_, W>,
-    prepared: &Prepared<Document<'_, '_, '_, '_, W>>,
-    index: usize,
-    certificate: &Certificate<'_>,
-    memory: &Memory,
-) -> Result<bool, ValidationError> {
-    let compared = certificate::compare(
-        document,
-        prepared.certificates(),
-        index,
-        certificate,
-        document,
-        memory,
-    );
-    match compared {
-        Ok(agreement) => Ok(agreement == Agreement::Matches),
-        Err(binary::Error::Callback {
-            cause: DigestError::Provider(Error::Verification(error)),
-            ..
-        }) if is_refused(&error) => Ok(false),
-        Err(error) => Err(ValidationError::Certificate(Box::new(
-            certificate::CheckError::Digest(error),
-        ))),
-    }
 }
 
 /// Whether the key that verified `signature` is `certificate`'s.
@@ -80,61 +45,48 @@ fn verified_with<W: Work>(
         })
 }
 
-/// The signer of a signature whose value `authenticated` says some key
-/// verified: the certificate with that key which a signed reference names, or
-/// which `KeyInfo` carries when the signature signs no reference. A CA the
-/// references also name is no signer, and a certificate only a changed
-/// reference could have named is none either.
+/// The signer of a signature some key verified: the certificate with that key
+/// which a signed reference names, or which `KeyInfo` carries when no signed
+/// reference is read. A CA the references also name is no signer.
 ///
-/// Without a verified value the references alone identify it (§5.2.3.4): the
-/// named certificate that issues none of the others, unless one of them names
-/// a certificate that is not available and may be the signer itself.
-pub(super) fn identify<'d, W: Work>(
-    document: &Document<'_, '_, '_, '_, W>,
+/// Where the key did not verify the value (`status`), nothing the signature
+/// signs is read, and the end certificate of `KeyInfo` is the one whose
+/// signature failed. Where no key was found, no certificate took part in the
+/// verification and none is known to be the signer's.
+pub(super) fn identify<'d, 'a, 'v, 's, 'i, W: Work>(
+    document: &Document<'a, 'v, 's, 'i, W>,
     signature: NodeIdentity,
-    prepared: Option<&Prepared<Document<'_, '_, '_, '_, W>>>,
+    signed: Option<&Signed<'a, 'v, 's, 'i, W>>,
     candidates: &Candidates<'_, 'd>,
-    authenticated: bool,
+    status: &DsigStatus,
     memory: &Memory,
 ) -> Result<Option<&'d Certificate<'d>>, ValidationError> {
-    let references = prepared.map_or(0, |prepared| prepared.certificates().entries().len());
-    if authenticated {
-        let pool = if references == 0 {
-            candidates.key_info
-        } else {
-            candidates.known
-        };
-        for certificate in pool.iter().copied() {
-            if !verified_with(document, signature, certificate, memory)? {
-                continue;
-            }
-            let Some(prepared) = prepared else {
-                return Ok(Some(certificate));
-            };
-            for index in 0..references {
-                if names(document, prepared, index, certificate, memory)? {
-                    return Ok(Some(certificate));
-                }
-            }
+    match status {
+        DsigStatus::Invalid(FailureReason::KeyNotFound) => return Ok(None),
+        DsigStatus::Invalid(FailureReason::SignatureMismatch) => {
+            return Ok(leaf(candidates.key_info, memory)?);
         }
-        return Ok(None);
+        _ => {}
     }
-    let Some(prepared) = prepared else {
-        return Ok(leaf(candidates.key_info, memory)?);
+    let signed = signed.filter(|signed| signed.references() != 0);
+    let pool = match signed {
+        Some(_) => candidates.known,
+        None => candidates.key_info,
     };
-    let mut named: OwnedVec<&'d Certificate<'d>, _> = memory.vector();
-    for index in 0..references {
-        let before = named.len();
-        for certificate in candidates.known.iter().copied() {
-            if names(document, prepared, index, certificate, memory)? {
-                named.try_push(certificate).map_err(Error::from)?;
+    for certificate in pool.iter().copied() {
+        if !verified_with(document, signature, certificate, memory)? {
+            continue;
+        }
+        let Some(signed) = signed else {
+            return Ok(Some(certificate));
+        };
+        for index in 0..signed.references() {
+            if signed.names(document, index, certificate, memory)? {
+                return Ok(Some(certificate));
             }
         }
-        if named.len() == before {
-            return Ok(None);
-        }
     }
-    Ok(leaf(&named, memory)?)
+    Ok(None)
 }
 
 /// The certificate of `certificates` that issues none of the others.
@@ -160,20 +112,13 @@ fn leaf<'d>(
 
 /// The signed claim of when the signature was made, as an instant; none for
 /// one that is malformed or names no timezone, which places it nowhere.
-pub(super) fn claimed_time<W: Work>(
-    document: &Document<'_, '_, '_, '_, W>,
-    prepared: &Prepared<Document<'_, '_, '_, '_, W>>,
-    access: &Access<'_, Document<'_, '_, '_, '_, W>, W>,
+pub(super) fn claimed_time<'a, 'v, 's, 'i, W: Work>(
+    document: &Document<'a, 'v, 's, 'i, W>,
+    signed: &Signed<'a, 'v, 's, 'i, W>,
+    access: &Access<'_, Document<'a, 'v, 's, 'i, W>, W>,
 ) -> Result<Option<Instant>, ValidationError> {
-    let node = match properties::check_time(prepared.signed(), access) {
-        Ok(ClaimedTimeBinding::Bound(time)) => time.node(),
-        Ok(ClaimedTimeBinding::Unproven { .. }) => return Ok(None),
-        Err(ClaimedTimeError::Foreign { .. }) => return Err(Error::Changed.into()),
-        Err(ClaimedTimeError::Access(cause)) => {
-            return Err(ValidationError::Prepare(Box::new(
-                structured_xades::prepare::Error::Access(cause),
-            )));
-        }
+    let Some(node) = signed.time(access)? else {
+        return Ok(None);
     };
     extension::with_scalar(
         document.session().view(),
@@ -230,30 +175,4 @@ fn days_from_civil(year: i64, month: u8, day: u8) -> Option<i64> {
     let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
     let of_cycle = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
     era.checked_mul(146_097)?.checked_add(of_cycle - 719_468)
-}
-
-/// The signed elements whose own checks held, for the caller's element
-/// constraints (§5.2.8.4). A signature policy is not among them: nothing here
-/// processes one.
-pub(super) fn elements<W: Work>(
-    prepared: &Prepared<Document<'_, '_, '_, '_, W>>,
-    claimed_time: bool,
-    content_timestamp: bool,
-) -> Elements {
-    // An identified signer is one a reference names, when there is one.
-    let signer_named = !prepared.certificates().entries().is_empty();
-    [
-        (Element::SigningCertificate, signer_named),
-        (Element::ClaimedSigningTime, claimed_time),
-        (Element::ContentTimestamp, content_timestamp),
-        (Element::ContentType, !prepared.formats().is_empty()),
-        (Element::CommitmentType, !prepared.commitments().is_empty()),
-        (Element::SignerLocation, prepared.signed().place().is_some()),
-        (Element::SignerAttributes, prepared.roles().is_some()),
-    ]
-    .into_iter()
-    .filter(|(_, present)| *present)
-    .fold(Elements::NONE, |elements, (element, _)| {
-        elements.with(element)
-    })
 }

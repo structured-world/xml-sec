@@ -5,28 +5,28 @@
 //! (§5.3), with-time (§5.5) and long-term (§5.6) processes decide. No
 //! signature, digest or path is judged by a second algorithm here.
 
+mod algorithms;
 mod catalogue;
 mod chains;
 mod fault;
 mod long_term;
 mod material;
+mod reading;
 mod signer;
 mod stamps;
 
 use alloc::boxed::Box;
-use core::convert::Infallible;
 
 use crate::basic::{ValidationError, enclosing_counter};
-use crate::level::{
-    ConfiguredResponder, External, Inputs, OwnCheck, incorporated_certificates, read_certificates,
-};
+use crate::level::{ConfiguredResponder, External, Inputs, OwnCheck, read_certificates};
 use crate::tokens::END_OF_TIME;
 use crate::{AuthorityAccuracy, Document, Error, Requirements as Level, accuracy, path};
 use catalogue::{Catalogue, Distinct, Placed, distinct};
 use chains::{Evidence, PathFacts, path_facts};
-use fault::{is_unbound_counter, is_unreadable};
+use fault::{is_unbound_counter, is_undecodable};
 use long_term::{LongTerm, past};
 use material::{reference_state, signature_materials, value_state};
+use reading::{Signed, Timestamps, Values, declares_signed_properties, leave_out};
 use signer::Candidates;
 use stamps::{Stamps, TokenScope};
 use structured_asn1::memory::{Memory, OwnedVec, Work};
@@ -34,26 +34,23 @@ use structured_asn1::{Parser, Reader};
 use structured_ltv::pki::status::Status;
 use structured_ltv::validation::long_term::{Decision, Stage};
 use structured_ltv::validation::{
-    Anchor as Recognized, Chain, Changes, Context, Elements, Facts, Format, Hash, Order, Outcome,
-    Path, Reference, Requirements, SubIndication, Time,
+    Anchor as Recognized, Chain, Changes, Context, Element, Elements, Facts, Format, Hash, Order,
+    Outcome, Path, Reference, Requirements, SubIndication, Time,
 };
 use structured_pkix::Certificate;
 use structured_pkix::crl::CertificateList;
 use structured_pkix::ocsp::BasicResponse;
 use structured_pkix::path::Anchor;
 use structured_pkix::temporal::{Instant, LeapTable};
-use structured_xades::container::ContainerError;
 use structured_xades::counter::Binding;
-use structured_xades::material::{self as xades_material, Value, View};
-use structured_xades::prepare::{self, Prepared};
-use structured_xades::timestamp::{self, CarriedMaterial, TokenProfile, TokenView};
+use structured_xades::timestamp::{CarriedMaterial, TokenProfile, TokenView};
 use structured_xades::xml::{Access, Xml as _};
 use xml_sec::document::{DocumentIdentity, NodeIdentity};
 use xml_sec::policy::TimestampTokenEncoding;
 use xml_sec::xmldsig::{DsigError, DsigStatus, FailureReason, VerifiedSession, VerifyResult};
 
+pub use algorithms::AlgorithmConstraints;
 pub use chains::ChainRejection;
-pub use material::{hash_of, suite_of};
 pub use stamps::TokenDecision;
 
 /// A trust anchor and what the caller's trust scheme says about it. Nothing
@@ -233,9 +230,9 @@ impl<'a> SignatureDecision<'a> {
         self.truncated
     }
 
-    /// Why the qualifying properties, or their timestamp tokens and
-    /// validation data, could not be read. The decision then rests on the
-    /// rest of the signature alone.
+    /// Why the qualifying properties, their timestamp tokens or one of the
+    /// values they embed could not be read, the first cause where several
+    /// could not. The decision rests on everything else.
     #[must_use]
     pub fn unread(&self) -> Option<&'a ValidationError> {
         self.unread
@@ -285,9 +282,13 @@ impl PathFacts<'_> {
 /// key need not have been established by a path, since every path of the
 /// signer and of each timestamp authority is judged here, at
 /// [`Conditions::now`]. A failed value or reference is part of the decision,
-/// not an error. A signature without `XAdES` properties, or in a syntax this
-/// operation does not read, is decided on its `KeyInfo` certificates and
-/// `conditions` alone.
+/// not an error. The properties are read in whichever vocabulary they use
+/// among those the session's `XadesSyntax` admits. A signature without
+/// `XAdES` properties is decided on its `KeyInfo` certificates and
+/// `conditions` alone. One whose signed properties are not read, because they
+/// are malformed or in a vocabulary the policy does not admit, is looked at
+/// the same way but never passes: what it signs about its certificate is
+/// unknown, and `KeyInfo` is not signed.
 ///
 /// Nothing is fetched: only the document and `conditions` are read.
 ///
@@ -307,76 +308,86 @@ pub fn decide<W: Work, R>(
     let document = Document::new(session);
     let access = Access::new(&document, document.snapshot(), work);
     let (countersigns, enclosing) = countersigned(&document, &access, signature)?;
-    let (prepared, mut unread) = match properties(session, &access, signature, enclosing.as_ref()) {
-        Ok(prepared) => (prepared, None),
-        Err(error) if is_unreadable(&error) => (None, Some(error)),
-        Err(error) => return Err(error),
+    let mut unread = None;
+    let signed = match Signed::read(session, &access, signature) {
+        Ok(signed) => signed,
+        Err(error) => {
+            leave_out(&mut unread, error)?;
+            None
+        }
     };
+    let unconfirmed =
+        signed.is_none() && (unread.is_some() || declares_signed_properties(&document, signature)?);
     let parser = session.certificate_parser();
     let reader = parser.read(&[], 0).map_err(ValidationError::Operation)?;
     let stated = accuracy::read(&parser, conditions.accuracies)?;
+    let memory = parser.memory();
+    // Properties are read only of a signature some key verified, so nothing
+    // unsigned is read of another.
+    let mut sources = memory.vector().into_owned();
+    let mut timestamps = None;
+    if let Some(signed) = &signed {
+        let (found, cause) = signed.embedded(&document, &access, &reader, memory)?;
+        sources = found;
+        if let Some(cause) = cause {
+            unread.get_or_insert(cause);
+        }
+        match signed.timestamps(&access) {
+            Ok(found) => timestamps = Some(found),
+            Err(error) => leave_out(&mut unread, error)?,
+        }
+    }
+    let values = Values::parse(&sources, &reader, memory, &mut unread)?;
     let scope = Scope {
         session,
         document: &document,
         access: &access,
         signature,
         result,
-        prepared: prepared.as_ref(),
+        signed: signed.as_ref(),
+        unconfirmed,
+        values: &values,
         countersigns,
+        enclosing: enclosing.as_ref(),
         parser: &parser,
         reader: &reader,
         stated: &stated,
         conditions,
     };
     let mut visitor = Some(visitor);
-    if let Some(prepared) = scope.prepared.filter(|_| scope.authenticated()) {
+    if let Some(timestamps) = &timestamps {
         let profile = match session.timestamp_token_encoding() {
             TimestampTokenEncoding::Declared => TokenProfile::Etsi,
             TimestampTokenEncoding::Ber => TokenProfile::Cms,
         };
-        let read = timestamp::with_tokens(
-            &document,
-            prepared,
-            &reader,
-            profile,
-            |operation, tokens| {
-                Ok::<_, Infallible>(
-                    xades_material::with_values(
-                        &document,
-                        prepared,
-                        operation,
-                        |operation, view| {
-                            let pools = Pools {
-                                operation,
-                                tokens: &tokens,
-                                view: &view,
-                            };
-                            let visitor = visitor.take();
-                            Ok::<_, Infallible>(
-                                visitor.map(|visitor| scope.decide(Some(&pools), None, visitor)),
-                            )
-                        },
-                    )
-                    .map_err(|error| ValidationError::Material(Box::new(error))),
-                )
-            },
-        );
-        let error = match read {
-            Ok(Ok(Some(decided))) => return decided,
-            Ok(Ok(None)) => Error::Changed.into(),
-            Ok(Err(error)) => error,
-            Err(error) => ValidationError::Tokens(Box::new(error)),
-        };
-        if !is_unreadable(&error) {
-            return Err(error);
+        let decided = timestamps.with_tokens(&document, &reader, profile, |operation, tokens| {
+            let pools = Pools {
+                operation,
+                tokens: &tokens,
+                timestamps,
+            };
+            let visitor = visitor.take()?;
+            Some(scope.decide(Some(&pools), unread.as_ref(), visitor))
+        });
+        match decided {
+            Ok(Some(decided)) => return decided,
+            Ok(None) => return Err(Error::Changed.into()),
+            Err(error) => leave_out(&mut unread, error)?,
         }
-        unread = Some(error);
     }
     match visitor {
         Some(visitor) => scope.decide(None, unread.as_ref(), visitor),
         // A fault raised after the decision was handed out.
         None => Err(unread.unwrap_or_else(|| Error::Changed.into())),
     }
+}
+
+/// Whether some key verified the signature value.
+fn is_authenticated(result: &VerifyResult) -> bool {
+    !matches!(
+        result.status,
+        DsigStatus::Invalid(FailureReason::SignatureMismatch | FailureReason::KeyNotFound)
+    )
 }
 
 /// The verification result of `signature`, when its value was checked.
@@ -399,8 +410,6 @@ fn checked_result<'e, W: Work>(
         })
 }
 
-type PreparedIn<'a, 'v, 's, 'i, W> = Prepared<Document<'a, 'v, 's, 'i, W>>;
-
 type BindingIn<'a, 'v, 's, 'i, W> = Binding<Document<'a, 'v, 's, 'i, W>>;
 
 /// Whether `signature` countersigns its enclosing one, if it is a
@@ -421,34 +430,14 @@ fn countersigned<'a, 'v, 's, 'i, W: Work>(
     }
 }
 
-/// The qualifying properties of `signature`: none for a signature without
-/// them or in another syntax.
-fn properties<'a, 'v, 's, 'i, W: Work>(
-    session: &VerifiedSession<'v, 's, 'i, W>,
-    access: &Access<'_, Document<'a, 'v, 's, 'i, W>, W>,
-    signature: NodeIdentity,
-    enclosing: Option<&BindingIn<'a, 'v, 's, 'i, W>>,
-) -> Result<Option<PreparedIn<'a, 'v, 's, 'i, W>>, ValidationError> {
-    if crate::ts101903::ts101903_signature(session, access, signature)? {
-        return Ok(None);
-    }
-    // The base structure alone: which level the signature reaches is another
-    // question, and every timestamp and value it carries is read either way.
-    match prepare::prepare(access, signature, Level::Basic, enclosing) {
-        Ok(prepared) => Ok(Some(prepared)),
-        Err(prepare::Error::Container(ContainerError::Missing {
-            local: "QualifyingProperties",
-            ..
-        })) => Ok(None),
-        Err(error) => Err(ValidationError::Prepare(Box::new(error))),
-    }
-}
+type Tokens<'t> = TokenView<'t, NodeIdentity, DocumentIdentity, u64>;
+type Carried<'t> = CarriedMaterial<'t, NodeIdentity, DocumentIdentity, u64>;
 
-/// The timestamp tokens and validation data of the document, frozen.
-struct Pools<'p, 't> {
+/// The timestamp properties of the signature and their tokens, frozen.
+struct Pools<'p, 't, 'a, 'v, 's, 'i, W: Work> {
     operation: &'p Reader<'t>,
-    tokens: &'p TokenView<'t, NodeIdentity, DocumentIdentity, u64>,
-    view: &'p View<'t, NodeIdentity, DocumentIdentity, u64>,
+    tokens: &'p Tokens<'t>,
+    timestamps: &'p Timestamps<'p, 'a, 'v, 's, 'i, W>,
 }
 
 /// One signature and everything the decision reads about it.
@@ -458,8 +447,14 @@ struct Scope<'c, 'a, 'v, 's, 'i, W: Work> {
     access: &'c Access<'c, Document<'a, 'v, 's, 'i, W>, W>,
     signature: NodeIdentity,
     result: &'c VerifyResult,
-    prepared: Option<&'c PreparedIn<'a, 'v, 's, 'i, W>>,
+    signed: Option<&'c Signed<'a, 'v, 's, 'i, W>>,
+    /// Whether it signs properties that are not read, so that its signer is
+    /// known from the unsigned `KeyInfo` only.
+    unconfirmed: bool,
+    /// What its unsigned properties embed.
+    values: &'c Values<'c>,
     countersigns: Option<bool>,
+    enclosing: Option<&'c BindingIn<'a, 'v, 's, 'i, W>>,
     parser: &'c Parser,
     reader: &'c Reader<'c>,
     stated: &'c [accuracy::Stated<'c>],
@@ -485,23 +480,18 @@ impl<'c> Supplied<'c> {
 }
 
 impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
-    /// Whether some key verified the signature value.
-    fn authenticated(&self) -> bool {
-        !matches!(
-            self.result.status,
-            DsigStatus::Invalid(FailureReason::SignatureMismatch | FailureReason::KeyNotFound)
-        )
-    }
-
     /// Every certificate the signature, its tokens and its validation data
     /// carry or the caller supplies, with the element carrying each.
     fn certificates<'d>(
         &self,
-        pools: Option<&'d Pools<'d, 'd>>,
+        tokens: Option<&'d Tokens<'d>>,
         key_info: &'d [(NodeIdentity, Certificate<'d>)],
         supplied: [&'d [Certificate<'d>]; 2],
         basic: &'d [Placed<'d, &'d BasicResponse<'d>>],
-    ) -> Result<Certificates<'d>, Error> {
+    ) -> Result<Certificates<'d>, Error>
+    where
+        'c: 'd,
+    {
         let memory = self.parser.memory();
         let mut placed = memory.vector();
         let mut add = |value: &'d Certificate<'d>, place| {
@@ -511,16 +501,11 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
                 place,
             })
         };
-        for (node, certificate) in key_info {
+        for (node, certificate) in key_info.iter().chain(&self.values.certificates) {
             add(certificate, Some(*node))?;
         }
-        if let Some(pools) = pools {
-            for value in pools.view.values() {
-                if let Value::Certificate(certificate) = &value.value {
-                    add(certificate, Some(value.location.node))?;
-                }
-            }
-            for (source, reading) in pools.tokens.sources().iter().zip(pools.tokens.readings()) {
+        if let Some(tokens) = tokens {
+            for (source, reading) in tokens.sources().iter().zip(tokens.readings()) {
                 for certificate in reading.token().message().certificates() {
                     add(certificate, Some(source.location().node))?;
                 }
@@ -542,13 +527,20 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     /// Decide over `pools`, or over the signature alone without them.
     fn decide<R>(
         &self,
-        pools: Option<&Pools<'_, '_>>,
+        pools: Option<&Pools<'_, '_, 'a, 'v, 's, 'i, W>>,
         unread: Option<&ValidationError>,
         visitor: impl for<'d> FnOnce(&SignatureDecision<'d>) -> R,
     ) -> Result<R, ValidationError> {
         let memory = self.parser.memory();
         let conditions = self.conditions;
-        let decoded = path::key_info_certificates(self.session, [self.signature], memory)?;
+        let mut decoded = memory.vector();
+        path::each_key_info_certificate(self.session, self.signature, memory, |node, bytes| {
+            match bytes {
+                Ok(bytes) => Ok(decoded.try_push((node, bytes))?),
+                Err(error) if is_undecodable(&error) => Ok(()),
+                Err(error) => Err(error),
+            }
+        })?;
         let mut key_info = memory.vector();
         for (node, bytes) in &decoded {
             // A KeyInfo value that is no certificate identifies nobody.
@@ -573,9 +565,10 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             },
             None => None,
         };
-        let (lists, basic) = self.status_sources(pools, carried.as_ref(), &external)?;
-        let certificates =
-            self.certificates(pools, &key_info, [&supplied.named, configured], &basic)?;
+        let token_view = pools.map(|pools| pools.tokens);
+        let (lists, basic) = self.status_sources(token_view.zip(carried.as_ref()), &external)?;
+        let named = [&*supplied.named, configured];
+        let certificates = self.certificates(token_view, &key_info, named, &basic)?;
         let responses = distinct(&basic, memory)?;
         let mut offered = memory.vector();
         for anchor in anchors {
@@ -614,20 +607,20 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         let signer = signer::identify(
             self.document,
             self.signature,
-            self.prepared,
+            self.signed,
             &Candidates {
                 known: &certificates.values,
                 key_info: &own,
             },
-            self.authenticated(),
+            &self.result.status,
             memory,
         )?;
-        let stamps = match (self.prepared, pools) {
-            (Some(prepared), Some(pools)) => {
+        let stamps = match pools {
+            Some(pools) => {
                 let named = (&*supplied.named, &supplied_parent);
-                self.stamps(prepared, pools, named, &evidence, &catalogue)?
+                self.stamps(pools, &key_info, named, &evidence, &catalogue)?
             }
-            _ => Stamps::none(memory),
+            None => Stamps::none(memory),
         };
         self.conclude(signer, stamps, &evidence, &catalogue, unread, visitor)
     }
@@ -635,21 +628,27 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     /// Check every timestamp token of the signature's own properties.
     fn stamps<'d>(
         &self,
-        prepared: &PreparedIn<'a, 'v, 's, 'i, W>,
-        pools: &'d Pools<'d, 'd>,
+        pools: &'d Pools<'d, 'd, 'a, 'v, 's, 'i, W>,
+        key_info: &'d [(NodeIdentity, Certificate<'d>)],
         (named, named_parent): (&'d [Certificate<'d>], &'d Reader<'d>),
         evidence: &Evidence<'d>,
         catalogue: &Catalogue<'_>,
-    ) -> Result<Stamps, ValidationError> {
-        let document_der = incorporated_certificates(pools.view, evidence.memory)?;
-        let incorporated = read_certificates(self.parser, &document_der)?;
+    ) -> Result<Stamps, ValidationError>
+    where
+        'c: 'd,
+    {
+        // The check reads its candidate signers under one shared parent.
+        let mut der = evidence.memory.vector();
+        for (_, certificate) in key_info.iter().chain(&self.values.certificates) {
+            der.try_push(certificate.as_bytes()).map_err(Error::from)?;
+        }
+        let incorporated = read_certificates(self.parser, &der)?;
         TokenScope {
             access: self.access,
-            prepared,
+            timestamps: pools.timestamps,
             check: OwnCheck {
                 document: self.document,
-                prepared,
-                stamps: None,
+                stamped: pools.timestamps.stamped(),
                 stated: self.stated,
                 reader: self.reader,
                 utc: self.conditions.utc,
@@ -705,8 +704,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     /// carrying each: the document's, its tokens' and the caller's.
     fn status_sources<'d>(
         &self,
-        pools: Option<&'d Pools<'d, 'd>>,
-        carried: Option<&'d CarriedMaterial<'d, NodeIdentity, DocumentIdentity, u64>>,
+        carried: Option<(&'d Tokens<'d>, &'d Carried<'d>)>,
         external: &'d External<'d>,
     ) -> Result<
         (
@@ -714,7 +712,10 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             OwnedVec<Placed<'d, &'d BasicResponse<'d>>>,
         ),
         Error,
-    > {
+    >
+    where
+        'c: 'd,
+    {
         let memory = self.parser.memory();
         let (mut lists, mut responses) = (memory.vector(), memory.vector());
         let mut add_list = |value: &'d CertificateList<'d>, place| {
@@ -731,23 +732,19 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
                 place,
             })
         };
-        if let Some(pools) = pools {
-            for value in pools.view.values() {
-                if let Value::Crl(list) = &value.value {
-                    add_list(list, Some(value.location.node))?;
-                }
+        for (node, list) in &self.values.lists {
+            add_list(list, Some(*node))?;
+        }
+        for (node, response) in &self.values.responses {
+            add_response(response, Some(*node))?;
+        }
+        if let Some((tokens, carried)) = carried {
+            let token = |index: usize| Some(tokens.sources().get(index)?.location().node);
+            for list in carried.crls() {
+                add_list(&list.value, token(list.origin.token))?;
             }
-            for basic in pools.view.basic_responses() {
-                add_response(basic.response(), Some(basic.location().node))?;
-            }
-            let token = |index: usize| Some(pools.tokens.sources().get(index)?.location().node);
-            if let Some(carried) = carried {
-                for list in carried.crls() {
-                    add_list(&list.value, token(list.origin.token))?;
-                }
-                for basic in carried.basic_responses() {
-                    add_response(&basic.value, token(basic.origin.token))?;
-                }
+            for basic in carried.basic_responses() {
+                add_response(&basic.value, token(basic.origin.token))?;
             }
         }
         for list in external.crls() {
@@ -771,8 +768,8 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     ) -> Result<R, ValidationError> {
         let memory = evidence.memory;
         let conditions = self.conditions;
-        let claimed_time = match self.prepared.filter(|_| self.authenticated()) {
-            Some(prepared) => signer::claimed_time(self.document, prepared, self.access)?,
+        let claimed_time = match self.signed {
+            Some(own) => signer::claimed_time(self.document, own, self.access)?,
             None => None,
         };
         let mut found = SignatureDecision {
@@ -811,9 +808,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             memory,
         )?;
         let references = self.references(memory)?;
-        let elements = self.prepared.map_or(Elements::NONE, |prepared| {
-            signer::elements::<W>(prepared, claimed_time.is_some(), stamps.content.is_some())
-        });
+        let elements = self.elements(claimed_time.is_some(), stamps.content.is_some())?;
         let facts = Facts {
             format: Format::Conformant,
             context: Context::Ready,
@@ -855,6 +850,13 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             let ordinal = stamps.tokens[answer.index].ordinal;
             stamps.decisions[ordinal].decision = Some(answer.decision);
         }
+        if self.unconfirmed && report.decision == Decision::Passed {
+            // EN 319 102-1 §5.2.3: the signed reference to the certificate is
+            // what identifies the signer.
+            found.signer = None;
+            found.tokens = &stamps.decisions;
+            return Ok(visitor(&found));
+        }
         let chains = paths.decisions(memory)?;
         found.decision = report.decision;
         found.stage = Some(report.stage);
@@ -865,6 +867,22 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         found.tokens = &stamps.decisions;
         found.truncated |= paths.truncated;
         Ok(visitor(&found))
+    }
+
+    /// The elements the signature carries, beside what was found of its
+    /// claimed signing time and content timestamps.
+    fn elements(&self, claimed: bool, content: bool) -> Result<Elements, ValidationError> {
+        let mut elements = match self.signed {
+            Some(signed) => signed.elements(self.access, self.enclosing)?,
+            None => Elements::NONE,
+        };
+        if claimed {
+            elements = elements.with(Element::ClaimedSigningTime);
+        }
+        if content {
+            elements = elements.with(Element::ContentTimestamp);
+        }
+        Ok(elements)
     }
 
     fn policy_refuses_reference(&self) -> bool {
@@ -893,7 +911,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     fn signature_method(
         &self,
     ) -> Result<Option<xml_sec::xmldsig::SignatureAlgorithm>, ValidationError> {
-        if !self.authenticated() {
+        if !is_authenticated(self.result) {
             return Ok(None);
         }
         let selected = self

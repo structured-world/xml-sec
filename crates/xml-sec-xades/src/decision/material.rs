@@ -50,8 +50,7 @@ const UNKNOWN_SCHEME: Scheme = Scheme {
 
 /// The hash an XML digest method computes; [`Hash::Other`] when the shared
 /// vocabulary has no name for it.
-#[must_use]
-pub fn hash_of(digest: DigestAlgorithm) -> Hash {
+pub(super) fn hash_of(digest: DigestAlgorithm) -> Hash {
     HASHES
         .iter()
         .find(|(known, ..)| *known == digest)
@@ -61,8 +60,7 @@ pub fn hash_of(digest: DigestAlgorithm) -> Hash {
 /// The family and message hash of a fixed asymmetric signature method, which
 /// has none for `EdDSA`. A method the shared vocabulary cannot describe
 /// (HMAC, parameterized RSA-PSS, prehashed `EdDSA`, post-quantum) has no entry.
-#[must_use]
-pub fn suite_of(algorithm: SignatureAlgorithm) -> Option<(Family, Option<Hash>)> {
+pub(super) fn suite_of(algorithm: SignatureAlgorithm) -> Option<(Family, Option<Hash>)> {
     use SignatureAlgorithm as S;
     let (family, hash) = match algorithm {
         S::Ed25519 => return Some((Family::Ed25519, None)),

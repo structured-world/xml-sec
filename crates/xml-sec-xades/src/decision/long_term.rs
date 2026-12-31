@@ -15,6 +15,9 @@ use structured_ltv::validation::{Chain, Facts, Hash, Requirements, RevocationRet
 use structured_pkix::Certificate;
 use structured_pkix::temporal::Instant;
 
+#[cfg(test)]
+mod tests;
+
 /// One historical chain with its members' status data, issuer to target.
 struct PastChain {
     chain: Chain,

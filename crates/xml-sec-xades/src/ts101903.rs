@@ -23,8 +23,9 @@ use xml_sec::xmldsig::VerifiedSession;
 pub(crate) fn syntaxes(policy: XadesSyntax) -> Syntaxes {
     match policy {
         XadesSyntax::En319132 => Syntaxes::En319132,
-        // The historical vocabularies are read only where an operation names
-        // one; a document never selects them.
+        // This reader tells two syntaxes apart by their namespaces. The other
+        // historical vocabularies are read where the caller names one, or by
+        // `decide`, which reads whichever the policy admits.
         XadesSyntax::WithTs101903V122 | XadesSyntax::WithHistoricalVocabularies => {
             Syntaxes::WithTs101903V122
         }
@@ -32,7 +33,7 @@ pub(crate) fn syntaxes(policy: XadesSyntax) -> Syntaxes {
 }
 
 /// Whether `policy` admits a signature read in the vocabulary of `profile`.
-fn admits(policy: XadesSyntax, profile: Profile) -> bool {
+pub(crate) fn admits(policy: XadesSyntax, profile: Profile) -> bool {
     match profile {
         Profile::V122 => policy >= XadesSyntax::WithTs101903V122,
         Profile::V111 | Profile::PreEn => policy >= XadesSyntax::WithHistoricalVocabularies,

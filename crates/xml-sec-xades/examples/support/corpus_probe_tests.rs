@@ -1,66 +1,6 @@
 use super::{date_time, declarations, tokens};
 
 #[test]
-fn a_token_copied_into_another_property_keeps_that_propertys_result() {
-    // The same token bytes under an ArchiveTimeStamp stamp other input than
-    // under the SignatureTimeStamp they were made for; each property's own
-    // result applies, never the first one found for those bytes.
-    use xml_sec_xades::{TimestampRole, TokenIntegrity};
-    let token = vec![1, 2, 3];
-    let declared = super::etsi::Declared {
-        signature_timestamps: vec![token.clone()],
-        archive_timestamps: vec![token.clone()],
-        token_integrity: vec![
-            (
-                TimestampRole::Signature,
-                token.clone(),
-                Some(TokenIntegrity::Intact),
-            ),
-            (
-                TimestampRole::Archive,
-                token.clone(),
-                Some(TokenIntegrity::ImprintMismatch),
-            ),
-        ],
-        ..super::etsi::Declared::default()
-    };
-    assert_eq!(
-        declared.intact(TimestampRole::Signature, 0, &token),
-        Some(TokenIntegrity::Intact)
-    );
-    assert_eq!(
-        declared.intact(TimestampRole::Archive, 0, &token),
-        Some(TokenIntegrity::ImprintMismatch)
-    );
-    assert_eq!(declared.intact(TimestampRole::Archive, 0, &[9]), None);
-}
-
-#[test]
-fn a_rejected_token_keeps_its_cause_in_the_etsi_finding() {
-    // EN 319 102-1 V1.4.1 clause 5.2.7 tells a data hash mismatch (the
-    // token's imprint) apart from a signature that does not verify; a token
-    // that does not hold to its profile is a format failure.
-    use structured_ltv::validation::SubIndication;
-    use xml_sec_xades::TokenIntegrity;
-    for (integrity, sub) in [
-        (TokenIntegrity::ImprintMismatch, SubIndication::HashFailure),
-        (TokenIntegrity::ContentMismatch, SubIndication::HashFailure),
-        (
-            TokenIntegrity::SignatureInvalid,
-            SubIndication::SigCryptoFailure,
-        ),
-        (TokenIntegrity::Rejected, SubIndication::FormatFailure),
-    ] {
-        assert_eq!(
-            super::etsi::token_finding(integrity),
-            Some(sub),
-            "{integrity:?}"
-        );
-    }
-    assert_eq!(super::etsi::token_finding(TokenIntegrity::Intact), None);
-}
-
-#[test]
 fn supplied_detached_objects_are_signed_data_the_probe_obtains() {
     // EN 319 102-1 V1.4.1 clause 5.2.7.4 step 1: a detached object neither
     // validator receives is signed data that cannot be obtained; the same
@@ -177,32 +117,37 @@ fn a_token_that_passed_its_validation_reads_as_passed() {
     // TOTAL_PASSED is a signature's conclusion and read as a failed token.
     use structured_ltv::validation::SubIndication;
     use structured_ltv::validation::long_term::Decision;
-    let mut each = vec![serde_json::json!({ "role": "Signature", "current": null })];
-    super::etsi::record(&mut each, Decision::Passed);
-    assert_eq!(each[0]["current"]["indication"], "PASSED");
-    assert_eq!(each[0]["current"]["sub"], serde_json::Value::Null);
-    super::etsi::record(&mut each, Decision::Finding(SubIndication::HashFailure));
-    assert_eq!(each[0]["current"]["indication"], "FAILED");
-    assert_eq!(each[0]["current"]["sub"], "HASH_FAILURE");
+    let passed = super::etsi::token_decision(Decision::Passed);
+    assert_eq!(
+        passed,
+        serde_json::json!({ "indication": "PASSED", "sub": null })
+    );
+    let failed = super::etsi::token_decision(Decision::Finding(SubIndication::HashFailure));
+    assert_eq!(
+        failed,
+        serde_json::json!({ "indication": "FAILED", "sub": "HASH_FAILURE" })
+    );
 }
 
 #[test]
-fn tokens_a_failed_process_did_not_reach_stay_unjudged_beside_decided_ones() {
-    // A process failure on the second token keeps the first token's result;
-    // the second and every later one are listed as not judged.
+fn declared_tokens_the_decision_does_not_name_stay_unjudged_beside_judged_ones() {
+    // Each judged row answers one declared token of its own role; every other
+    // declared token is listed as not judged.
+    use xml_sec_xades::TimestampRole;
     let declared = super::etsi::Declared {
-        signature_timestamps: vec![vec![1], vec![2]],
-        archive_timestamps: vec![vec![3]],
+        tokens: vec![
+            TimestampRole::Signature,
+            TimestampRole::Signature,
+            TimestampRole::Archive,
+        ],
         ..super::etsi::Declared::default()
     };
-    let decided = serde_json::json!({ "role": "Signature", "current": { "indication": "PASSED", "sub": null } });
-    let failed = serde_json::json!({ "role": "Signature", "current": null });
-    let rows = super::etsi::with_unjudged_rest(&declared, vec![decided.clone(), failed.clone()]);
+    let judged = serde_json::json!({ "role": "Signature", "current": { "indication": "PASSED", "sub": null } });
     assert_eq!(
-        rows,
+        super::etsi::with_unjudged(&declared, vec![judged.clone()]),
         [
-            decided,
-            failed,
+            judged,
+            serde_json::json!({ "role": "Signature", "current": null }),
             serde_json::json!({ "role": "Archive", "current": null })
         ]
     );
@@ -210,12 +155,12 @@ fn tokens_a_failed_process_did_not_reach_stay_unjudged_beside_decided_ones() {
 
 #[test]
 fn an_assessment_cut_short_lists_every_declared_token_unjudged() {
-    // A chain search over its step budget ends the signature's assessment
-    // before any token is placed: each declared token still has a row, so
-    // the report tells an incomplete assessment from no timestamps at all.
+    // An exhausted budget ends the signature's assessment before any token is
+    // placed: each declared token still has a row, so the report tells an
+    // incomplete assessment from no timestamps at all.
+    use xml_sec_xades::TimestampRole;
     let declared = super::etsi::Declared {
-        signature_timestamps: vec![vec![1]],
-        archive_timestamps: vec![vec![3]],
+        tokens: vec![TimestampRole::Signature, TimestampRole::Archive],
         ..super::etsi::Declared::default()
     };
     let rendered = super::etsi::incomplete(&declared, "candidate steps exceeded");
@@ -226,32 +171,6 @@ fn an_assessment_cut_short_lists_every_declared_token_unjudged() {
             { "role": "Signature", "current": null },
             { "role": "Archive", "current": null }
         ])
-    );
-}
-
-#[test]
-fn a_refs_only_timestamp_is_told_apart_from_a_sig_and_refs_one() {
-    // A RefsOnlyTimeStamp covers the references alone, a SigAndRefs one also
-    // the signature value and its timestamps (TS 101 903 V1.4.2 7.5.1,
-    // 7.5.2): the two must reach the process under their own roles.
-    use xml_sec_xades::TimestampRole;
-    let declared = super::etsi::Declared {
-        validation_timestamps: vec![vec![1], vec![2], vec![3]],
-        refs_only: vec![false, true, false],
-        ..super::etsi::Declared::default()
-    };
-    let roles: Vec<_> = declared
-        .tokens()
-        .into_iter()
-        .map(|(role, occurrence, _)| (role, occurrence))
-        .collect();
-    assert_eq!(
-        roles,
-        [
-            (TimestampRole::SignatureAndReferences, 0),
-            (TimestampRole::ReferencesOnly, 0),
-            (TimestampRole::SignatureAndReferences, 1),
-        ]
     );
 }
 
@@ -457,85 +376,6 @@ fn an_issuer_the_provider_cannot_verify_establishes_no_edge() {
 }
 
 #[test]
-fn a_delta_crl_finding_keeps_its_complete_crl_as_provenance() {
-    // A delta CRL's status stands only with the complete CRL it is read
-    // against: the long-term process must prove both in the past, so the
-    // base CRL and its signer travel with the finding, and a finding whose
-    // base signer the comparison does not know cannot be used at all.
-    let memory = super::account();
-    let parser = structured_asn1::Parser::der(memory);
-    let issuer = structured_pkix::Certificate::read(&parser, ISSUER, 0).unwrap();
-    let root = structured_pkix::Certificate::read(&parser, ROOT, 0).unwrap();
-    let catalogue = super::etsi::long_term::Catalogue {
-        tokens: 0,
-        certificates: vec![&issuer, &root],
-        sources: 2,
-        positions: Vec::new(),
-    };
-    let record = |base: Option<(usize, Vec<u8>)>| super::etsi::Record {
-        source: 1,
-        signer: ISSUER.to_vec(),
-        base,
-        issued: structured_pkix::temporal::Instant::new(1_700_000_000, 0).unwrap(),
-        revoked: None,
-    };
-    let data = super::etsi::long_term::data(&[record(Some((0, ROOT.to_vec())))], &catalogue);
-    let base = data[0].base.expect("the delta keeps its complete CRL");
-    assert_eq!(base.object, catalogue.source(0));
-    assert_ne!(base.issuer, data[0].issuer);
-    assert!(
-        super::etsi::long_term::data(&[record(None)], &catalogue)[0]
-            .base
-            .is_none()
-    );
-    let unknown = super::etsi::long_term::data(&[record(Some((0, b"other".to_vec())))], &catalogue);
-    assert!(unknown.is_empty());
-}
-
-#[test]
-fn a_chain_search_past_its_bound_is_an_error_not_an_absent_chain() {
-    // Certificates sharing their names multiply the orderings the search
-    // tries; one cut short must not read as "no valid path".
-    let memory = super::account();
-    let parser = structured_asn1::Parser::der(memory.clone());
-    let carried = super::pool(B_T);
-    let pool: Vec<_> = carried
-        .iter()
-        .map(|der| structured_pkix::Certificate::read(&parser, der, 0).unwrap())
-        .collect();
-    let anchors = [structured_pkix::Certificate::read(&parser, ROOT, 0).unwrap()];
-    let declared = declarations(B_T);
-    let signer = super::etsi::signing_certificate(&declared[0], &pool, &memory).unwrap();
-    let issuers = [structured_pkix::Certificate::read(&parser, ISSUER, 0).unwrap()];
-    let bounds = super::etsi::search_bounds();
-    let found =
-        super::etsi::candidates_within(signer, &issuers, &anchors, &memory, bounds).unwrap();
-    assert_eq!(found.len(), 1);
-    let tight = structured_pkix::path::Bounds { edges: 1, ..bounds };
-    let cut =
-        super::etsi::candidates_within(signer, &issuers, &anchors, &memory, tight).unwrap_err();
-    assert!(cut.contains("stopped"), "{cut}");
-}
-
-#[test]
-fn a_reference_digest_the_profile_refuses_is_unknown_to_the_process() {
-    // The strict profiles admit RSA-SHA224 signatures but not a SHA-224
-    // reference digest; the one hash list of the constraints holds SHA-224
-    // for the suite, so the reference digest must not be presented as it.
-    use structured_ltv::validation::Hash;
-    let references = [Hash::Sha256, Hash::Sha384, Hash::Sha512];
-    assert_eq!(
-        super::etsi::reference_hash(Some(DigestAlgorithm::Sha224), &references),
-        Hash::Other
-    );
-    assert_eq!(
-        super::etsi::reference_hash(Some(DigestAlgorithm::Sha256), &references),
-        Hash::Sha256
-    );
-    assert_eq!(super::etsi::reference_hash(None, &references), Hash::Other);
-}
-
-#[test]
 fn certificate_values_join_the_pool() {
     // EN 319 132-1 section 5.5.1: CertificateValues carries the issuers as
     // EncapsulatedX509Certificate; without them a signer in KeyInfo would
@@ -568,22 +408,13 @@ fn a_readable_token_keeps_its_authorities_when_another_is_unreadable() {
 }
 
 #[test]
-fn only_an_elements_value_is_read_and_where_the_element_is() {
-    // A certificate in a comment carries nothing and has no place in the
-    // document, which archive coverage reads; the element's character
+fn only_an_elements_value_is_read() {
+    // A certificate in a comment carries nothing; an element's character
     // references (`&#13;` in base64) are part of its value.
     let text = "<a xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\
-        <!-- <X509Certificate>AQ==</X509Certificate> -->\
+        <!-- <X509Certificate>Ag==</X509Certificate> -->\
         <b/><X509Certificate>A&#13;Q==</X509Certificate></a>";
-    let found = tokens::values_at(text, tokens::Field::Certificate);
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].1, vec![1]);
-    let before = tokens::values_at(
-        "<a xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\
-         <X509Certificate>AQ==</X509Certificate><b/></a>",
-        tokens::Field::Certificate,
-    );
-    assert!(before[0].0 < found[0].0, "{before:?} {found:?}");
+    assert_eq!(tokens::values(text, tokens::Field::Certificate), [vec![1]]);
 }
 
 #[test]
@@ -642,7 +473,10 @@ fn a_token_whose_base64_does_not_decode_is_reported_not_dropped() {
     assert!(failures[0].contains("base64"), "{failures:?}");
     assert_eq!(authorities, tokens::token_authorities(readable, &[]).0);
     let declared = declarations(&text);
-    assert_eq!(declared[0].signature_timestamps.len(), 1);
+    assert_eq!(
+        declared[0].tokens,
+        [xml_sec_xades::TimestampRole::Signature]
+    );
     assert_eq!(declared[0].undecodable_timestamps.len(), 1);
 }
 
@@ -709,10 +543,9 @@ fn a_timestamp_property_counts_only_in_its_own_container() {
   </ds:Object>
 </ds:Signature>"##;
     let found = declarations(text);
-    assert_eq!(found[0].signature_timestamps, Vec::<Vec<u8>>::new());
     assert_eq!(
-        found[0].content_timestamps,
-        [(xml_sec_xades::TimestampRole::AllDataObjects, vec![2])]
+        found[0].tokens,
+        [xml_sec_xades::TimestampRole::AllDataObjects]
     );
 }
 
@@ -764,35 +597,6 @@ fn a_reference_whose_transform_may_cut_the_claims_signs_none_of_them() {
 }
 
 #[test]
-fn a_certificate_carried_twice_is_one_catalogued_object_at_both_places() {
-    // A responder certificate after an archive timestamp and again inside an
-    // OCSP response before it is one object: the record it signs cites that
-    // object, which the copy inside the imprint covers.
-    let mut entries: Vec<&[u8]> = Vec::new();
-    let mut positions = Vec::new();
-    let same = |one: &&[u8], other: &&[u8]| one == other;
-    super::etsi::catalogue_entry(&mut entries, &mut positions, b"responder", vec![40], same);
-    super::etsi::catalogue_entry(&mut entries, &mut positions, b"anchor", Vec::new(), same);
-    super::etsi::catalogue_entry(&mut entries, &mut positions, b"responder", vec![12], same);
-    assert_eq!(entries, [&b"responder"[..], &b"anchor"[..]]);
-    assert_eq!(positions, [vec![12, 40], Vec::new()]);
-    let covered: Vec<usize> =
-        super::etsi::long_term::archived_within(&positions, entries.len(), &[(0, 20)]).collect();
-    assert_eq!(covered, [0]);
-}
-
-#[test]
-fn a_token_generated_after_the_validation_time_did_not_exist_then() {
-    // A token's own checks leave its generation time to the caller: one
-    // generated after the validation time is not evaluated at it and proves
-    // no existence, while one generated at or before it is.
-    let now = super::etsi::instant(1_000);
-    assert!(super::etsi::existed(1_000, now));
-    assert!(super::etsi::existed(999, now));
-    assert!(!super::etsi::existed(1_001, now));
-}
-
-#[test]
 fn a_whitespace_spelled_root_pointer_names_the_whole_document() {
     // The verifier resolves `xpointer( / )` as the whole document, so the
     // probe reads it as the root, not as an id() pointer that names nothing.
@@ -820,24 +624,6 @@ fn a_qualifying_properties_outside_the_xades_namespaces_is_not_the_signatures() 
     );
     assert_ne!(decoy, CLAIMS);
     assert_eq!(declarations(&decoy)[0].signing_time, Some(1_577_836_800));
-}
-
-#[test]
-fn an_entity_supplied_certificate_is_where_the_entity_is_referenced() {
-    // EN 319 132-1 section 5.5.2: an archive timestamp covers the validation
-    // data before it in the document. A certificate an internal entity
-    // supplies after the timestamp is there, not at the entity declaration
-    // before it.
-    let text = "<!DOCTYPE a [<!ENTITY c \"<ds:X509Certificate>AQ==</ds:X509Certificate>\">]>\
-        <a xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\" \
-        xmlns:x=\"http://uri.etsi.org/01903/v1.4.1#\">\
-        <ds:Signature><ds:Object><x:QualifyingProperties><x:ArchiveTimeStamp>\
-        <x:EncapsulatedTimeStamp>Ag==</x:EncapsulatedTimeStamp>\
-        </x:ArchiveTimeStamp></x:QualifyingProperties></ds:Object></ds:Signature>&c;</a>";
-    let certificate = tokens::values_at(text, tokens::Field::Certificate);
-    let token = tokens::values_at(text, tokens::Field::TIMESTAMP);
-    assert_eq!(certificate.len(), 1);
-    assert!(token[0].0 < certificate[0].0, "{token:?} {certificate:?}");
 }
 
 /// A signature with two tokens in one `ArchiveTimeStamp` and one in a later
@@ -869,135 +655,22 @@ fn only_the_signatures_own_timestamp_properties_are_counted_in_every_form() {
     // EN 319 132-1 Annex A: the V2 validation-data timestamps of the v1.4.1
     // namespace keep the references-only and signature-and-references
     // coverage apart. Only the XAdES properties of this signature's own
-    // UnsignedSignatureProperties count, the path check_tokens reads; a
-    // same-named element elsewhere would take a genuine token's result.
+    // UnsignedSignatureProperties count, the ones the decision reads; a
+    // same-named element elsewhere would take a genuine token's row.
+    use xml_sec_xades::TimestampRole as Role;
     let found = declarations(STAMPED);
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].signature_timestamps, [vec![1]]);
-    assert_eq!(found[0].validation_timestamps, [vec![2], vec![3]]);
-    assert_eq!(found[0].refs_only, [false, true]);
-    assert_eq!(found[0].archive_timestamps, [vec![4], vec![5], vec![6]]);
-}
-
-#[test]
-fn a_certificate_only_the_caller_supplies_is_never_archived() {
-    // An archive imprint authenticates what the document holds inside it
-    // (EN 319 132-1 section 5.5.2); a trust anchor only the caller supplies
-    // has no place in the document, so no archive timestamp covers it.
-    let positions = [vec![3], Vec::new(), vec![9]];
-    let covered: Vec<usize> =
-        super::etsi::long_term::archived_within(&positions, 3, &[(0, 5)]).collect();
-    assert_eq!(covered, [0]);
-}
-
-/// Two signatures: the first carries a CRL before its archive timestamp and
-/// a certificate in its `KeyInfo`; the second references the document element
-/// through the enveloped-signature transform and a data object that stands
-/// after its own archive timestamp and carries the same certificate, and adds
-/// a CRL after that timestamp.
-const SIBLINGS: &str = r##"<doc Id="doc" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" xmlns:x="http://uri.etsi.org/01903/v1.3.2#">
-<ds:Signature Id="a">
-  <ds:SignedInfo/>
-  <ds:KeyInfo><ds:X509Data><ds:X509Certificate>BA==</ds:X509Certificate></ds:X509Data></ds:KeyInfo>
-  <ds:Object><x:QualifyingProperties Target="#a"><x:UnsignedProperties><x:UnsignedSignatureProperties>
-    <x:RevocationValues><x:CRLValues><x:EncapsulatedCRLValue>AQ==</x:EncapsulatedCRLValue></x:CRLValues></x:RevocationValues>
-    <x:ArchiveTimeStamp><x:EncapsulatedTimeStamp>Ag==</x:EncapsulatedTimeStamp></x:ArchiveTimeStamp>
-  </x:UnsignedSignatureProperties></x:UnsignedProperties></x:QualifyingProperties></ds:Object>
-</ds:Signature>
-<ds:Signature Id="b">
-  <ds:SignedInfo>
-    <ds:Reference URI="#data"/>
-    <ds:Reference URI="#doc"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/></ds:Transforms></ds:Reference>
-  </ds:SignedInfo>
-  <ds:Object><x:QualifyingProperties Target="#b"><x:UnsignedProperties><x:UnsignedSignatureProperties>
-    <x:ArchiveTimeStamp><x:EncapsulatedTimeStamp>Aw==</x:EncapsulatedTimeStamp></x:ArchiveTimeStamp>
-    <x:RevocationValues><x:CRLValues><x:EncapsulatedCRLValue>BQ==</x:EncapsulatedCRLValue></x:CRLValues></x:RevocationValues>
-  </x:UnsignedSignatureProperties></x:UnsignedProperties></x:QualifyingProperties></ds:Object>
-</ds:Signature>
-<Data Id="data"><ds:X509Certificate>BA==</ds:X509Certificate></Data>
-</doc>"##;
-
-#[test]
-fn an_archive_timestamp_covers_what_its_imprint_takes_in() {
-    // EN 319 132-1 section 5.5.2: an archive imprint takes in this
-    // signature's referenced data objects, KeyInfo, other ds:Objects and the
-    // unsigned properties before the timestamp. Document order alone would
-    // hand the second signature the first one's CRL, which its imprint never
-    // read, and withhold the certificate in the data object it references,
-    // which stands after the timestamp.
-    // The second signature's whole-document reference reads the document
-    // without that signature (enveloped-signature transform), so its own CRL
-    // added after the timestamp is not covered either; and a value is
-    // covered when any of its places lies inside, the certificate standing
-    // first outside (the first signature's KeyInfo) and again inside.
-    let covered = |text: &str, signature: usize| {
-        let found = declarations(text);
-        let positions = super::document_positions(text);
-        let places: Vec<Vec<usize>> = positions.iter().map(|(_, places)| places.clone()).collect();
-        let imprint = &found[signature].archive_coverage[0];
-        super::etsi::long_term::archived_within(&places, places.len(), imprint)
-            .map(|index| positions[index].0.clone())
-            .collect::<Vec<Vec<u8>>>()
-    };
-    let first = covered(SIBLINGS, 0);
-    assert!(first.contains(&vec![1]), "its own earlier CRL");
-    // With its data-object reference alone, the second signature's imprint
-    // reads neither the first signature nor its own later CRL.
-    let data_only = SIBLINGS.replace(
-        "<ds:Reference URI=\"#doc\"><ds:Transforms><ds:Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/></ds:Transforms></ds:Reference>",
-        "",
-    );
-    assert_ne!(data_only, SIBLINGS);
-    let second = covered(&data_only, 1);
-    assert!(!second.contains(&vec![1]), "another signature's CRL");
-    assert!(
-        !second.contains(&vec![5]),
-        "its own CRL after the timestamp"
-    );
-    assert!(
-        second.contains(&vec![4]),
-        "a later certificate its reference names"
-    );
-    // The whole-document reference reads the first signature too, but not
-    // the second one itself, which the enveloped-signature transform drops
-    // with the CRL it added after the timestamp.
-    let second = covered(SIBLINGS, 1);
-    assert!(
-        second.contains(&vec![1]),
-        "a sibling inside the referenced document"
-    );
-    assert!(!second.contains(&vec![5]), "its own CRL, enveloped out");
-    // A transform that may drop values (XPath here) establishes no coverage.
-    let filtered = data_only.replace(
-        "<ds:Reference URI=\"#data\"/>",
-        "<ds:Reference URI=\"#data\"><ds:Transforms><ds:Transform \
-         Algorithm=\"http://www.w3.org/TR/1999/REC-xpath-19991116\"/></ds:Transforms></ds:Reference>",
-    );
-    assert_ne!(filtered, data_only);
-    assert!(
-        !covered(&filtered, 1).contains(&vec![4]),
-        "an XPath-filtered reference"
-    );
-}
-
-#[test]
-fn tokens_of_one_archive_timestamp_do_not_cover_each_other() {
-    // EN 319 132-1 section 5.5.2: every token of one ArchiveTimeStamp stamps
-    // the same input, which neither of them is part of; a token of an earlier
-    // ArchiveTimeStamp is part of a later one's input.
-    let found = declarations(STAMPED);
-    let positions = &found[0].archive_positions;
-    assert_eq!(positions[0], positions[1]);
-    assert!(positions[1] < positions[2]);
     assert_eq!(
-        super::etsi::earlier_archives(positions, 0),
-        Vec::<usize>::new()
+        found[0].tokens,
+        [
+            Role::Signature,
+            Role::SignatureAndReferences,
+            Role::ReferencesOnly,
+            Role::Archive,
+            Role::Archive,
+            Role::Archive,
+        ]
     );
-    assert_eq!(
-        super::etsi::earlier_archives(positions, 1),
-        Vec::<usize>::new()
-    );
-    assert_eq!(super::etsi::earlier_archives(positions, 2), [0, 1]);
 }
 
 #[test]
@@ -1200,7 +873,6 @@ fn the_declared_algorithms_are_read_from_the_signatures_own_signed_info() {
     let found = declarations(DECOYED);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].method, Some(SignatureAlgorithm::RsaSha1));
-    assert_eq!(found[0].digests, [Some(DigestAlgorithm::Sha1)]);
     // Nor does a SignedInfo inside an Object name a target the signature
     // must cover.
     assert_eq!(super::targets(DECOYED), [super::Target::Id("o".into())]);

@@ -7,6 +7,7 @@ use super::chains::{Evidence, PathFacts, path_facts};
 use super::fault::is_token_rejected;
 use super::long_term::{Past, Token, past};
 use super::material::{imprint_hash, scheme_of, token_finding};
+use super::reading::Timestamps;
 use crate::basic::ValidationError;
 use crate::level::{OwnCheck, Refusal};
 use crate::tokens::{TimestampRole, TokenIntegrity};
@@ -23,8 +24,6 @@ use structured_ltv::validation::{
 };
 use structured_pkix::Certificate;
 use structured_pkix::temporal::Instant;
-use structured_xades::prepare::Prepared;
-use structured_xades::timestamp::{Input, RequirementError};
 use structured_xades::xml::Access;
 use xml_sec::document::NodeIdentity;
 use xml_sec::xmldsig::cms::CmsProvider;
@@ -111,7 +110,7 @@ impl Stamps {
 /// What checking the tokens of one signature reads.
 pub(super) struct TokenScope<'c, 'd, 'a, 'v, 's, 'i, W: Work> {
     pub(super) access: &'c Access<'c, Document<'a, 'v, 's, 'i, W>, W>,
-    pub(super) prepared: &'c Prepared<Document<'a, 'v, 's, 'i, W>>,
+    pub(super) timestamps: &'c Timestamps<'c, 'a, 'v, 's, 'i, W>,
     pub(super) check: OwnCheck<'d, 'd, 'a, 'v, 's, 'i, W>,
     pub(super) cms: &'c CmsProvider<'c>,
     pub(super) evidence: &'c Evidence<'d>,
@@ -334,13 +333,11 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
         if source.role() == TimestampRole::Signature {
             return Ok(covered.into_owned());
         }
-        let requirement = |error| ValidationError::Requirements(Box::new(error));
-        let stamp = &self.prepared.timestamps()[source.stamp_index()];
-        let input = Input::prepare(self.check.document, self.prepared.bound(), stamp, memory)
-            .map_err(|error| requirement(error.into()))?;
-        let coverage = input
-            .element_coverage(memory)
-            .map_err(|error| requirement(RequirementError::Coverage(error)))?;
+        let document = self.check.document;
+        let index = source.stamp_index();
+        let Some(coverage) = self.timestamps.coverage(document, index, memory)? else {
+            return Ok(covered.into_owned());
+        };
         let tokens = self
             .check
             .tokens

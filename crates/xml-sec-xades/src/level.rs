@@ -53,6 +53,7 @@ use structured_xades::timestamp::{
 };
 use structured_xades::unsigned::Requirements;
 use structured_xades::xml::{Access, Xml};
+use structured_xades::{binding, extended, legacy};
 use xml_sec::document::{DocumentIdentity, NodeIdentity};
 use xml_sec::policy::TimestampTokenEncoding;
 use xml_sec::xmldsig::cms::CmsProvider;
@@ -487,8 +488,10 @@ fn token_check<'p, 't, W: Work>(
 ) -> Result<Result<TokenActor<'p, 't>, TimestampFailure>, ValidationError> {
     OwnCheck {
         document: stage.document,
-        prepared: stage.prepared,
-        stamps: Some(pools.stamps),
+        stamped: Stamped::Baseline {
+            prepared: stage.prepared,
+            counters: Some(pools.stamps),
+        },
         stated: stage.stated,
         reader: stage.operation,
         utc: inputs.utc,
@@ -503,15 +506,39 @@ fn token_check<'p, 't, W: Work>(
     .token(cms, ordinal)
 }
 
+/// The timestamp properties whose tokens a pool holds, in the vocabulary the
+/// signature was read in.
+pub(crate) enum Stamped<'p, X: Xml> {
+    /// EN 319 132-1 properties.
+    Baseline {
+        prepared: &'p Prepared<X>,
+        /// The countersignatures' timestamp properties, for a pool that holds
+        /// their tokens.
+        counters: Option<&'p Stamps>,
+    },
+    /// EN 319 132-1 properties read without the rules of a baseline profile.
+    Extended {
+        bound: &'p binding::Selected<X>,
+        properties: &'p extended::Properties<X>,
+    },
+    /// The properties of a historical vocabulary.
+    Historical(&'p legacy::Inventory<'p, X>),
+}
+
+impl<X: Xml> Clone for Stamped<'_, X> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<X: Xml> Copy for Stamped<'_, X> {}
+
 /// What checking one timestamp token on its own reads: the signature's
-/// prepared properties, the frozen token pool and the certificates its
+/// timestamp properties, the frozen token pool and the certificates its
 /// signer may be among.
 pub(crate) struct OwnCheck<'p, 't, 'a, 'v, 's, 'i, W: Work> {
     pub(crate) document: &'p Document<'a, 'v, 's, 'i, W>,
-    pub(crate) prepared: &'p Prepared<Document<'a, 'v, 's, 'i, W>>,
-    /// The countersignatures' timestamp properties, for a pool that holds
-    /// their tokens.
-    pub(crate) stamps: Option<&'p Stamps>,
+    pub(crate) stamped: Stamped<'p, Document<'a, 'v, 's, 'i, W>>,
     pub(crate) stated: &'p [Stated<'p>],
     pub(crate) reader: &'p Reader<'p>,
     pub(crate) utc: &'t LeapTable<'t>,
@@ -587,7 +614,6 @@ impl<'p, 't, W: Work> OwnCheck<'p, 't, '_, '_, '_, '_, W> {
         ordinal: usize,
     ) -> Result<Result<TokenActor<'p, 't>, Refusal>, ValidationError> {
         let tokens = self.tokens;
-        let roots = self.prepared.timestamps();
         let source = &tokens.sources()[ordinal];
         let Some((certificate, parent)) =
             token_signer(tokens, ordinal, self.supplied, self.supplied_parent)?
@@ -615,20 +641,42 @@ impl<'p, 't, W: Work> OwnCheck<'p, 't, '_, '_, '_, '_, W> {
         // The pool's entry carries the token in the encoding its profile
         // accepted, so neither branch re-reads it in another encoding.
         let entry = tokens.entry(ordinal).expect("ordinal within the pool");
-        let (cause, actor) = if let Some(stamp) = roots.get(source.stamp_index()) {
-            check.check_actor_from(
-                self.prepared.bound(),
-                stamp,
+        let (cause, actor) = match self.stamped {
+            Stamped::Baseline { prepared, counters } => {
+                let roots = prepared.timestamps();
+                if let Some(stamp) = roots.get(source.stamp_index()) {
+                    check.check_actor_from(
+                        prepared.bound(),
+                        stamp,
+                        entry,
+                        self.operation,
+                        unrecognized(),
+                        refusal,
+                    )
+                } else if let Some(stamps) = counters {
+                    let counter = &stamps.entries()[source.stamp_index() - roots.len()];
+                    check.check_counter_from(
+                        counter,
+                        entry,
+                        self.operation,
+                        unrecognized(),
+                        refusal,
+                    )
+                } else {
+                    unreachable!("a pool without countersignature properties holds root tokens")
+                }
+            }
+            Stamped::Extended { bound, properties } => check.check_actor_from(
+                bound,
+                &properties.timestamps()[source.stamp_index()],
                 entry,
                 self.operation,
                 unrecognized(),
                 refusal,
-            )
-        } else if let Some(stamps) = self.stamps {
-            let counter = &stamps.entries()[source.stamp_index() - roots.len()];
-            check.check_counter_from(counter, entry, self.operation, unrecognized(), refusal)
-        } else {
-            unreachable!("a pool without countersignature properties holds only root tokens")
+            ),
+            Stamped::Historical(inventory) => {
+                inventory.check_actor_from(&check, entry, self.operation, unrecognized(), refusal)
+            }
         }
         .map_err(|error| ValidationError::Timestamp(Box::new(error)))?;
         Ok(actor.ok_or(cause))
