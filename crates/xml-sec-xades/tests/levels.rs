@@ -8,13 +8,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use structured_asn1::Oid;
-use structured_asn1::memory::{Memory, MemoryAccount};
+use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
 use structured_cms::timestamp::{Accuracy, PolicyAccuracy};
 use structured_ltv::pki::{CrlReading, MemberStatus};
 use structured_pkix::crl::{CombinedEntry, EntryLookup};
 use structured_pkix::temporal::LeapTable;
 use structured_xades::baseline::Evidence;
 use xml_sec::XmlDocument;
+use xml_sec::error::account_refusal;
 use xml_sec::policy::{Instant, ManifestProcessing, TimestampTokenEncoding, VerificationPolicy};
 use xml_sec::xmldsig::{
     DefaultKeyResolver, DsigError, KeyResolverConfig, UriTypeSet, VerificationRequest,
@@ -1207,7 +1208,22 @@ fn every_work_ceiling_refuses_without_a_partial_level() {
         match result {
             Ok(Ok(Outcome::Assessed(true))) => met = true,
             Ok(Ok(other)) => panic!("resource refusal became a fact: {other:?}"),
-            Ok(Err(_)) | Err(_) => assert!(!met, "a larger ceiling failed at {work}"),
+            Ok(Err(error)) => {
+                assert!(!met, "a larger ceiling failed at {work}");
+                assert_eq!(
+                    error.account_refusal(),
+                    Some(MemoryError::WorkExceeded),
+                    "{work}: {error:?}"
+                );
+            }
+            Err(error) => {
+                assert!(!met, "a larger ceiling failed at {work}");
+                assert_eq!(
+                    account_refusal(&error),
+                    Some(MemoryError::WorkExceeded),
+                    "{work}: {error:?}"
+                );
+            }
         }
         work += work / 3;
     }
@@ -1234,7 +1250,22 @@ fn every_storage_ceiling_refuses_without_a_partial_level() {
         match result {
             Ok(Ok(Outcome::Assessed(true))) => met = true,
             Ok(Ok(other)) => panic!("resource refusal became a fact: {other:?}"),
-            Ok(Err(_)) | Err(_) => assert!(!met, "a larger ceiling failed at {memory}"),
+            Ok(Err(error)) => {
+                assert!(!met, "a larger ceiling failed at {memory}");
+                assert_eq!(
+                    error.account_refusal(),
+                    Some(MemoryError::LimitExceeded),
+                    "{memory}: {error:?}"
+                );
+            }
+            Err(error) => {
+                assert!(!met, "a larger ceiling failed at {memory}");
+                assert_eq!(
+                    account_refusal(&error),
+                    Some(MemoryError::LimitExceeded),
+                    "{memory}: {error:?}"
+                );
+            }
         }
         memory += memory / 3;
     }

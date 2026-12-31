@@ -4,8 +4,9 @@ use alloc::{boxed::Box, format};
 use core::convert::Infallible;
 
 use crate::accuracy::{self, AuthorityAccuracy, Stated};
-use crate::basic::{Stage, Timing, ValidationError, Vocabulary, with_stage};
-use crate::path::{self, Authorities, PathFailure};
+use crate::basic::{Stage, Supplied, Timing, ValidationError, Vocabulary, with_stage};
+use crate::fault::{self, Fault};
+use crate::path::{self, Authorities, DecidedPath, PathFailure};
 use crate::status::{self, StatusError};
 use crate::{Document, Error, Outcome, Report};
 use structured_asn1::memory::{Execution, Memory, OwnedVec, Work};
@@ -253,11 +254,51 @@ pub fn validate<W: Work, R>(
     )
 }
 
+/// [`validate`] over a session that verified each signature with a carried
+/// key and judged no certificate path: `paths` are the ones
+/// [`decide`](crate::decide) accepted, so the signature is not verified again
+/// to learn its level.
+///
+/// Every path is checked here as verification's own would be. It has to end
+/// at one of [`Inputs::anchors`] and to belong to the key that verified its
+/// signature; any other leaves the signature without a path
+/// ([`Outcome::Path`]). A path verification validated itself is preferred.
+///
+/// # Errors
+/// Returns the original cause of the stage that could not complete.
+pub fn validate_on_decided_paths<W: Work, R>(
+    session: &VerifiedSession<'_, '_, '_, W>,
+    signature: N,
+    inputs: &Inputs<'_>,
+    paths: &[DecidedPath<'_>],
+    visitor: impl for<'a> FnOnce(&Level<'a>) -> R,
+) -> Result<Outcome<R>, ValidationError> {
+    validate_along(
+        session,
+        signature,
+        inputs,
+        paths,
+        Vocabulary::Baseline,
+        Baseline(visitor),
+    )
+}
+
 /// [`validate`] for any [`Visit`]or.
 pub(crate) fn validate_with<W: Work, V: Visit<W>>(
     session: &VerifiedSession<'_, '_, '_, W>,
     signature: N,
     inputs: &Inputs<'_>,
+    vocabulary: Vocabulary,
+    visitor: V,
+) -> Result<Outcome<V::Output>, ValidationError> {
+    validate_along(session, signature, inputs, &[], vocabulary, visitor)
+}
+
+fn validate_along<W: Work, V: Visit<W>>(
+    session: &VerifiedSession<'_, '_, '_, W>,
+    signature: N,
+    inputs: &Inputs<'_>,
+    paths: &[DecidedPath<'_>],
     vocabulary: Vocabulary,
     visitor: V,
 ) -> Result<Outcome<V::Output>, ValidationError> {
@@ -277,7 +318,10 @@ pub(crate) fn validate_with<W: Work, V: Visit<W>>(
         vocabulary,
         // Verification's own path may end at any of them or pass through any of
         // them; only `anchors` end the paths this validation builds itself.
-        [inputs.anchors, inputs.certificates],
+        &Supplied {
+            certificates: [inputs.anchors, inputs.certificates],
+            paths,
+        },
         timing,
         |stage, basic| {
             if requirements == Requirements::Basic {
@@ -1079,8 +1123,15 @@ struct Assessed<'a, W: Work> {
     nodes: &'a [AuthorityNode<'a, 'a, 'a>],
 }
 
-fn placement_error(error: impl core::fmt::Debug) -> ValidationError {
-    ValidationError::Placement(format!("{error:?}"))
+/// `error` of a material check, as what `fault` says of it. A spent account
+/// keeps its own cause.
+fn placement_error<E: core::fmt::Debug>(
+    fault: impl FnOnce(&E) -> Fault,
+) -> impl FnOnce(E) -> ValidationError {
+    |error| match fault(&error).refusal() {
+        Some(cause) => Error::Resource(cause).into(),
+        None => ValidationError::Placement(format!("{error:?}")),
+    }
 }
 
 /// The B-LT reports, and the B-LTA census when the request asks for it.
@@ -1103,7 +1154,7 @@ fn material_level<W: Work, V: Visit<W>>(
         facts.index,
         access,
     )
-    .map_err(placement_error)?;
+    .map_err(placement_error(fault::participants))?;
     #[cfg(feature = "produce")]
     let visitor = match visitor.census(&Census {
         chain,
@@ -1123,7 +1174,7 @@ fn material_level<W: Work, V: Visit<W>>(
         &NoFormats,
         access,
     )
-    .map_err(placement_error)?;
+    .map_err(placement_error(fault::credentials))?;
     let long_term = composed::long_term(chain.timed, &x509, &format, access)
         .map_err(ValidationError::Participants)?;
     if chain.inputs.requirements == Requirements::LongTerm {
@@ -1338,7 +1389,7 @@ fn archival<W: Work, V: Visit<W>>(
             *evidence,
             access,
         )
-        .map_err(placement_error)?;
+        .map_err(placement_error(fault::archived))?;
         x509.try_push(material).map_err(Error::from)?;
         let format = material::credentials::check(
             facts.credentials,
@@ -1349,7 +1400,7 @@ fn archival<W: Work, V: Visit<W>>(
             &NoFormats,
             access,
         )
-        .map_err(placement_error)?;
+        .map_err(placement_error(fault::credentials))?;
         formats.try_push(format).map_err(Error::from)?;
     }
     let mut pairs = memory.vector();

@@ -347,6 +347,11 @@ pub fn decide<W: Work>(
             })
             .collect();
         rendered["tokens"] = with_unjudged(declared, judged).into();
+        rendered["token_faults"] = found
+            .token_faults()
+            .iter()
+            .map(|fault| json!({"token": fault.token(), "cause": format!("{:?}", fault.cause())}))
+            .collect();
         rendered["unread"] = json!(found.unread().map(|error| format!("{error:?}")));
         rendered["detail"] = json!({
             "chains": format!("{:?}", found.chains()),

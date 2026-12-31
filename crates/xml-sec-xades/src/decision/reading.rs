@@ -7,8 +7,8 @@
 //! `DataObjectFormat` for every reference, still has its signed certificate
 //! references honoured and its timestamps read.
 
-use super::fault::{is_reference_unusable, is_unreadable};
 use crate::basic::ValidationError;
+use crate::fault::{is_reference_unusable, is_unreadable};
 use crate::level::Stamped;
 use crate::ts101903::{Ts101903Error, admits, ts101903_signature};
 use crate::{Document, Error};

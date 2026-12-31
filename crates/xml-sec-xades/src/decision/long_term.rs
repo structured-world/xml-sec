@@ -132,7 +132,7 @@ pub(super) fn past(
             // A chain that held while its members were valid is a candidate
             // whatever the validation time says of it (§5.6.2.1).
             chain: Chain::Valid,
-            anchor: chain.anchor,
+            anchor: chain.route.anchor,
             validity: match model {
                 ValidityModel::Shell => history.validity,
                 ValidityModel::Chain => own,

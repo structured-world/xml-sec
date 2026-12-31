@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use structured_asn1::memory::{Memory, MemoryAccount};
+use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
 use structured_ltv::pki::status::Status;
 use structured_ltv::validation::long_term::{Decision, Stage};
 use structured_ltv::validation::{
@@ -15,6 +15,7 @@ use structured_ltv::validation::{
 };
 use structured_pkix::temporal::{Instant, LeapTable};
 use xml_sec::XmlDocument;
+use xml_sec::error::account_refusal;
 use xml_sec::policy::{Instant as PolicyInstant, VerificationPolicy, XadesSyntax};
 use xml_sec::xmldsig::{
     DefaultKeyResolver, DigestAlgorithm, DsigError, KeyInfo, KeyResolver, KeyResolverConfig,
@@ -514,7 +515,7 @@ fn an_embedded_crl_is_read_up_to_the_policy_ceiling() {
     let open = "<xades:EncapsulatedCRLValue>";
     let at = B_LT.find(open).expect("a CRL");
     let value = structured_base64::STANDARD
-        .encode(&long_crl(40_000))
+        .encode(&long_crl(150_000))
         .expect("the CRL encodes");
     let close = "</xades:EncapsulatedCRLValue>";
     let xml = [&B_LT[..at], open, &value, close, &B_LT[at..]].concat();
@@ -613,11 +614,24 @@ fn a_timestamp_whose_input_cannot_be_formed_is_rejected() {
     ]
     .concat();
     assert_ne!(xml, B_T);
-    let (tokens, best) = Case::new(&xml, &anchors)
-        .run(|found| (found.tokens().to_vec(), found.best_signature_time()))
+    let (tokens, best, faults) = Case::new(&xml, &anchors)
+        .run(|found| {
+            let faults: Vec<_> = found
+                .token_faults()
+                .iter()
+                .map(|fault| (fault.token(), format!("{:?}", fault.cause())))
+                .collect();
+            (found.tokens().to_vec(), found.best_signature_time(), faults)
+        })
         .expect("the decision completes");
     assert_eq!(tokens[0].integrity(), TokenIntegrity::Rejected);
     assert_eq!(best, Some(instant(AT)));
+    assert_eq!(faults.len(), 1);
+    assert_eq!(faults[0].0, 0);
+    assert!(
+        faults[0].1.contains("UnsupportedAlgorithm { uri: \"\" }"),
+        "{faults:?}"
+    );
 }
 
 #[test]
@@ -844,12 +858,34 @@ fn an_exhausted_budget_is_an_error_not_a_finding() {
     for step in 0..=steps {
         let work = enough * step / steps;
         match decided(work) {
-            Err(_) => {}
-            Ok(Err(_)) => stopped += 1,
+            Err(error) => assert_eq!(
+                account_refusal(&error),
+                Some(MemoryError::WorkExceeded),
+                "{work}: {error:?}"
+            ),
+            Ok(Err(error)) => {
+                stopped += 1;
+                assert_eq!(
+                    error.account_refusal(),
+                    Some(MemoryError::WorkExceeded),
+                    "{work}: {error:?}"
+                );
+            }
             Ok(Ok(decision)) => assert_eq!(decision, Decision::Passed, "{work}"),
         }
     }
     assert_ne!(stopped, 0);
+}
+
+#[test]
+fn a_failure_with_budget_left_names_no_spent_account() {
+    // The caller's anchor does not read: a larger account would not help.
+    let anchors = [recognized(b"not a certificate")];
+    let error = Case::new(B_LT, &anchors)
+        .attempt(decided)
+        .expect("the session completes")
+        .expect_err("the anchor is refused");
+    assert_eq!(error.account_refusal(), None, "{error:?}");
 }
 
 #[test]

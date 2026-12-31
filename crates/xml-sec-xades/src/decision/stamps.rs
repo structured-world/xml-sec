@@ -4,11 +4,11 @@
 use super::Conditions;
 use super::catalogue::Catalogue;
 use super::chains::{Evidence, PathFacts, path_facts};
-use super::fault::is_token_rejected;
 use super::long_term::{Past, Token, past};
 use super::material::{imprint_hash, scheme_of, token_finding};
 use super::reading::Timestamps;
-use crate::basic::ValidationError;
+use crate::basic::{TimestampCheckError, ValidationError};
+use crate::fault::is_token_rejected;
 use crate::level::{OwnCheck, Refusal};
 use crate::tokens::{TimestampRole, TokenIntegrity};
 use crate::{Document, Error};
@@ -81,10 +81,33 @@ impl TokenDecision {
     }
 }
 
+/// Why the check of one token stopped at something the token, or what its
+/// property stamps, is not allowed to be.
+#[derive(Debug)]
+pub struct TokenFault {
+    pub(super) token: usize,
+    pub(super) cause: Box<TimestampCheckError>,
+}
+
+impl TokenFault {
+    /// The position of the token among [`SignatureDecision::tokens`](crate::SignatureDecision::tokens).
+    #[must_use]
+    pub fn token(&self) -> usize {
+        self.token
+    }
+
+    /// The original cause.
+    #[must_use]
+    pub fn cause(&self) -> &TimestampCheckError {
+        &self.cause
+    }
+}
+
 /// Every token, its place in the long-term process and what it says about
 /// the signature.
 pub(super) struct Stamps {
     pub(super) decisions: OwnedVec<TokenDecision>,
+    pub(super) faults: OwnedVec<TokenFault>,
     pub(super) tokens: OwnedVec<Token>,
     pub(super) signature: OwnedVec<SignatureTimestamp>,
     /// The latest generation time a valid content timestamp proves: the
@@ -99,6 +122,7 @@ impl Stamps {
     pub(super) fn none(memory: &Memory) -> Self {
         Self {
             decisions: memory.vector().into_owned(),
+            faults: memory.vector().into_owned(),
             tokens: memory.vector().into_owned(),
             signature: memory.vector().into_owned(),
             content: None,
@@ -131,6 +155,8 @@ enum Checked<'d> {
     /// Its checks held, and the caller's UTC facts do not cover its time.
     Unplaced,
     Failed(TokenIntegrity),
+    /// The check stopped at a fault of the token.
+    Faulty(Box<TimestampCheckError>),
 }
 
 impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
@@ -139,12 +165,13 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
         let memory = self.evidence.memory;
         let sources = self.check.tokens.sources();
         let (mut decisions, mut tokens) = (memory.vector(), memory.vector());
-        let mut signature = memory.vector();
+        let (mut signature, mut faults) = (memory.vector(), memory.vector());
         let (mut content, mut truncated) = (None, false);
         for (ordinal, source) in sources.iter().enumerate() {
             let checked = self.own_checks(ordinal)?;
-            let integrity = match checked {
-                Checked::Failed(integrity) => integrity,
+            let integrity = match &checked {
+                Checked::Failed(integrity) => *integrity,
+                Checked::Faulty(_) => TokenIntegrity::Rejected,
                 Checked::Sound(_) | Checked::Unplaced => TokenIntegrity::Intact,
             };
             let mut decision = TokenDecision {
@@ -157,8 +184,15 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
             };
             let mut past = None;
             match checked {
-                Checked::Failed(integrity) => {
+                Checked::Failed(_) => {
                     decision.current = token_finding(integrity).map(Decision::Finding);
+                }
+                Checked::Faulty(cause) => {
+                    decision.current = token_finding(integrity).map(Decision::Finding);
+                    let token = ordinal;
+                    faults
+                        .try_push(TokenFault { token, cause })
+                        .map_err(Error::from)?;
                 }
                 Checked::Unplaced => {
                     let finding = SubIndication::Custom(Custom::TimeUncertain);
@@ -204,6 +238,7 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
         }
         Ok(Stamps {
             decisions: decisions.into_owned(),
+            faults: faults.into_owned(),
             tokens: tokens.into_owned(),
             signature: signature.into_owned(),
             content,
@@ -216,7 +251,7 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
             Ok(Ok(actor)) => actor,
             // One malformed token says nothing of the others.
             Err(ValidationError::Timestamp(error)) if is_token_rejected(&error) => {
-                return Ok(Checked::Failed(TokenIntegrity::Rejected));
+                return Ok(Checked::Faulty(error));
             }
             Err(error) => return Err(error),
             Ok(Err(refusal)) => {

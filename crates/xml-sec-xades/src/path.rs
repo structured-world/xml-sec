@@ -1,6 +1,7 @@
 //! The certificate paths xml-sec validated, re-checked by the shared processor.
 
 use crate::Error;
+use core::convert::Infallible;
 use structured_asn1::Parser;
 use structured_asn1::memory::{HashWork, Memory, MemoryError, OwnedVec, Work};
 use structured_ltv::pki::{CheckedPath, PathOutcome};
@@ -12,9 +13,15 @@ use structured_pkix::signature::SignatureValue;
 use structured_pkix::temporal::Instant;
 use structured_pkix::{AlgorithmIdentifier, Certificate};
 use xml_sec::document::NodeIdentity;
+use xml_sec::error::account_refusal;
 use xml_sec::policy::TrustAnchorSigner;
+use xml_sec::provider::KeyAssociation;
 use xml_sec::xmldsig::extension::{self, NodeView};
-use xml_sec::xmldsig::{KeyTrustEvidence, VerifiedSession, X509ChainError, X509TrustEvidence};
+use xml_sec::xmldsig::verify::CatalogueError;
+use xml_sec::xmldsig::{
+    KeyTrustEvidence, SignatureEvidence, VerifiedSession, VerifyResult, X509ChainError,
+    X509TrustEvidence,
+};
 
 #[cfg(test)]
 mod tests;
@@ -60,15 +67,62 @@ pub(crate) fn require_member<W: Work, Q: Work>(
     Err(Error::UnknownSignature)
 }
 
-/// The root and each incorporated countersignature whose verification
-/// validated an X.509 path. Other signatures of the document, including ones
-/// nested inside signed content, are not actors of this root.
+/// The verified outcome of one signature; `None` when it was refused before
+/// its value was checked.
+///
+/// # Errors
+/// An account spent while it was verified: that says nothing about the
+/// signature, so it is no refusal of it.
+pub(crate) fn outcome(entry: &SignatureEvidence) -> Result<Option<&VerifyResult>, Error> {
+    match entry.result() {
+        Ok(result) => Ok(Some(result)),
+        Err(error) => account_refusal(error).map_or(Ok(None), |cause| Err(cause.into())),
+    }
+}
+
+/// The path [`decide`](crate::decide) accepted for one signature, for a level
+/// validation whose session verified the signature without judging any path.
+#[derive(Debug, Clone, Copy)]
+pub struct DecidedPath<'a> {
+    /// The signature.
+    pub signature: NodeIdentity,
+    /// Its DER certificates, the signer first and the trust anchor last, as
+    /// [`ChainDecision::certificates`](crate::ChainDecision::certificates)
+    /// returns them.
+    pub certificates: &'a [&'a [u8]],
+    /// The instant the path was accepted at, as
+    /// [`ChainDecision::checked_at`](crate::ChainDecision::checked_at) returns it.
+    pub checked_at: Instant,
+}
+
+/// What names the path of one signer.
+#[derive(Clone, Copy)]
+pub(crate) enum SignerTrust<'e> {
+    /// Verification validated it.
+    Verified(&'e X509TrustEvidence),
+    /// The caller brings it from a decision; it proves nothing until checked.
+    Decided(DecidedPath<'e>),
+}
+
+impl SignerTrust<'_> {
+    fn checked_at(&self) -> Instant {
+        match self {
+            Self::Verified(evidence) => evidence.verification_time(),
+            Self::Decided(path) => path.checked_at,
+        }
+    }
+}
+
+/// The root and each incorporated countersignature whose path verification
+/// validated or `decided` brings. Other signatures of the document, including
+/// ones nested inside signed content, are not actors of this root.
 pub(crate) fn signers<'e, W: Work, Q: Work>(
     session: &'e VerifiedSession<'_, '_, '_, W>,
     root: NodeIdentity,
     counters: &[NodeIdentity],
+    decided: &[DecidedPath<'e>],
     work: &Q,
-) -> Result<OwnedVec<(NodeIdentity, &'e X509TrustEvidence)>, Error> {
+) -> Result<OwnedVec<(NodeIdentity, SignerTrust<'e>)>, Error> {
     let mut signers = work.vector();
     for entry in session.evidence().signatures() {
         let identity = entry.identity();
@@ -83,10 +137,18 @@ pub(crate) fn signers<'e, W: Work, Q: Work>(
         if identity != root && !counters.contains(&identity) {
             continue;
         }
-        if let Ok(result) = entry.result()
+        if let Some(result) = outcome(entry)?
             && let KeyTrustEvidence::ValidatedX509(evidence) = &result.key_trust
         {
-            signers.try_push((identity, evidence))?;
+            signers.try_push((identity, SignerTrust::Verified(evidence)))?;
+            continue;
+        }
+        for path in decided {
+            work.charge_work(identity.hash_work()?)?;
+            if path.signature == identity {
+                signers.try_push((identity, SignerTrust::Decided(*path)))?;
+                break;
+            }
         }
     }
     Ok(signers.into_owned())
@@ -138,15 +200,15 @@ pub(crate) fn each_key_info_certificate<W: Work, Q: Work>(
     Ok(())
 }
 
-/// The instant verification validated `signature`'s path at, if it did.
+/// The instant `signature`'s path was validated at, if it has one.
 pub(crate) fn verification_time(
-    signers: &[(NodeIdentity, &X509TrustEvidence)],
+    signers: &[(NodeIdentity, SignerTrust<'_>)],
     signature: NodeIdentity,
 ) -> Option<Instant> {
     signers
         .iter()
         .find(|(identity, _)| *identity == signature)
-        .map(|(_, evidence)| evidence.verification_time())
+        .map(|(_, trust)| trust.checked_at())
 }
 
 /// The decoded `KeyInfo` certificates followed by each of the caller's lists.
@@ -190,11 +252,11 @@ fn children<W: Work, Q: Work>(
     Ok(found.into_owned())
 }
 
-/// One signer, its trust evidence and its path as positions into the parsed
+/// One signer, what names its path and the path as positions into the parsed
 /// certificates, leaf to anchor.
 type SignerPath<'d> = (
     NodeIdentity,
-    &'d X509TrustEvidence,
+    SignerTrust<'d>,
     Result<OwnedVec<usize>, PathFailure>,
 );
 
@@ -206,10 +268,12 @@ pub(crate) struct Selection<'d> {
 
 /// Identify the exact certificates of each validated path among `candidates`
 /// by their recorded path identities, and parse each certificate once with
-/// the operation's policy-bounded certificate parser.
+/// the operation's policy-bounded certificate parser. A decided path is taken
+/// only when it ends at one of `anchors`.
 pub(crate) fn select<'d, Q: Work>(
-    signers: &[(NodeIdentity, &'d X509TrustEvidence)],
+    signers: &[(NodeIdentity, SignerTrust<'d>)],
     candidates: &[&'d [u8]],
+    anchors: &[&[u8]],
     parser: &'d Parser,
     work: &Q,
 ) -> Result<Selection<'d>, Error> {
@@ -222,7 +286,20 @@ pub(crate) fn select<'d, Q: Work>(
     let mut sources: OwnedVec<usize, Q> = work.vector();
     let mut certificates = work.vector();
     let mut selected = work.vector();
-    for (signature, evidence) in signers {
+    for (signature, trust) in signers {
+        let evidence = match trust {
+            SignerTrust::Verified(evidence) => evidence,
+            SignerTrust::Decided(decided) => {
+                let path = parse_decided(decided, anchors, parser, &mut certificates, work)?;
+                // `sources` stays parallel to `certificates`; no candidate
+                // has this position.
+                while sources.len() < certificates.len() {
+                    sources.try_push(usize::MAX)?;
+                }
+                selected.try_push((*signature, *trust, path))?;
+                continue;
+            }
+        };
         let mut path = work.vector();
         let mut missing = false;
         for fingerprint in evidence.certificate_fingerprints() {
@@ -245,7 +322,7 @@ pub(crate) fn select<'d, Q: Work>(
         }
         selected.try_push((
             *signature,
-            *evidence,
+            *trust,
             if missing {
                 Err(PathFailure::MissingCertificate)
             } else {
@@ -257,6 +334,35 @@ pub(crate) fn select<'d, Q: Work>(
         certificates: certificates.into_owned(),
         signers: selected.into_owned(),
     })
+}
+
+/// Parse the certificates of `decided` after those of other signers.
+fn parse_decided<'d, Q: Work>(
+    decided: &DecidedPath<'d>,
+    anchors: &[&[u8]],
+    parser: &'d Parser,
+    certificates: &mut OwnedVec<Certificate<'d>, Q>,
+    work: &Q,
+) -> Result<Result<OwnedVec<usize>, PathFailure>, Error> {
+    let Some(last) = decided.certificates.last() else {
+        return Ok(Err(PathFailure::NotValidated));
+    };
+    let mut anchored = false;
+    for anchor in anchors {
+        work.charge_work(u64::try_from(last.len()).map_err(|_| MemoryError::WorkExceeded)?)?;
+        anchored |= anchor == last;
+    }
+    if !anchored {
+        return Ok(Err(PathFailure::NotValidated));
+    }
+    let mut path = work.vector();
+    for bytes in decided.certificates {
+        let certificate =
+            Certificate::read(parser, bytes, 0).map_err(X509ChainError::Processing)?;
+        path.try_push(certificates.len())?;
+        certificates.try_push(certificate)?;
+    }
+    Ok(Ok(path.into_owned()))
 }
 
 fn find<Q: Work>(
@@ -323,14 +429,30 @@ pub(crate) fn check<'d, W: Work, Q: Work>(
     work: &Q,
 ) -> Result<Paths<'d>, Error> {
     let mut entries = work.vector();
-    for (signature, evidence, path) in &selection.signers {
+    for (signature, trust, path) in &selection.signers {
         let interval = span
             .filter(|_| *signature == root)
-            .unwrap_or_else(|| Interval::at_instant(evidence.verification_time()));
-        let outcome = match path {
+            .unwrap_or_else(|| Interval::at_instant(trust.checked_at()));
+        let mut outcome = match path {
             Ok(path) => checked(session, &selection.certificates, interval, path, work)?,
             Err(failure) => Err(*failure),
         };
+        // Verification's own path is the one its key came from; a path the
+        // caller brings must end at the key that verified this signature.
+        if let (SignerTrust::Decided(_), Ok(path)) = (trust, &outcome) {
+            let same = session.with_key_association_in(
+                *signature,
+                path.target().key(),
+                work,
+                |association| Ok::<_, Infallible>(association == KeyAssociation::Same),
+            );
+            match same {
+                Ok(true) => {}
+                Ok(false) => outcome = Err(PathFailure::NotValidated),
+                Err(CatalogueError::Processing(error)) => return Err(error.into()),
+                Err(CatalogueError::Visitor(never)) => match never {},
+            }
+        }
         entries.try_push((*signature, outcome))?;
     }
     Ok(Paths {

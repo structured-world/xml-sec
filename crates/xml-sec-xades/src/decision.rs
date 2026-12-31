@@ -8,7 +8,6 @@
 mod algorithms;
 mod catalogue;
 mod chains;
-mod fault;
 mod long_term;
 mod material;
 mod reading;
@@ -18,12 +17,12 @@ mod stamps;
 use alloc::boxed::Box;
 
 use crate::basic::{ValidationError, enclosing_counter};
+use crate::fault::{is_unbound_counter, is_undecodable};
 use crate::level::{ConfiguredResponder, External, Inputs, OwnCheck, read_certificates};
 use crate::tokens::END_OF_TIME;
 use crate::{AuthorityAccuracy, Document, Error, Requirements as Level, accuracy, path};
 use catalogue::{Catalogue, Distinct, Placed, distinct};
 use chains::{Evidence, PathFacts, path_facts};
-use fault::{is_unbound_counter, is_undecodable};
 use long_term::{LongTerm, past};
 use material::{reference_state, signature_materials, value_state};
 use reading::{Signed, Timestamps, Values, declares_signed_properties, leave_out};
@@ -51,7 +50,8 @@ use xml_sec::xmldsig::{DsigError, DsigStatus, FailureReason, VerifiedSession, Ve
 
 pub use algorithms::AlgorithmConstraints;
 pub use chains::ChainRejection;
-pub use stamps::TokenDecision;
+pub(crate) use chains::refuses_chain;
+pub use stamps::{TokenDecision, TokenFault};
 
 /// A trust anchor and what the caller's trust scheme says about it. Nothing
 /// here is inferred from the document or from another anchor.
@@ -111,6 +111,8 @@ pub struct ChainDecision<'a> {
     chain: Chain,
     rejection: Option<ChainRejection>,
     authorities: &'a [Status],
+    certificates: &'a [&'a [u8]],
+    checked_at: Option<Instant>,
 }
 
 impl<'a> ChainDecision<'a> {
@@ -137,6 +139,21 @@ impl<'a> ChainDecision<'a> {
     pub fn authorities(&self) -> &'a [Status] {
         self.authorities
     }
+
+    /// Its DER certificates, the signer first and the anchor last; one for a
+    /// signer that is itself an anchor.
+    #[must_use]
+    pub fn certificates(&self) -> &'a [&'a [u8]] {
+        self.certificates
+    }
+
+    /// The instant path validation was run at: the one nearest to
+    /// [`Conditions::now`] at which all its certificates below the anchor are
+    /// valid. None when there is no such instant.
+    #[must_use]
+    pub fn checked_at(&self) -> Option<Instant> {
+        self.checked_at
+    }
 }
 
 /// The decision on one signature with the facts it rests on.
@@ -152,6 +169,7 @@ pub struct SignatureDecision<'a> {
     countersigns: Option<bool>,
     chains: &'a [ChainDecision<'a>],
     tokens: &'a [TokenDecision],
+    token_faults: &'a [TokenFault],
     truncated: bool,
     unread: Option<&'a ValidationError>,
 }
@@ -223,6 +241,13 @@ impl<'a> SignatureDecision<'a> {
         self.tokens
     }
 
+    /// The original causes of tokens rejected because the token, or what its
+    /// property stamps, does not read or uses what the policy refuses.
+    #[must_use]
+    pub fn token_faults(&self) -> &'a [TokenFault] {
+        self.token_faults
+    }
+
     /// Whether a bound of the policy stopped a path search. A conclusion other
     /// than a passed one is then not final: another chain may exist.
     #[must_use]
@@ -250,7 +275,7 @@ impl PathFacts<'_> {
         for chain in &self.chains {
             views.try_push(Path {
                 chain: chain.chain,
-                anchor: anchors[chain.anchor].recognition,
+                anchor: anchors[chain.route.anchor].recognition,
                 authorities: &chain.statuses,
                 materials: &chain.materials,
                 revocation_issuers: &chain.issuers,
@@ -265,10 +290,12 @@ impl PathFacts<'_> {
         let mut decisions = memory.vector();
         for chain in &self.chains {
             decisions.try_push(ChainDecision {
-                anchor: chain.anchor,
+                anchor: chain.route.anchor,
                 chain: chain.chain,
                 rejection: chain.rejection,
                 authorities: &chain.statuses,
+                certificates: &chain.route.certificates,
+                checked_at: chain.route.checked_at,
             })?;
         }
         Ok(decisions.into_owned())
@@ -395,19 +422,15 @@ fn checked_result<'e, W: Work>(
     session: &'e VerifiedSession<'_, '_, '_, W>,
     signature: NodeIdentity,
 ) -> Result<&'e VerifyResult, Error> {
-    session
+    let entry = session
         .evidence()
         .signatures()
         .iter()
         .find(|entry| entry.identity() == signature)
-        .ok_or(Error::UnknownSignature)?
-        .result()
-        .as_ref()
-        .map_err(|_| {
-            Error::Verification(DsigError::InvalidRequest {
-                reason: "the Signature was refused before its value was checked",
-            })
-        })
+        .ok_or(Error::UnknownSignature)?;
+    path::outcome(entry)?.ok_or(Error::Verification(DsigError::InvalidRequest {
+        reason: "the Signature was refused before its value was checked",
+    }))
 }
 
 type BindingIn<'a, 'v, 's, 'i, W> = Binding<Document<'a, 'v, 's, 'i, W>>;
@@ -783,6 +806,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             countersigns: self.countersigns,
             chains: &[],
             tokens: &[],
+            token_faults: &stamps.faults,
             truncated: stamps.truncated,
             unread,
         };

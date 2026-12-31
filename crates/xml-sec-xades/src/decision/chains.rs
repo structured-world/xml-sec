@@ -86,12 +86,42 @@ pub(super) struct History<'d> {
     pub(super) members: OwnedVec<MemberRecords<'d>>,
 }
 
+/// Which certificates one prospective chain is made of.
+pub(super) struct Route<'d> {
+    /// Position of its anchor among the supplied ones.
+    pub(super) anchor: usize,
+    /// DER, signer first and anchor last.
+    pub(super) certificates: OwnedVec<&'d [u8]>,
+    /// The instant path validation was run at, when it was.
+    pub(super) checked_at: Option<Instant>,
+}
+
+impl<'d> Route<'d> {
+    /// The route from `chain`, signer first, to the anchor at `position`. An
+    /// anchor that is itself the signer has no `chain`.
+    fn new(
+        chain: &[&'d Certificate<'d>],
+        position: usize,
+        evidence: &Evidence<'d>,
+    ) -> Result<Self, MemoryError> {
+        let mut certificates = evidence.memory.vector();
+        for certificate in chain {
+            certificates.try_push(certificate.as_bytes())?;
+        }
+        certificates.try_push(evidence.anchors[position].as_bytes())?;
+        Ok(Self {
+            anchor: position,
+            certificates: certificates.into_owned(),
+            checked_at: None,
+        })
+    }
+}
+
 /// One prospective chain.
 pub(super) struct ChainFacts<'d> {
     pub(super) chain: Chain,
     pub(super) rejection: Option<ChainRejection>,
-    /// Position of its anchor among the supplied ones.
-    pub(super) anchor: usize,
+    pub(super) route: Route<'d>,
     pub(super) statuses: OwnedVec<Status>,
     pub(super) materials: OwnedVec<Material>,
     pub(super) issuers: OwnedVec<RevocationIssuer>,
@@ -101,17 +131,17 @@ pub(super) struct ChainFacts<'d> {
     pub(super) history: Option<History<'d>>,
 }
 
-impl ChainFacts<'_> {
+impl<'d> ChainFacts<'d> {
     fn without_members(
         chain: Chain,
         rejection: Option<ChainRejection>,
-        anchor: usize,
+        route: Route<'d>,
         memory: &Memory,
     ) -> Self {
         Self {
             chain,
             rejection,
-            anchor,
+            route,
             statuses: memory.vector().into_owned(),
             materials: memory.vector().into_owned(),
             issuers: memory.vector().into_owned(),
@@ -158,7 +188,7 @@ fn joint_validity<'c, 'd: 'c>(
 /// Whether `error` says that this chain does not hold, rather than that its
 /// check could not be completed: one candidate with a key the policy refuses
 /// or a method the provider lacks must not hide another.
-pub(super) fn refuses_chain(error: &X509ChainError) -> bool {
+pub(crate) fn refuses_chain(error: &X509ChainError) -> bool {
     match error {
         X509ChainError::Provider(ProviderError::Unsupported { .. })
         | X509ChainError::UnsupportedSignature(_)
@@ -217,8 +247,10 @@ pub(super) fn path_facts<'d, W: Work>(
         } else {
             Chain::Valid
         };
+        let mut route = Route::new(&[], anchor, evidence).map_err(Error::from)?;
+        route.checked_at = Some(evidence.now);
         chains
-            .try_push(ChainFacts::without_members(chain, None, anchor, memory))
+            .try_push(ChainFacts::without_members(chain, None, route, memory))
             .map_err(Error::from)?;
         facts.signer.revocation = Status::NotRevoked {
             basis: 0,
@@ -297,8 +329,9 @@ fn chain_facts<'d, W: Work>(
 ) -> Result<ChainOutcome<'d>, StatusError> {
     let (now, memory) = (evidence.now, evidence.memory);
     let anchor = &evidence.anchors[position];
-    let rejected = |reason| ChainOutcome {
-        facts: ChainFacts::without_members(Chain::GeneralFailure, Some(reason), position, memory),
+    let mut route = Route::new(chain, position, evidence).map_err(Error::from)?;
+    let rejected = |reason, route| ChainOutcome {
+        facts: ChainFacts::without_members(Chain::GeneralFailure, Some(reason), route, memory),
         signer: Status::NoEvidence,
         expiry: ExpiryEvidence::Unestablished,
     };
@@ -307,12 +340,13 @@ fn chain_facts<'d, W: Work>(
     // members are held to `now` below, and past certificate validation
     // (§5.6.2.1) needs the chain at the times it was valid.
     let Some(joint) = joint_validity(signer, chain) else {
-        return Ok(rejected(ChainRejection::NeverValidTogether));
+        return Ok(rejected(ChainRejection::NeverValidTogether, route));
     };
     let at = now.max(joint.not_before).min(joint.not_after);
+    route.checked_at = Some(at);
     let path = match checked(session, chain, anchor, Interval::at_instant(at), memory)? {
         Ok(path) => path,
-        Err(failure) => return Ok(rejected(ChainRejection::Path(failure))),
+        Err(failure) => return Ok(rejected(ChainRejection::Path(failure), route)),
     };
     let authorities_valid = chain.iter().skip(1).all(|member| {
         let own = validity(member);
@@ -366,7 +400,7 @@ fn chain_facts<'d, W: Work>(
                 Chain::GeneralFailure
             },
             rejection: (!authorities_valid).then_some(ChainRejection::AuthorityOutsideValidity),
-            anchor: position,
+            route,
             statuses: statuses.into_owned(),
             materials: materials.into_owned(),
             issuers: issuers.into_owned(),

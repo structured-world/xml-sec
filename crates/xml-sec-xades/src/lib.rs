@@ -103,6 +103,7 @@ mod decision;
 #[cfg(feature = "produce")]
 mod draft;
 mod evidence;
+mod fault;
 mod historical_xml;
 mod level;
 mod path;
@@ -144,14 +145,15 @@ pub use create::{
 };
 pub use decision::{
     AlgorithmConstraints, ChainDecision, ChainRejection, Conditions, SignatureDecision,
-    TokenDecision, TrustedAnchor, decide,
+    TokenDecision, TokenFault, TrustedAnchor, decide,
 };
 #[cfg(feature = "produce")]
 pub use draft::{Draft, DraftError};
 pub use level::{
     ConfiguredResponder, Inputs, Level, NoCredential, RenewalFailure, TimestampFailure, validate,
+    validate_on_decided_paths,
 };
-pub use path::CounterPathError;
+pub use path::{CounterPathError, DecidedPath};
 pub use status::{StatusError, StatusFailure};
 pub use structured_xades::container::Syntax;
 pub use structured_xades::unsigned::Requirements;
@@ -219,7 +221,7 @@ pub enum Error {
     Certificate(#[from] X509ChainError),
     /// The current execution refused work or storage.
     #[error("XAdES adapter resource failure: {0}")]
-    Resource(MemoryError),
+    Resource(#[source] MemoryError),
     /// The signature is not part of the verified request.
     #[error("signature is not part of the verified request")]
     UnknownSignature,

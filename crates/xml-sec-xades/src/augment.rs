@@ -38,7 +38,7 @@ pub use validation_data::{
 };
 
 use crate::accuracy;
-use crate::basic::{Outcome, Stage, ValidationError, Vocabulary, with_stage};
+use crate::basic::{Outcome, Stage, Supplied, ValidationError, Vocabulary, with_stage};
 use crate::create::{Assessment, Carried};
 use crate::draft::{Draft, DraftError, ValueError};
 use crate::level::{
@@ -1103,7 +1103,10 @@ fn gated<W: Work, R>(
             signature,
             Requirements::Basic,
             Vocabulary::Baseline,
-            *certificates,
+            &Supplied {
+                certificates: *certificates,
+                paths: &[],
+            },
             None,
             |stage, report| {
                 let level =
