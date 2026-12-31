@@ -68,10 +68,12 @@ pub(crate) fn patch(package: &str, directory: &Path) -> String {
     format!("patch.crates-io.{package}.path=\"{}\"", directory.display())
 }
 
+/// The manifest of `application`. It requires exactly the versions under test:
+/// a rerun for an older release must not take a newer one.
 fn manifest(application: &Application, versions: &Versions) -> String {
     let core = if application.core {
         format!(
-            "xml-sec = {{ version = \"{}\", features = [\"xslt\"] }}\n",
+            "xml-sec = {{ version = \"={}\",features = [\"xslt\"] }}\n",
             versions.core
         )
     } else {
@@ -80,7 +82,7 @@ fn manifest(application: &Application, versions: &Versions) -> String {
     // The empty table keeps Cargo from looking for a workspace above.
     format!(
         "[package]\nname = \"application\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
-         publish = false\n\n[workspace]\n\n[dependencies]\n{core}xml-sec-xslt = \"{}\"\n",
+         publish = false\n\n[workspace]\n\n[dependencies]\n{core}xml-sec-xslt = \"={}\"\n",
         versions.engine
     )
 }

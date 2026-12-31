@@ -124,12 +124,14 @@ fn a_released_version_is_used_without_naming_the_checkout() {
     let alone = manifest("alone");
     assert_eq!(
         alone["dependencies"]["xml-sec-xslt"].as_str(),
-        Some("0.2.0")
+        Some("=0.2.0")
     );
     assert!(alone["dependencies"].get("xml-sec").is_none());
     let beside = manifest("beside");
     let core = &beside["dependencies"]["xml-sec"];
-    assert_eq!(core["version"].as_str(), Some("0.3.0"));
+    // A plain requirement takes a newer release once there is one, and a rerun
+    // for the older release would then not test it.
+    assert_eq!(core["version"].as_str(), Some("=0.3.0"));
     assert_eq!(core["features"][0].as_str(), Some("xslt"));
 }
 

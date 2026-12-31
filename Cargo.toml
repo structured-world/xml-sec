@@ -382,8 +382,10 @@ der = { version = "0.8", default-features = false, features = ["alloc", "pem"], 
 crypto-bigint = { version = "0.7", features = ["zeroize"], optional = true }
 crypto-primes = { version = "0.7.2", default-features = false, optional = true }
 
-# The XSLT 1.0 engine of the XMLDSig XSLT transform.
-xml-sec-xslt = { version = "0.1.1", path = "crates/xml-sec-xslt", optional = true }
+# The XSLT 1.0 engine of the XMLDSig XSLT transform. The version stays complete:
+# each release raises it to the engine released with this core, and an older
+# engine may lack what this core calls.
+xml-sec-xslt = { version = "0.12.0", path = "crates/xml-sec-xslt", optional = true }
 
 # Base64 of XMLDSig and XMLEnc values and the Base64 transform.
 structured-base64 = { version = "0.35",features = ["alloc"], optional = true }
