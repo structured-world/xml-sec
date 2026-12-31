@@ -136,5 +136,5 @@ fn expand_decimal_exponent(value: &str) -> String {
     output
 }
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod tests;

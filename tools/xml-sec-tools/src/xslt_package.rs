@@ -1,8 +1,9 @@
 //! `xslt-package OUT_DIR`: builds the self-contained package of the XSLT
 //! engine and qualifies its archive.
 //!
-//! The engine's sources are the ones `xml-sec` compiles, outside the engine's
-//! crate directory, where Cargo cannot package them. This command copies them
+//! The engine's sources lie in `src`, beside the `XPath` engine and the decoder
+//! that `xml-sec` compiles too, outside the engine's crate directory, where
+//! Cargo cannot package them. This command copies them
 //! into `OUT_DIR/source` with a manifest derived from the crate's own, runs
 //! `cargo package` there and works on the unpacked archive from then on: its
 //! dependency graph, lints, tests, documentation examples and example
@@ -24,7 +25,7 @@ pub(crate) const PACKAGE: &str = "xml-sec-xslt";
 const MANIFEST: &str = "crates/xml-sec-xslt/Cargo.toml";
 
 /// How `cargo metadata` names crates.io, whichever protocol reads its index.
-const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+pub(crate) const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 /// Repository files and directories of the package, and where they go.
 const CONTENTS: [(&str, &str); 13] = [
@@ -53,10 +54,9 @@ const EXAMPLES: [&str; 2] = ["resources", "transform"];
 /// and measurements, which stay in the repository.
 const DEV_DEPENDENCIES: [&str; 1] = ["peresil"];
 
-/// Features the shared sources name and the package does not have: `embedded`
-/// marks `xml-sec`'s own build, `benchmark-internals` serves the repository's
-/// measurements.
-const ABSENT_FEATURES: [&str; 2] = ["embedded", "benchmark-internals"];
+/// The feature the sources name and the package does not have: it serves the
+/// repository's measurements.
+const ABSENT_FEATURE: &str = "benchmark-internals";
 
 /// The table `name` of `manifest`.
 fn table<'a>(manifest: &'a mut DocumentMut, name: &str) -> Result<&'a mut Table, String> {
@@ -88,14 +88,11 @@ pub(crate) fn package_manifest(crate_manifest: &str) -> Result<String, String> {
             });
         }
     }
-    table(&mut manifest, "features")?.remove("benchmark-internals");
+    table(&mut manifest, "features")?.remove(ABSENT_FEATURE);
     table(&mut manifest, "dev-dependencies")?.retain(|name, _| DEV_DEPENDENCIES.contains(&name));
 
     let mut features = Array::new();
-    features.push(format!(
-        "cfg(feature, values({}))",
-        ABSENT_FEATURES.map(|name| format!("{name:?}")).join(", ")
-    ));
+    features.push(format!("cfg(feature, values({ABSENT_FEATURE:?}))"));
     let mut unexpected = InlineTable::new();
     unexpected.insert("level", "warn".into());
     unexpected.insert("check-cfg", features.into());

@@ -199,6 +199,102 @@ fn imports_and_documents_come_only_from_the_resolver() {
     assert_eq!(refused.kind(), ErrorKind::Policy);
 }
 
+/// Holds resources by their resolved URIs.
+struct ByUri(HashMap<&'static str, String>);
+
+impl Resolver for ByUri {
+    fn authorize(&self, access: ResourceAccess<'_>) -> Result<()> {
+        let uri = match access {
+            ResourceAccess::Request(request) | ResourceAccess::Retained { request, .. } => {
+                request.resolved_uri()
+            }
+            ResourceAccess::Dependency(identity) => identity.0.clone(),
+        };
+        if self.0.contains_key(uri.as_str()) {
+            return Ok(());
+        }
+        Err(access.denied(AccessDenialReason::NotGranted))
+    }
+
+    fn resolve(&self, request: ResolveRequest<'_>) -> Result<ResolvedResource> {
+        let uri = request.resolved_uri();
+        let Some(text) = self.0.get(uri.as_str()) else {
+            return Err(ResourceAccess::Request(request).denied(AccessDenialReason::NotGranted));
+        };
+        Ok(ResolvedResource {
+            canonical_uri: uri.clone(),
+            identity: ResourceIdentity(uri),
+            bytes: text.clone().into_bytes(),
+            media_type: None,
+            encoding: Some("UTF-8".into()),
+        })
+    }
+}
+
+#[test]
+fn a_resolver_finds_a_resource_by_the_uri_the_engine_resolves() {
+    // The stylesheet and its import name the same directory by different
+    // relative references; a resolver that joined them itself, or keyed by the
+    // reference as written, would miss one of them.
+    let granted = Arc::new(ByUri(HashMap::from([
+        (
+            "https://example.org/shared/part.xsl",
+            sheet(
+                r#"<xsl:template match="/"><xsl:value-of select="document('./x/../data.xml')"/></xsl:template>"#,
+            ),
+        ),
+        (
+            "https://example.org/shared/data.xml",
+            "<d>granted</d>".to_owned(),
+        ),
+    ])));
+    let budget = CompileBudget::new(64 * 1024, 4, 32, 1024 * 1024);
+    let compile = |href: &str| {
+        let content = format!(r#"<xsl:import href="{href}"/><xsl:output method="text"/>"#);
+        Compiler::new(Arc::clone(&granted), budget).compile(
+            &sheet(&content),
+            Some("https://example.org/styles/main.xsl"),
+        )
+    };
+    let stylesheet = compile("../shared/part.xsl").expect("the import is granted");
+    let source = Document::parse("<r/>", None).expect("the source parses");
+    let result = stylesheet
+        .execute(
+            &source,
+            &Parameters::new(),
+            Arc::clone(&granted),
+            options(BUDGET),
+        )
+        .expect("the document is granted");
+    assert_eq!(text(&result), "granted");
+    // The same name in the stylesheet's own directory is another resource.
+    let refused = compile("part.xsl")
+        .map(drop)
+        .expect_err("it is not granted");
+    assert_eq!(refused.kind(), ErrorKind::Policy);
+}
+
+#[test]
+fn an_execution_opens_its_owned_bytes_with_the_source_text() {
+    // An embedding grants the opening charge on top of what it already counts,
+    // so it must be the length of the parsed text and nothing else.
+    let stylesheet = compile(r#"<xsl:template match="/"/>"#).expect("the stylesheet compiles");
+    let xml = format!("<r>{}</r>", "a".repeat(4096));
+    let source = Document::parse(&xml, None).expect("the source parses");
+    assert_eq!(source.source_bytes(), xml.len());
+    let budget = ExecutionBudget {
+        owned_bytes: source.source_bytes() - 1,
+        ..BUDGET
+    };
+    assert!(matches!(
+        execute(&stylesheet, &xml, budget),
+        Err(Error::Budget {
+            kind: BudgetKind::OwnedBytes,
+            ..
+        })
+    ));
+}
+
 #[test]
 fn unbounded_recursion_and_oversized_output_stop_at_their_limits() {
     let endless =

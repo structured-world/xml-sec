@@ -903,7 +903,12 @@ impl Document {
         self.nodes.get_mut(id.0)
     }
 
-    pub(crate) const fn source_bytes(&self) -> usize {
+    /// The length of the XML text this document was built from. An execution
+    /// over the document opens its [`BudgetKind::OwnedBytes`] count with this
+    /// charge, so a caller that already counts [`Self::retained_bytes`] of the
+    /// document in the same allowance grants this much on top.
+    #[must_use]
+    pub const fn source_bytes(&self) -> usize {
         self.source_bytes
     }
 
@@ -5805,12 +5810,6 @@ fn prolog_read_admitted(source: SourceText, work: &mut ParseWork) -> Result<()> 
     work.charge(source.prolog_bytes)
 }
 
-/// The bytes a parse's prolog scan reads of `xml`, `None` when it fails.
-#[cfg(all(test, feature = "embedded"))]
-pub(crate) fn prolog_read(xml: &str) -> Option<usize> {
-    scan_prolog(xml).ok().map(|(_, read)| read)
-}
-
 /// The document type of `xml`'s prolog, if it has one, and the bytes read to
 /// find it: through its end, or to the first markup that ends the prolog.
 fn scan_prolog(xml: &str) -> Result<(Option<DoctypeSpan>, usize)> {
@@ -6418,10 +6417,10 @@ fn lexical_attribute_prefix(xml: &str, offset: usize, local: &str) -> Option<Str
         .map(str::to_owned)
 }
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod parser_boundary_tests;
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod builder_tests;
 
 #[cfg(test)]

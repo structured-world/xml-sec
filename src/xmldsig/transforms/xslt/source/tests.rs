@@ -9,7 +9,7 @@ use crate::c14n::{C14nAlgorithm, C14nError, NodeVisibility};
 use crate::document::DocumentParseSettings;
 use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
 use crate::xml::dom::{Document as Dom, Node};
-use crate::xslt::Document;
+use xml_sec_xslt::{BudgetKind, Document, Error, ParseBudget, XmlBaseBudget};
 
 /// A document exercising every construct the canonical form carries:
 /// default, prefixed, redeclared and undeclared namespaces, attribute values
@@ -254,6 +254,47 @@ fn the_built_source_is_the_parsed_canonical_form() {
     );
 }
 
+/// The octets the engine charges for reading the prolog of `text`. The parse
+/// first reads the prolog and then scans the whole text, so work one octet
+/// short of that scan pays for the prolog alone. The appended text belongs to
+/// no prolog and is longer than the markup the prolog scan tells apart, so the
+/// missing octet never cuts that decision.
+fn prolog_charged(text: &str) -> usize {
+    let text = format!("{text}past the prolog");
+    let work = text.len() - 1;
+    let read = Document::parse_with_budget_reported(
+        &text,
+        None,
+        ParseBudget {
+            source_bytes: text.len(),
+            source_nodes: usize::MAX,
+            recursion_depth: usize::MAX,
+            entity_references: 0,
+            entity_expansion_bytes: 0,
+            namespace_scope_bytes: usize::MAX,
+            owned_bytes: usize::MAX,
+            parse_work_bytes: work,
+            xml_base: XmlBaseBudget {
+                components: 0,
+                bytes: 0,
+            },
+            work_bytes: usize::MAX,
+        },
+    );
+    assert!(
+        matches!(
+            read.outcome,
+            Err(Error::Budget {
+                kind: BudgetKind::ParseWorkBytes,
+                ..
+            })
+        ),
+        "{text:?}: {:?}",
+        read.outcome.err()
+    );
+    read.usage.parse_work_bytes
+}
+
 #[test]
 fn the_tape_holds_the_prolog_a_parse_of_the_canonical_form_reads() {
     // The built source is charged the prolog read a parse makes before its
@@ -296,16 +337,12 @@ fn the_tape_holds_the_prolog_a_parse_of_the_canonical_form_reads() {
                 continue;
             };
             let source = tape.source;
-            assert_eq!(
-                Some(source.prolog_bytes),
-                crate::xslt::prolog_read(text),
-                "{text:?}"
-            );
+            assert_eq!(source.prolog_bytes, prolog_charged(text), "{text:?}");
             // What follows the prolog is what the octets past it begin.
             let after = match text.as_bytes().get(source.prolog_bytes) {
-                None => crate::xslt::AfterProlog::End,
-                Some(b'<') => crate::xslt::AfterProlog::Element,
-                Some(_) => crate::xslt::AfterProlog::Text,
+                None => xml_sec_xslt::AfterProlog::End,
+                Some(b'<') => xml_sec_xslt::AfterProlog::Element,
+                Some(_) => xml_sec_xslt::AfterProlog::Text,
             };
             assert_eq!(source.after_prolog, after, "{text:?}");
             compared += 1;

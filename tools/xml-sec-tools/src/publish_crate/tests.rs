@@ -8,8 +8,12 @@ use std::process::ExitStatus;
 /// A registry that shows the version from the `visible_from`-th lookup on.
 struct Registry {
     visible_from: Option<u32>,
+    /// The version it never shows.
+    missing: Option<&'static str>,
     publish_succeeds: bool,
     lookups: u32,
+    /// The package versions looked up, in order.
+    queried: Vec<String>,
     publishes: u32,
 }
 
@@ -17,8 +21,10 @@ impl Registry {
     fn new(visible_from: Option<u32>, publish_succeeds: bool) -> Self {
         Self {
             visible_from,
+            missing: None,
             publish_succeeds,
             lookups: 0,
+            queried: Vec::new(),
             publishes: 0,
         }
     }
@@ -61,19 +67,18 @@ impl Run for Registry {
             step.args
         );
         self.lookups += 1;
-        Ok((
-            exit(self.visible_from.is_some_and(|from| self.lookups >= from)),
-            String::new(),
-        ))
+        self.queried.push(step.args[3].clone());
+        let visible = self.visible_from.is_some_and(|from| self.lookups >= from)
+            && self.missing != Some(step.args[3].as_str());
+        Ok((exit(visible), String::new()))
     }
 }
 
 #[test]
 fn release_tags_select_only_the_matching_manifest() {
     // Independent versions must not route an adapter tag to the core or vice versa.
-    let mut registry = Registry::new(None, true);
-    assert_eq!(prepare(&mut registry, "v0.3.0", || {}).unwrap(), "xml-sec");
     // The engine depends on no other package here, so it waits for none.
+    let mut registry = Registry::new(None, true);
     let engine = prepare(&mut registry, "xml-sec-xslt-v0.2.0", || {}).unwrap();
     assert_eq!(engine, "xml-sec-xslt");
     for tag in [
@@ -89,21 +94,56 @@ fn release_tags_select_only_the_matching_manifest() {
 }
 
 #[test]
-fn adapter_waits_for_the_core_before_authentication() {
-    // GitHub may deliver the two releases out of order.
+fn the_core_waits_for_the_engine_before_authentication() {
+    // GitHub may deliver the releases out of order, and Cargo refuses to
+    // publish a package whose dependency the registry does not have.
     let mut registry = Registry::new(Some(3), true);
     let mut waits = 0;
-    let name = prepare(&mut registry, "xml-sec-xades-v0.1.1", || waits += 1).unwrap();
-    assert_eq!(name, "xml-sec-xades");
+    let name = prepare(&mut registry, "v0.3.0", || waits += 1).unwrap();
+    assert_eq!(name, "xml-sec");
+    assert_eq!(registry.queried, ["xml-sec-xslt@0.2.0"; 3]);
     assert_eq!((waits, registry.publishes), (2, 0));
 }
 
 #[test]
-fn missing_core_stops_the_adapter_release() {
+fn the_adapter_waits_for_the_engine_before_it_counts_the_wait_for_the_core() {
+    // The core's own release starts only after the engine is visible. With one
+    // wait for both, a slow engine uses up the time the core needs.
+    let slow = ATTEMPTS;
+    let mut registry = Registry::new(Some(slow), true);
+    let mut waits = 0;
+    let name = prepare(&mut registry, "xml-sec-xades-v0.1.1", || waits += 1).unwrap();
+    assert_eq!(name, "xml-sec-xades");
+    let (engine, core) = registry.queried.split_at(slow as usize);
+    assert!(engine.iter().all(|query| query == "xml-sec-xslt@0.2.0"));
+    assert_eq!(core, ["xml-sec@0.3.0"]);
+    assert_eq!((waits, registry.publishes), (slow - 1, 0));
+}
+
+#[test]
+fn a_missing_dependency_stops_the_release() {
     // A rerun can resume after the dependency is published.
-    let mut registry = Registry::new(None, true);
-    assert!(prepare(&mut registry, "xml-sec-xades-v0.1.1", || {}).is_err());
-    assert_eq!((registry.lookups, registry.publishes), (ATTEMPTS, 0));
+    for (tag, missing, message, lookups) in [
+        (
+            "v0.3.0",
+            "xml-sec-xslt@0.2.0",
+            "xml-sec-xslt 0.2.0 is not visible on crates.io",
+            ATTEMPTS,
+        ),
+        // The engine is there, the core is not.
+        (
+            "xml-sec-xades-v0.1.1",
+            "xml-sec@0.3.0",
+            "xml-sec 0.3.0 is not visible on crates.io",
+            1 + ATTEMPTS,
+        ),
+    ] {
+        let mut registry = Registry::new(Some(1), true);
+        registry.missing = Some(missing);
+        let failure = prepare(&mut registry, tag, || {}).unwrap_err();
+        assert_eq!(failure.message, message);
+        assert_eq!((registry.lookups, registry.publishes), (lookups, 0));
+    }
 }
 
 #[test]

@@ -17,6 +17,19 @@ use crate::xmldsig::transforms::{
 use crate::xmldsig::types::TransformData;
 use crate::xmldsig::{ExternalUriLocation, TransformError, UriTypeSet};
 
+/// The engine's request for the `document()` target `b.xml`, of which the run
+/// can hold `most_bytes`.
+const fn document_request(most_bytes: usize) -> xml_sec_xslt::ResolveRequest<'static> {
+    xml_sec_xslt::ResolveRequest {
+        uri: "b.xml",
+        base_uri: None,
+        purpose: xml_sec_xslt::ResolvePurpose::Document,
+        accept: None,
+        accept_language: None,
+        most_bytes,
+    }
+}
+
 /// A source over a map of resources that records every read.
 #[derive(Default)]
 struct Catalog {
@@ -1710,7 +1723,7 @@ fn a_read_resource_is_charged_to_the_parse_work() {
 // then still reports beside the others.
 #[test]
 fn an_unread_refused_resource_keeps_its_reservation() {
-    use crate::xslt::{ResolvePurpose, ResolveRequest, Resolver as _};
+    use xml_sec_xslt::Resolver as _;
     let supplied = BTreeMap::from([
         ("b.xml".to_owned(), vec![0; 4]),
         ("c.xml".to_owned(), vec![0; 4]),
@@ -1731,7 +1744,7 @@ fn an_unread_refused_resource_keeps_its_reservation() {
         },
     );
     access
-        .resolve(ResolveRequest::new("b.xml", None, ResolvePurpose::Document))
+        .resolve(document_request(usize::MAX))
         .expect_err("nothing is left for b.xml beside c.xml");
     // The source was never asked: a read discarded after transferring its
     // octets would have been charged.
@@ -1747,7 +1760,7 @@ fn an_unread_refused_resource_keeps_its_reservation() {
 // a longer resource would be refused after its octets were transferred.
 #[test]
 fn a_source_is_offered_no_more_than_the_engine_can_hold() {
-    use crate::xslt::{ResolvePurpose, ResolveRequest, Resolver as _};
+    use xml_sec_xslt::Resolver as _;
     let catalog = Arc::new(Catalog::with("b.xml", "<b/>"));
     let access = super::Access::new(
         Arc::clone(&catalog) as Arc<dyn StylesheetResources>,
@@ -1760,7 +1773,7 @@ fn a_source_is_offered_no_more_than_the_engine_can_hold() {
         },
     );
     access
-        .resolve(ResolveRequest::new("b.xml", None, ResolvePurpose::Document).holding_at_most(64))
+        .resolve(document_request(64))
         .expect("b.xml fits what the engine holds");
     assert_eq!(catalog.last().as_ref().map(|(_, _, most)| *most), Some(64));
 }
@@ -1771,7 +1784,7 @@ fn a_source_is_offered_no_more_than_the_engine_can_hold() {
 // within the offer still selects nothing.
 #[test]
 fn a_failed_read_past_what_the_engine_holds_is_refused() {
-    use crate::xslt::{BudgetKind, Error, ResolvePurpose, ResolveRequest, Resolver as _};
+    use xml_sec_xslt::{BudgetKind, Error, Resolver as _};
     let access = |read| {
         super::Access::new(
             Arc::new(Catalog {
@@ -1787,7 +1800,7 @@ fn a_failed_read_past_what_the_engine_holds_is_refused() {
             },
         )
     };
-    let request = ResolveRequest::new("b.xml", None, ResolvePurpose::Document).holding_at_most(64);
+    let request = document_request(64);
     let past = access(65);
     assert!(
         matches!(
@@ -1812,8 +1825,8 @@ fn a_failed_read_past_what_the_engine_holds_is_refused() {
 // refused with a workspace that only its text fits, and admitted with room.
 #[test]
 fn a_resource_check_holds_its_storage_in_the_engines_free_workspace() {
-    use crate::xslt::{Resolver as _, XmlAdmissionLimits};
     use std::fmt::Write as _;
+    use xml_sec_xslt::{Resolver as _, XmlAdmissionLimits};
     let declarations = (0..400).fold(String::new(), |mut out, index| {
         write!(out, r#" xmlns:p{index}="urn:p{index}""#).expect("writing to a string");
         out
@@ -1865,8 +1878,8 @@ fn a_resource_check_holds_its_storage_in_the_engines_free_workspace() {
     assert!(
         matches!(
             tight.outcome,
-            Err(crate::xslt::Error::Budget {
-                kind: crate::xslt::BudgetKind::OwnedBytes,
+            Err(xml_sec_xslt::Error::Budget {
+                kind: xml_sec_xslt::BudgetKind::OwnedBytes,
                 limit,
                 actual,
             }) if limit == fits && actual > fits
@@ -1924,8 +1937,8 @@ fn admitted_with(
     xml: &str,
     settings: crate::document::DocumentParseSettings,
     work: usize,
-) -> crate::xslt::Reported<(), crate::xslt::ParseUsage> {
-    use crate::xslt::{Resolver as _, XmlAdmissionLimits};
+) -> xml_sec_xslt::Reported<(), xml_sec_xslt::ParseUsage> {
+    use xml_sec_xslt::{Resolver as _, XmlAdmissionLimits};
     let access = super::Access::new(
         Arc::new(Catalog::default()),
         EXTERNAL,
@@ -1964,8 +1977,8 @@ fn a_resource_checks_storage_passes_are_reported_parser_work() {
     assert!(
         matches!(
             tight.outcome,
-            Err(crate::xslt::Error::Budget {
-                kind: crate::xslt::BudgetKind::ParseWorkBytes,
+            Err(xml_sec_xslt::Error::Budget {
+                kind: xml_sec_xslt::BudgetKind::ParseWorkBytes,
                 ..
             })
         ),
@@ -1989,8 +2002,8 @@ fn a_refused_resource_check_reports_only_the_work_it_admitted() {
     assert!(
         matches!(
             checked.outcome,
-            Err(crate::xslt::Error::Budget {
-                kind: crate::xslt::BudgetKind::ParseWorkBytes,
+            Err(xml_sec_xslt::Error::Budget {
+                kind: xml_sec_xslt::BudgetKind::ParseWorkBytes,
                 limit: 3,
                 actual: 4..,
             })
@@ -2010,7 +2023,7 @@ fn a_document_type_is_found_by_the_charged_resource_check() {
     let settings = crate::document::DocumentParseSettings::default();
     let refused = admitted_with(xml, settings, usize::MAX);
     assert!(
-        matches!(refused.outcome, Err(crate::xslt::Error::Resolver { .. })),
+        matches!(refused.outcome, Err(xml_sec_xslt::Error::Resolver { .. })),
         "{:?}",
         refused.outcome
     );
@@ -2019,8 +2032,8 @@ fn a_document_type_is_found_by_the_charged_resource_check() {
     assert!(
         matches!(
             short.outcome,
-            Err(crate::xslt::Error::Budget {
-                kind: crate::xslt::BudgetKind::ParseWorkBytes,
+            Err(xml_sec_xslt::Error::Budget {
+                kind: xml_sec_xslt::BudgetKind::ParseWorkBytes,
                 ..
             })
         ),

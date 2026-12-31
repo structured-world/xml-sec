@@ -30,8 +30,9 @@
 //! assert_eq!(stylesheet.resource_identities(), []);
 //! ```
 
-// The library root of the standalone engine. `xml-sec` mounts the same modules
-// under the same names in its own root, so `crate::` paths resolve in both.
+// The library root of the engine. `xml-sec` mounts the XPath engine, its
+// document tree and the decoder under the same names in its own root, so
+// `crate::` paths in them resolve in both; `xslt` is mounted only here.
 // Every module below lies in this file's directory at the path it has in a
 // package, where this file is `src/lib.rs`.
 

@@ -2724,7 +2724,7 @@ pub(crate) trait TransformScratch: super::uri::UriScratch {
     #[cfg(feature = "xslt")]
     fn work_remaining(&self) -> usize;
     #[cfg(feature = "xslt")]
-    fn xslt_error(&self, error: &crate::xslt::Error) -> TransformError;
+    fn xslt_error(&self, error: &xml_sec_xslt::Error) -> TransformError;
 }
 
 impl TransformScratch for Native {
@@ -2780,7 +2780,7 @@ impl TransformScratch for Native {
         usize::MAX
     }
     #[cfg(feature = "xslt")]
-    fn xslt_error(&self, error: &crate::xslt::Error) -> TransformError {
+    fn xslt_error(&self, error: &xml_sec_xslt::Error) -> TransformError {
         TransformError::Xslt(error.to_string())
     }
 }
@@ -2867,7 +2867,7 @@ impl<'w, W: structured_asn1::memory::Work> TransformScratch
         structured_asn1::memory::Work::work_remaining(self.0)
     }
     #[cfg(feature = "xslt")]
-    fn xslt_error(&self, error: &crate::xslt::Error) -> TransformError {
+    fn xslt_error(&self, error: &xml_sec_xslt::Error) -> TransformError {
         current_diagnostic(Diagnostic::Xslt, format_args!("{error}"), self.0)
     }
 }

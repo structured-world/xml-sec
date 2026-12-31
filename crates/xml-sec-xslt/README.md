@@ -109,8 +109,10 @@ reads no clock for this: the resolver checks expiry, revocation and identity.
 concurrently, `resolve` must enforce it together with the acquisition. A
 resolver with permanent grants may return `Ok(())`.
 
-`ResolveRequest` carries the purpose, the base URI and XInclude's `accept` and
-`accept-language`. Both must be printable ASCII (XInclude 1.0 section 3.1); any
+`ResolveRequest` carries the reference, its base URI and the purpose;
+`resolved_uri` joins the two as the engine does, so a resolver can look a
+resource up by one URI however a stylesheet spells the reference. The request
+also carries XInclude's `accept` and `accept-language`. Both must be printable ASCII (XInclude 1.0 section 3.1); any
 other value is a fatal error before the resolver is asked.
 
 `ExecutionEnvironment` grants what a run may do besides asking the resolver.
@@ -119,8 +121,9 @@ argument need a clock, `FixedClock` for reproducible output or `SystemClock`.
 
 ## Relation to `xml-sec`
 
-`xml-sec` compiles the same sources for its XMLDSig XSLT transform and derives
-the limits, resources and extensions of a run from its operation policy. This
+`xml-sec` depends on this crate for its XMLDSig XSLT transform (feature `xslt`)
+and derives the limits, resources and extensions of a run from its operation
+policy; an application that uses both has one engine. This
 crate depends on no part of it and knows no signature, key or encryption types.
 
 The crate needs the standard library. Its `std` feature, on by default, looks up

@@ -2,8 +2,9 @@
 #![forbid(clippy::unwrap_used)]
 //! The XSLT 1.0 compiler and execution engine.
 //!
-//! `xml-sec` compiles this module for its XSLT transform; `src/xslt_crate.rs`
-//! is the root of the standalone engine library, whose public API it is.
+//! The public API of the `xml-sec-xslt` library, whose root is
+//! `src/xslt_crate.rs`; `xml-sec` depends on that library for its XSLT
+//! transform.
 
 mod budget;
 mod compiler;
@@ -35,12 +36,6 @@ pub use resolver::{
     AccessDenialReason, NoResolver, ResolvePurpose, ResolveRequest, ResolvedResource, Resolver,
     ResourceAccess, ResourceIdentity, XmlAdmissionLimits,
 };
-// The embedding resolves a request as the engine does before it checks the URI.
-#[cfg(feature = "embedded")]
-pub(crate) use resolver::resolve_uri_reference;
-// The node-set source's tests compare its prolog with the parse's.
-#[cfg(all(test, feature = "embedded"))]
-pub(crate) use model::prolog_read;
 #[cfg(feature = "benchmark-internals")]
 #[doc(hidden)]
 pub use runtime::MeasuredTree;

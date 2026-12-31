@@ -8413,5 +8413,5 @@ fn roman(mut value: usize, upper: bool) -> String {
     if upper { output } else { output.to_lowercase() }
 }
 
-#[cfg(all(test, not(feature = "embedded")))]
+#[cfg(test)]
 mod tests;

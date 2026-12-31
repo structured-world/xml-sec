@@ -57,8 +57,8 @@ impl XmlBaseResolutionBudget {
     /// The engine-neutral limits still admissible: the components of one
     /// resolution, and what remains of the bytes.
     #[cfg(feature = "xslt")]
-    pub(crate) fn remaining(&self) -> crate::xslt::XmlBaseBudget {
-        crate::xslt::XmlBaseBudget {
+    pub(crate) fn remaining(&self) -> xml_sec_xslt::XmlBaseBudget {
+        xml_sec_xslt::XmlBaseBudget {
             components: self.max_components,
             bytes: self.remaining_bytes.get(),
         }
