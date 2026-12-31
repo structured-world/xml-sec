@@ -1,0 +1,121 @@
+//! What a signature refers to, by its authenticated references.
+
+use signature_sdk_contracts::Error;
+use signature_sdk_contracts::ades::{Coverage, Covered, Object, ObjectState};
+use signature_sdk_contracts::memory::{Memory, MemoryError, OwnedText, OwnedVec, Work};
+use xml_sec::document::NodeIdentity;
+use xml_sec::xmldsig::{
+    AuthenticatedReference, CatalogueError, DsigStatus, FailureReason, ReferenceCoverage,
+    ReferenceLocation, ReferenceResult, VerifiedSession,
+};
+
+use crate::validate::incomplete;
+
+/// The `Type` of the reference to the signature's own properties (ETSI EN
+/// 319 132-1 V1.3.1 §4.4.2).
+const SIGNED_PROPERTIES: &str = "http://uri.etsi.org/01903#SignedProperties";
+
+/// Every object `signature` refers to but its own properties, in the order of
+/// its references and those of the manifests the policy processes.
+pub(crate) fn of<W: Work>(
+    session: &VerifiedSession<'_, '_, '_, W>,
+    signature: NodeIdentity,
+) -> Result<OwnedVec<Covered>, Error> {
+    let work = session.execution();
+    let mut covered = work.memory().vector();
+    let selected = session.select_signature(signature).map_err(incomplete)?;
+    selected
+        .visit_authenticated_references(|reference| {
+            if is_own_properties(session, &reference) {
+                return Ok(());
+            }
+            covered.try_push(Covered {
+                object: object(session, &reference)?,
+                coverage: coverage(reference.result),
+                state: state(reference.result),
+            })
+        })
+        .map_err(|error| match error {
+            CatalogueError::Processing(error) => incomplete(error),
+            CatalogueError::Visitor(refusal) => Error::Resource(refusal),
+        })?;
+    Ok(covered)
+}
+
+/// The type is a claim of the document, so it hides a reference only while the
+/// target is not known to be something else.
+fn is_own_properties<W: Work>(
+    session: &VerifiedSession<'_, '_, '_, W>,
+    reference: &AuthenticatedReference<'_>,
+) -> bool {
+    if reference.reference_type != Some(SIGNED_PROPERTIES) {
+        return false;
+    }
+    match reference.location {
+        ReferenceLocation::SameDocument(target) => session
+            .view()
+            .node_of_identity(target)
+            .is_ok_and(|node| node.tag_name().name() == "SignedProperties"),
+        ReferenceLocation::Detached(_) => false,
+        ReferenceLocation::Unchecked => true,
+    }
+}
+
+fn object<W: Work>(
+    session: &VerifiedSession<'_, '_, '_, W>,
+    reference: &AuthenticatedReference<'_>,
+) -> Result<Object, MemoryError> {
+    let memory: &Memory = session.execution().memory();
+    let named = |name| OwnedText::try_from_str(name, memory);
+    let uri = reference.uri.unwrap_or_default();
+    if let ReferenceLocation::SameDocument(target) = reference.location {
+        let view = session.view();
+        if target == view.root() || target == view.root_element() {
+            return Ok(Object::Document);
+        }
+        let id = view
+            .node_of_identity(target)
+            .ok()
+            .and_then(|node| node.attribute("Id"));
+        return match id.or_else(|| bare_name(uri)) {
+            Some(id) => Ok(Object::Part(named(id)?)),
+            None => Ok(Object::UnnamedPart),
+        };
+    }
+    match uri.strip_prefix('#') {
+        Some(_) => match bare_name(uri) {
+            Some(id) => Ok(Object::Part(named(id)?)),
+            None => Ok(Object::UnnamedPart),
+        },
+        None if reference.uri == Some("") => Ok(Object::Document),
+        None => Ok(Object::Detached(named(uri)?)),
+    }
+}
+
+/// The identifier of a same-document `uri` that is no `XPointer` expression.
+fn bare_name(uri: &str) -> Option<&str> {
+    uri.strip_prefix('#')
+        .filter(|name| !name.is_empty() && !name.contains('('))
+}
+
+fn coverage(result: Option<&ReferenceResult>) -> Coverage {
+    match result.map(|result| result.coverage) {
+        Some(ReferenceCoverage::ElementContent) => Coverage::Whole,
+        Some(ReferenceCoverage::EnvelopedElementContent) => Coverage::WithoutSignature,
+        _ => Coverage::Transformed,
+    }
+}
+
+fn state(result: Option<&ReferenceResult>) -> ObjectState {
+    match result.map(|result| result.status) {
+        Some(DsigStatus::Valid) => ObjectState::Intact,
+        Some(DsigStatus::Invalid(FailureReason::ReferenceDigestMismatch { .. })) => {
+            ObjectState::Changed
+        }
+        Some(DsigStatus::Invalid(FailureReason::ReferenceUnavailable { .. })) => {
+            ObjectState::Missing
+        }
+        Some(DsigStatus::Invalid(_)) => ObjectState::Refused,
+        _ => ObjectState::Unchecked,
+    }
+}

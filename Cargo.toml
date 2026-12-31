@@ -52,6 +52,9 @@ members = [
     "crates/xml-sec-libxslt",
     "crates/xml-sec-xmlsec1",
     "tools/xmlsec1",
+    "sdk/contracts",
+    "sdk/facade",
+    "sdk/xades",
 ]
 resolver = "3"
 

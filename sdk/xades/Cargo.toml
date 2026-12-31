@@ -1,0 +1,38 @@
+[package]
+name = "signature-sdk-xades"
+edition = "2024"
+rust-version = "1.92"
+license = "Apache-2.0"
+description = "The XAdES and XMLDSig format of the signature SDK, over xml-sec"
+repository = "https://github.com/structured-world/xml-sec"
+documentation = "https://docs.rs/signature-sdk-xades"
+readme = "README.md"
+keywords = ["xades", "xmldsig", "etsi", "signature", "sdk"]
+categories = ["cryptography", "authentication", "no-std"]
+include = ["/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE", "/src/**"]
+
+[dependencies]
+signature-sdk-contracts = { path = "../contracts", features = ["ades"] }
+xml-sec-xades = { version = "0.12.0", path = "../../crates/xml-sec-xades", default-features = false }
+xml-sec = { version = "0.12.0", path = "../..", default-features = false, features = ["xmldsig", "c14n", "cms", "xml-backend-xmloxide"] }
+structured-asn1 = { version = "0.35", default-features = false, features = ["alloc"] }
+structured-cms = { version = "0.35", default-features = false, features = ["alloc"] }
+structured-ltv = { version = "0.35", default-features = false, features = ["alloc"] }
+
+[features]
+default = ["std", "rustcrypto"]
+std = [
+    "signature-sdk-contracts/std",
+    "xml-sec/std",
+    "xml-sec-xades/std",
+    "structured-asn1/std",
+    "structured-cms/std",
+    "structured-ltv/std",
+]
+# The built-in cryptographic provider. Without it the caller passes its own.
+rustcrypto = ["xml-sec/rustcrypto", "xml-sec-xades/rustcrypto"]
+# XSLT reference transforms, which a policy still has to admit.
+xslt = ["xml-sec/xslt", "xml-sec-xades/xslt"]
+
+[lints]
+workspace = true
