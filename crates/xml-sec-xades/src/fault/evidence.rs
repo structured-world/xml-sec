@@ -1,15 +1,16 @@
 //! The failures of a whole validation, down to the shared evidence stages.
 //!
-//! Only their spent accounts are read from here: a failure of these stages is
-//! an error of the validation whatever it says about the document.
+//! Each is an error of the validation; what it says about the document is for
+//! a caller that goes on with the other signatures.
 
 use super::{
     Fault, Node, access, binding, certificate_digest, container, counter, counter_path, encoded,
-    encoding, historical, input, inventory, message, pkix, preparation, property, simple,
+    encoding, historical, input, inventory, message, pkix, preparation, property, provider, simple,
     timestamp, tokens, values, xml,
 };
 use crate::Error;
 use crate::basic::{CounterError, EnclosingError, ValidationError};
+use crate::decision::refuses_chain;
 use crate::status::StatusError;
 use crate::ts101903::Ts101903Error;
 use core::convert::Infallible;
@@ -43,7 +44,6 @@ use structured_xades::{
     properties, timestamp as stamping,
 };
 use xml_sec::document::DocumentIdentity;
-use xml_sec::error::account_refusal;
 
 pub(super) fn validation(error: &ValidationError) -> Fault {
     use ValidationError as E;
@@ -66,7 +66,8 @@ pub(super) fn validation(error: &ValidationError) -> Fault {
         E::Certificate(error) => match &**error {
             certificate::CheckError::Access(error) => access(error),
             certificate::CheckError::Digest(error) => encoded(error, certificate_digest),
-            _ => Fault::Operation,
+            certificate::CheckError::ForbiddenCertificateUri { .. } => Fault::Document,
+            certificate::CheckError::ForeignCatalogue { .. } => Fault::Operation,
         },
         E::Basic(error) => basic(error),
         E::Operation(error) => encoding(error),
@@ -188,7 +189,8 @@ fn attribute(error: &attributes::Error<Error, Node>) -> Fault {
     match error {
         attributes::Error::Access(error) => access(error),
         attributes::Error::Scalar(error) => simple(error),
-        _ => Fault::Operation,
+        attributes::Error::Foreign => Fault::Operation,
+        _ => Fault::Document,
     }
 }
 
@@ -199,7 +201,7 @@ fn identified(error: &identifier::CheckError<Error, Node>) -> Fault {
         identifier::CheckError::Scalar(error) => simple(error),
         identifier::CheckError::Meaning(MeaningError::Access(error)) => access(error),
         identifier::CheckError::Meaning(MeaningError::Oid { cause, .. }) => encoding(cause),
-        identifier::CheckError::Meaning(_) => Fault::Operation,
+        identifier::CheckError::Meaning(_) => Fault::Document,
     }
 }
 
@@ -221,7 +223,8 @@ fn fields(error: &FieldError<Error, Node, DocumentIdentity, u64>) -> Fault {
             | ReferenceFieldError::Binary { cause: error, .. } => access(error),
             ReferenceFieldError::Scalar(error) => simple(error),
             ReferenceFieldError::Resource { cause, .. } => Fault::Account(*cause),
-            _ => Fault::Operation,
+            ReferenceFieldError::Foreign { .. } => Fault::Operation,
+            _ => Fault::Document,
         },
         FieldError::Time(properties::ClaimedTimeError::Access(error)) => access(error),
         FieldError::Time(properties::ClaimedTimeError::Foreign { .. })
@@ -258,6 +261,7 @@ fn basic(error: &baseline::BasicError<Error, Node, DocumentIdentity, u64>) -> Fa
         E::Hint(error) => encoded(error, |cause| match cause {
             certificate::IssuerError::Encoding(error) => encoding(error),
             certificate::IssuerError::Reading(error) => message(error),
+            certificate::IssuerError::Trailing { .. } => Fault::Document,
             _ => Fault::Operation,
         }),
         E::Resource { cause, .. } => Fault::Account(*cause),
@@ -268,14 +272,17 @@ fn credential(error: &credential::Error<Error, Infallible, Node>) -> Fault {
     match error {
         credential::Error::Access(error) => access(error),
         credential::Error::Resource { cause, .. } => Fault::Account(*cause),
-        _ => Fault::Operation,
+        credential::Error::Foreign { .. } => Fault::Operation,
+        credential::Error::Provider { cause, .. } => match *cause {},
+        _ => Fault::Document,
     }
 }
 
 fn temporal(error: TemporalError) -> Fault {
     match error {
         TemporalError::Resource(cause) => Fault::Account(cause),
-        TemporalError::Uncertain(_) => Fault::Operation,
+        // The token states a time outside the period the UTC table covers.
+        TemporalError::Uncertain(_) => Fault::Document,
     }
 }
 
@@ -340,25 +347,29 @@ fn placed(error: &TimestampPlacementError<Node>) -> Fault {
     }
 }
 
-fn status(error: &StatusError) -> Fault {
-    let cause = match error {
-        StatusError::Pkix(_)
-        | StatusError::Verification(_)
-        | StatusError::Digest(_)
-        | StatusError::Adapter(_) => account_refusal(error),
+pub(crate) fn status(error: &StatusError) -> Fault {
+    match error {
+        StatusError::Pkix(error) | StatusError::Responder(ResponderError::Name(error)) => {
+            pkix(error)
+        }
+        StatusError::Verification(cause) => Fault::of(refuses_chain(cause), error),
+        StatusError::Digest(error) => provider(error),
+        StatusError::Adapter(error) => xml(error),
         StatusError::CrlBinding(error)
         | StatusError::CrlCoverage(CrlCoverageError::Source { cause: error, .. }) => match error {
-            CrlBindingError::Resource(cause) => Some(*cause),
-            CrlBindingError::Name(error) => account_refusal(error),
-            _ => None,
+            CrlBindingError::Resource(cause) => Fault::Account(*cause),
+            CrlBindingError::Name(error) => pkix(error),
+            // Its time is outside the period the UTC table covers.
+            CrlBindingError::Time(_) => Fault::Document,
+            _ => Fault::Operation,
         },
+        StatusError::OcspBinding(OcspBindingError::IssuerKeyUnstated)
+        | StatusError::Responder(ResponderError::Time(_)) => Fault::Document,
         StatusError::OcspBinding(OcspBindingError::Resource(cause))
         | StatusError::Responder(ResponderError::Resource(cause))
-        | StatusError::Census(StatusCensusError::Resource(cause)) => Some(*cause),
-        StatusError::Responder(ResponderError::Name(error)) => account_refusal(error),
-        _ => None,
-    };
-    cause.map_or(Fault::Operation, Fault::Account)
+        | StatusError::Census(StatusCensusError::Resource(cause)) => Fault::Account(*cause),
+        _ => Fault::Operation,
+    }
 }
 
 fn renewal(error: &renewed::CheckError<Error, Error, Node, DocumentIdentity, u64>) -> Fault {

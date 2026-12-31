@@ -26,6 +26,8 @@ pub(super) struct Distinct<T> {
     pub(super) values: OwnedVec<T>,
     /// The position of a value among `values` and one element carrying it.
     pub(super) places: OwnedVec<(usize, NodeIdentity)>,
+    /// For each value, whether the caller supplied it, whoever else did.
+    pub(super) supplied: OwnedVec<bool>,
 }
 
 /// Sort `values` on their own account; `compare` pays for what it reads.
@@ -76,24 +78,28 @@ pub(super) fn distinct<T: Copy>(
         }
     }
     let (mut values, mut places) = (memory.vector(), memory.vector());
+    let mut supplied = memory.vector();
     let mut numbers = memory.vector();
     numbers.try_reserve_exact(entries.len())?;
     for (index, entry) in entries.iter().enumerate() {
         // The first of equal entries precedes the others in the order.
         let number = if first[index] == index {
             values.try_push(entry.value)?;
+            supplied.try_push(false)?;
             values.len() - 1
         } else {
             numbers[first[index]]
         };
         numbers.try_push(number)?;
-        if let Some(place) = entry.place {
-            places.try_push((number, place))?;
+        match entry.place {
+            Some(place) => places.try_push((number, place))?,
+            None => supplied[number] = true,
         }
     }
     Ok(Distinct {
         values: values.into_owned(),
         places: places.into_owned(),
+        supplied: supplied.into_owned(),
     })
 }
 

@@ -7,9 +7,12 @@
 //! stays an error of the operation.
 
 mod evidence;
+#[cfg(test)]
+mod tests;
 
 use crate::basic::{EnclosingError, TimestampCheckError, ValidationError};
 use crate::decision::refuses_chain;
+use crate::status::StatusError;
 use crate::ts101903::Ts101903Error;
 use crate::{CounterPathError, Error};
 use core::convert::Infallible;
@@ -19,7 +22,7 @@ use structured_cms::stream::StreamError;
 use structured_cms::timestamp::{
     CheckError, ImprintError, InfoCheckError, InfoError, ProfileCheckError, SignatureError,
 };
-use structured_cms::{digest, prepare as cms_prepare, verify};
+use structured_cms::{digest, ess, prepare as cms_prepare, verify};
 use structured_xades::binding::BindingError;
 use structured_xades::commitment::AssociationError;
 use structured_xades::container::ContainerError;
@@ -82,6 +85,16 @@ impl ValidationError {
     pub fn account_refusal(&self) -> Option<MemoryError> {
         evidence::validation(self).refusal()
     }
+
+    /// Whether the document is what stopped the validation: it is not what
+    /// its format requires, or uses what the policy refuses.
+    ///
+    /// Every other failure, a cryptographic provider's for example, says
+    /// nothing about the document.
+    #[must_use]
+    pub fn is_document_fault(&self) -> bool {
+        evidence::validation(self) == Fault::Document
+    }
 }
 
 /// Whether `error` says that the qualifying properties, the timestamp tokens
@@ -125,6 +138,12 @@ pub(crate) fn is_unbound_counter(error: &EnclosingError) -> bool {
 /// not what the profile requires or uses what the policy refuses.
 pub(crate) fn is_token_rejected(error: &TimestampCheckError) -> bool {
     timestamp(error) == Fault::Document
+}
+
+/// Whether `error` says that a status source itself cannot be assessed, as
+/// opposed to a check that could not run.
+pub(crate) fn is_status_unusable(error: &StatusError) -> bool {
+    evidence::status(error) == Fault::Document
 }
 
 /// Whether `error` says that the policy refuses an algorithm or a key, as
@@ -418,6 +437,17 @@ fn information(
             ImprintError::Processing(error) | ImprintError::Pass(StreamError::Processing(error)),
         ) => message(error),
         InfoCheckError::Signature(error) => token_signature(error),
+        InfoCheckError::Ess(error) => match error {
+            ess::BindingError::Processing(error) => message(error),
+            ess::BindingError::Callback { source, .. } => provider(source),
+            ess::BindingError::Digest { source, .. } => cms_digest(source),
+            ess::BindingError::Pass { source, .. } => match source {
+                StreamError::Processing(error) => message(error),
+                StreamError::Callback(error) => cms_digest(error),
+                StreamError::Source(_) => Fault::Operation,
+            },
+            ess::BindingError::LostRequest(_) => Fault::Operation,
+        },
         InfoCheckError::Imprint(
             ImprintError::Digest(error) | ImprintError::Pass(StreamError::Callback(error)),
         ) => cms_digest(error),

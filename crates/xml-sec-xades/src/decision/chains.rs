@@ -3,6 +3,7 @@
 
 use super::material::{readable, scheme_of};
 use crate::Error;
+use crate::fault::is_status_unusable;
 use crate::level::ConfiguredResponder;
 use crate::path::{self, PathFailure};
 use crate::status::StatusError;
@@ -36,6 +37,8 @@ pub(super) struct Evidence<'d> {
     pub(super) offered: &'d [Anchor<'d>],
     pub(super) lists: &'d [&'d CertificateList<'d>],
     pub(super) responses: &'d [&'d BasicResponse<'d>],
+    /// Which of `lists` and which of `responses` the caller supplied.
+    pub(super) supplied: (&'d [bool], &'d [bool]),
     pub(super) responders: &'d [ConfiguredResponder<'d>],
     /// The certificates of `responders`, at the same positions.
     pub(super) configured: &'d [Certificate<'d>],
@@ -584,30 +587,66 @@ fn member_status<'d, W: Work>(
         recognizer: &(),
     };
     let digest = session.cms_provider();
-    let assessment =
-        revocation::assess(path, member, &sources, &query, &context, &verifier, &digest)
-            .map_err(status_error)?;
+    let assess = |sources: &[Source<'_, 'd>]| {
+        revocation::assess(path, member, sources, &query, &context, &verifier, &digest)
+            .map_err(status_error)
+    };
+    let (assessment, kept) = match assess(&sources) {
+        Ok(assessment) => (assessment, None),
+        Err(error) if is_status_unusable(&error) => {
+            let kept = usable(&sources, evidence, |source| assess(source).map(drop))?;
+            let mut left = memory.vector();
+            for position in &kept {
+                left.try_push(sources[*position]).map_err(Error::from)?;
+            }
+            (assess(&left)?, Some(kept))
+        }
+        Err(error) => return Err(error),
+    };
+    let position = |source: usize| kept.as_ref().map_or(source, |kept| kept[source]);
     let status = assessment.status();
-    let (issuers, records) = records(assessment.statements(), evidence)?;
+    let (issuers, records) = records(assessment.statements(), evidence, position)?;
+    let signer = member + 1 == path.members().len();
+    let maximum = evidence.max_freshness_seconds;
+    let retry = retry(status, assessment.statements(), signer, maximum);
     Ok(MemberStatus {
         status,
         expiry: assessment.expiry_evidence(),
         issuers,
         records,
-        retry: retry(
-            status,
-            assessment.statements(),
-            member + 1 == path.members().len(),
-            evidence.max_freshness_seconds,
-        ),
+        retry: retry.map(|(retry, source)| (retry, position(source))),
     })
 }
 
+/// The positions of the `sources` that can be assessed at all. One the
+/// document carries and that cannot be, because it uses a hash the policy
+/// refuses or states a time outside the UTC table, is no evidence, as if the
+/// document had left it out. One the caller supplied may be what revokes, so
+/// it is not passed over: its error is the answer.
+fn usable<'d>(
+    sources: &[Source<'_, 'd>],
+    evidence: &Evidence<'d>,
+    assess: impl Fn(&[Source<'_, 'd>]) -> Result<(), StatusError>,
+) -> Result<OwnedVec<usize>, StatusError> {
+    let (lists, responses) = evidence.supplied;
+    let mut kept = evidence.memory.vector();
+    let supplied = lists.iter().chain(responses);
+    for (position, (source, supplied)) in sources.iter().zip(supplied).enumerate() {
+        match assess(core::slice::from_ref(source)) {
+            Ok(()) => kept.try_push(position).map_err(Error::from)?,
+            Err(error) if !supplied && is_status_unusable(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(kept.into_owned())
+}
+
 /// The validity of the issuer of every authenticated statement, and the
-/// statements that clear or revoke.
+/// statements that clear or revoke, whose sources are at `position`.
 fn records<'d>(
     statements: &[Statement<'d>],
     evidence: &Evidence<'d>,
+    position: impl Fn(usize) -> usize,
 ) -> Result<(OwnedVec<RevocationIssuer>, OwnedVec<Record<'d>>), Error> {
     let memory = evidence.memory;
     let (mut issuers, mut records) = (memory.vector(), memory.vector());
@@ -626,10 +665,10 @@ fn records<'d>(
             _ => continue,
         };
         records.try_push(Record {
-            source: statement.sources.primary,
+            source: position(statement.sources.primary),
             signer,
             // A delta's finding stands only with its complete CRL.
-            base: statement.sources.base.zip(base_signer),
+            base: statement.sources.base.map(&position).zip(base_signer),
             issued: statement.issued.instant(),
             fresh_before: fresh_before(statement, evidence.max_freshness_seconds),
             revoked,

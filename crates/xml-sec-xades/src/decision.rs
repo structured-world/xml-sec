@@ -628,6 +628,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             offered: &offered,
             lists: &lists.values,
             responses: &responses.values,
+            supplied: (&lists.supplied, &responses.supplied),
             responders: conditions.responders,
             configured,
             utc: conditions.utc,
