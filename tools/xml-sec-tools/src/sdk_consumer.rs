@@ -1,7 +1,7 @@
 //! `sdk-consumer OUT_DIR`: builds and runs two new applications outside the
 //! workspace, one that validates signatures and one that implements a format.
 //!
-//! Each has one dependency, on a package of this checkout, and a dependency
+//! Each has one dependency, the SDK of this checkout, and a dependency
 //! graph of its own, so features another workspace member turns on cannot help
 //! it. The programs (`consumer/` of this crate) check their own results.
 
@@ -17,48 +17,42 @@ mod tests;
 struct Application {
     name: &'static str,
     program: &'static str,
-    /// Its one dependency and where the checkout has it.
-    dependency: (&'static str, &'static str),
+    /// Whether it takes the SDK with its default features.
+    default_features: bool,
     /// Every package of this repository in its graph.
     own: &'static [&'static str],
-    /// Every `structured-*` package in its graph, or `None` for any.
-    shared: Option<&'static [&'static str]>,
     /// The directory it takes its documents from.
     documents: Option<&'static str>,
 }
+
+/// The one dependency of each application and where the checkout has it.
+const SDK: (&str, &str) = ("structured-signature", "sdk");
 
 const APPLICATIONS: [Application; 2] = [
     Application {
         name: "validation",
         program: include_str!("../consumer/validation.rs"),
-        dependency: ("signature-sdk", "sdk/facade"),
-        own: &[
-            "signature-sdk",
-            "signature-sdk-contracts",
-            "signature-sdk-xades",
-            "xml-sec",
-            "xml-sec-xades",
-        ],
-        shared: None,
+        default_features: true,
+        own: &["structured-signature", "xml-sec", "xml-sec-xades"],
         documents: Some("crates/xml-sec-xades/tests/fixtures/levels"),
     },
     Application {
         name: "format",
         program: include_str!("../consumer/format.rs"),
-        dependency: ("signature-sdk-contracts", "sdk/contracts"),
-        own: &["signature-sdk-contracts"],
-        shared: Some(&["structured-asn1"]),
+        default_features: false,
+        own: &["structured-signature"],
         documents: None,
     },
 ];
 
-/// Writes `application`, which takes its dependency from `repository`, to the
-/// new directory `directory`.
+/// Writes `application`, which takes the SDK from `repository`, to the new
+/// directory `directory`.
 fn write(application: &Application, repository: &Path, directory: &Path) -> Result<(), String> {
-    let (package, path) = application.dependency;
+    let (package, path) = SDK;
     let mut dependency = toml_edit::InlineTable::new();
     let path = repository.join(path).display().to_string();
     dependency.insert("path", path.into());
+    dependency.insert("default-features", application.default_features.into());
     // The empty table keeps Cargo from looking for a workspace above.
     let manifest = format!(
         "[package]\nname = \"application\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
@@ -86,7 +80,7 @@ fn check_graph(metadata: &Value, application: &Application) -> Result<(), String
     let packages = metadata["packages"]
         .as_array()
         .ok_or("cargo metadata lists no packages")?;
-    let (mut own, mut shared) = (Vec::new(), Vec::new());
+    let mut own = Vec::new();
     for package in packages {
         let name = package["name"].as_str().unwrap_or_default();
         if package["source"].is_null() {
@@ -99,30 +93,19 @@ fn check_graph(metadata: &Value, application: &Application) -> Result<(), String
                 application.name, package["source"]
             ));
         }
-        if name.starts_with("structured-") {
-            shared.push(name);
-        }
         let below = matches!(name, "xml-sec" | "xml-sec-xades");
-        let depends = names(&package["dependencies"], "name");
-        if below && depends.iter().any(|name| name.starts_with("signature-sdk")) {
+        if below && names(&package["dependencies"], "name").contains(&SDK.0) {
             return Err(format!("{name} depends on the SDK"));
         }
     }
     own.sort_unstable();
-    shared.sort_unstable();
     if own != application.own {
         return Err(format!(
             "{}: the graph holds {own:?}, expected {:?}",
             application.name, application.own
         ));
     }
-    match application.shared {
-        Some(expected) if shared != expected => Err(format!(
-            "{}: the graph holds {shared:?}, expected {expected:?}",
-            application.name
-        )),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 /// Builds and runs both applications in the existing directory `out`.

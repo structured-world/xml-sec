@@ -33,8 +33,8 @@ use structured_asn1::{Parser, Reader};
 use structured_ltv::pki::status::Status;
 use structured_ltv::validation::long_term::{Decision, Stage};
 use structured_ltv::validation::{
-    Anchor as Recognized, Chain, Changes, Context, Element, Elements, Facts, Format, Hash, Order,
-    Outcome, Path, Reference, Requirements, SubIndication, Time,
+    Anchor as Recognized, Chain, Changes, Context, Element, Elements, Facts, Format, Hash,
+    Material, Order, Outcome, Path, Reference, Requirements, SubIndication, Time,
 };
 use structured_pkix::Certificate;
 use structured_pkix::crl::CertificateList;
@@ -77,6 +77,11 @@ pub struct Conditions<'a> {
     /// The cryptographic constraints with their expiry dates, the elements a
     /// signature must carry beyond its format's own and the maximum delay of
     /// a signature timestamp, where one applies.
+    ///
+    /// The hashes and the key schemes apply to timestamp tokens too, the
+    /// suites to the signature alone: they name the algorithms of `XMLDSig`
+    /// signatures. Those of tokens and certificates are the
+    /// `certificate_signature_algorithms` of the session's policy.
     pub requirements: Requirements<'a>,
     /// The hashes admitted for a signed reference. `requirements` has one hash
     /// list for every material, so a hash admitted there for a signature
@@ -394,30 +399,53 @@ pub fn decide<W: Work, R>(
         conditions,
     };
     let mut visitor = Some(visitor);
-    if let Some(timestamps) = &timestamps {
+    if let (Some(signed), Some(timestamps)) = (&signed, &timestamps) {
         let profile = match session.timestamp_token_encoding() {
             TimestampTokenEncoding::Declared => TokenProfile::Etsi,
             TimestampTokenEncoding::Ber => TokenProfile::Cms,
         };
-        let decided = timestamps.with_tokens(&document, &reader, profile, |operation, tokens| {
-            let pools = Pools {
-                operation,
-                tokens: &tokens,
-                timestamps,
-            };
-            let visitor = visitor.take()?;
-            Some(scope.decide(Some(&pools), unread.as_ref(), visitor))
-        });
-        match decided {
-            Ok(Some(decided)) => return decided,
-            Ok(None) => return Err(Error::Changed.into()),
+        match scope.decide_over(timestamps, profile, unread.as_ref(), &mut visitor) {
+            Ok(decided) => return decided,
             Err(error) => leave_out(&mut unread, error)?,
+        }
+        // One token that does not read says nothing of the others: they are
+        // read again without it.
+        let namespace = signed.namespace();
+        let withheld = timestamps.unreadable(&document, namespace, &reader, profile, memory)?;
+        let readable = Document::without(session, withheld);
+        let access = Access::new(&readable, readable.snapshot(), work);
+        if let Some(signed) = Signed::read(session, &access, signature)? {
+            let mut already_known = memory.vector().into_owned();
+            let timestamps = signed.timestamps(session, &access, &mut already_known)?;
+            return scope.decide_over(&timestamps, profile, unread.as_ref(), &mut visitor)?;
         }
     }
     match visitor {
         Some(visitor) => scope.decide(None, unread.as_ref(), visitor),
         // A fault raised after the decision was handed out.
         None => Err(unread.unwrap_or_else(|| Error::Changed.into())),
+    }
+}
+
+/// Those of a signature's `materials` whose use can be proven to precede the
+/// failure of an algorithm: the first, of its value. The others are the
+/// digests of its references. The data they are of is no catalogued object,
+/// so once one of them is not reliable at `now`, nothing is provable.
+fn provable<'m>(
+    materials: &'m [Material],
+    requirements: &Requirements<'_>,
+    now: Instant,
+) -> &'m [Material] {
+    let (value, digests) = materials.split_at(1);
+    let reliable = |material: &Material| {
+        requirements.crypto.hashes.iter().any(|rule| {
+            material.hash == Some(rule.hash) && rule.until.is_none_or(|until| now < until)
+        })
+    };
+    if digests.iter().all(reliable) {
+        value
+    } else {
+        &[]
     }
 }
 
@@ -561,6 +589,63 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         distinct(&placed, memory)
     }
 
+    /// Decide over the tokens of `timestamps`. The outer error is that of a
+    /// pool that did not open, which leaves `visitor` in place.
+    fn decide_over<R, V: for<'d> FnOnce(&SignatureDecision<'d>) -> R>(
+        &self,
+        timestamps: &Timestamps<'_, 'a, 'v, 's, 'i, W>,
+        profile: TokenProfile,
+        unread: Option<&ValidationError>,
+        visitor: &mut Option<V>,
+    ) -> Result<Result<R, ValidationError>, ValidationError> {
+        let decided =
+            timestamps.with_tokens(self.document, self.reader, profile, |operation, tokens| {
+                let pools = Pools {
+                    operation,
+                    tokens: &tokens,
+                    timestamps,
+                };
+                let visitor = visitor.take()?;
+                Some(self.decide(Some(&pools), unread, visitor))
+            })?;
+        Ok(decided.unwrap_or_else(|| Err(Error::Changed.into())))
+    }
+
+    /// The values named `local` in the `X509Data` of the signature's
+    /// `KeyInfo`, decoded; one that does not decode states nothing.
+    fn x509_data(&self, local: &str) -> Result<OwnedVec<(NodeIdentity, OwnedVec<u8>)>, Error> {
+        let memory = self.parser.memory();
+        let (session, signature) = (self.session, self.signature);
+        let mut decoded = memory.vector();
+        path::each_x509_data_value(
+            session,
+            signature,
+            local,
+            memory,
+            |node, bytes| match bytes {
+                Ok(bytes) => Ok(decoded.try_push((node, bytes))?),
+                Err(error) if is_undecodable(&error) => Ok(()),
+                Err(error) => Err(error),
+            },
+        )?;
+        Ok(decoded.into_owned())
+    }
+
+    /// Those of `encoded` that `read` accepts, each at its place.
+    fn readable<'b, T>(
+        &self,
+        encoded: &'b [(NodeIdentity, OwnedVec<u8>)],
+        read: impl Fn(&'b [u8]) -> Result<T, structured_pkix::Error>,
+    ) -> Result<OwnedVec<(NodeIdentity, T)>, Error> {
+        let mut values = self.parser.memory().vector();
+        for (node, bytes) in encoded {
+            if let Some(value) = material::readable(read(bytes))? {
+                values.try_push((*node, value))?;
+            }
+        }
+        Ok(values.into_owned())
+    }
+
     /// Decide over `pools`, or over the signature alone without them.
     fn decide<R>(
         &self,
@@ -570,24 +655,15 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     ) -> Result<R, ValidationError> {
         let memory = self.parser.memory();
         let conditions = self.conditions;
-        let mut decoded = memory.vector();
-        path::each_key_info_certificate(self.session, self.signature, memory, |node, bytes| {
-            match bytes {
-                Ok(bytes) => Ok(decoded.try_push((node, bytes))?),
-                Err(error) if is_undecodable(&error) => Ok(()),
-                Err(error) => Err(error),
-            }
+        let encoded = [
+            self.x509_data("X509Certificate")?,
+            self.x509_data("X509CRL")?,
+        ];
+        // A KeyInfo value that is no certificate identifies nobody.
+        let key_info = self.readable(&encoded[0], |der| Certificate::read(self.parser, der, 0))?;
+        let own_lists = self.readable(&encoded[1], |der| {
+            CertificateList::read(self.parser, der, 0)
         })?;
-        let mut key_info = memory.vector();
-        for (node, bytes) in &decoded {
-            // A KeyInfo value that is no certificate identifies nobody.
-            let read = Certificate::read(self.parser, bytes, 0);
-            if let Some(certificate) = material::readable(read)? {
-                key_info
-                    .try_push((*node, certificate))
-                    .map_err(Error::from)?;
-            }
-        }
         let supplied = self.supplied()?;
         let (anchors, configured) = (supplied.anchors(), &supplied.configured);
         let supplied_parent = self
@@ -603,7 +679,8 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             None => None,
         };
         let token_view = pools.map(|pools| pools.tokens);
-        let (lists, basic) = self.status_sources(token_view.zip(carried.as_ref()), &external)?;
+        let carried = token_view.zip(carried.as_ref());
+        let (lists, basic) = self.status_sources(&own_lists, carried, &external)?;
         let named = [&*supplied.named, configured];
         let certificates = self.certificates(token_view, &key_info, named, &basic)?;
         let responses = distinct(&basic, memory)?;
@@ -699,7 +776,6 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             cms: &self.session.cms_provider(),
             evidence,
             conditions: self.conditions,
-            model: self.session.certificate_path_validity().model,
             catalogue,
         }
         .assess()
@@ -739,9 +815,11 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     }
 
     /// Every CRL, each once, and every basic OCSP response, with the element
-    /// carrying each: the document's, its tokens' and the caller's.
+    /// carrying each: those of `KeyInfo` and of the unsigned properties, the
+    /// tokens' and the caller's.
     fn status_sources<'d>(
         &self,
+        key_info: &'d [(NodeIdentity, CertificateList<'d>)],
         carried: Option<(&'d Tokens<'d>, &'d Carried<'d>)>,
         external: &'d External<'d>,
     ) -> Result<
@@ -770,7 +848,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
                 place,
             })
         };
-        for (node, list) in &self.values.lists {
+        for (node, list) in key_info.iter().chain(&self.values.lists) {
             add_list(list, Some(*node))?;
         }
         for (node, response) in &self.values.responses {
@@ -876,12 +954,12 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             changes: Changes::NotApplicable,
             now: conditions.now,
         };
-        let model = self.session.certificate_path_validity().model;
-        let own = past(Catalogue::VALUE, signer, &paths, model, catalogue, memory)?;
+        let proven = provable(&materials, &conditions.requirements, conditions.now);
+        let own = past(Catalogue::VALUE, proven, signer, &paths, catalogue, memory)?;
         let report = LongTerm {
             requirements: &conditions.requirements,
             anchors: conditions.anchors,
-            model,
+            model: self.session.certificate_path_validity().model,
             catalogue,
             memory,
         }

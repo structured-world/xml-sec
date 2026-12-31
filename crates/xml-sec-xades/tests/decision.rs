@@ -96,6 +96,10 @@ fn decided(found: &SignatureDecision<'_>) -> Decision {
     found.decision()
 }
 
+fn signer_status(found: &SignatureDecision<'_>) -> Option<Status> {
+    found.signer_status()
+}
+
 /// What a case varies of the conditions.
 #[derive(Clone, Copy)]
 struct Case<'a> {
@@ -411,6 +415,95 @@ fn a_changed_token_proves_nothing_and_leaves_the_signature() {
         tokens[0].current(),
         Some(Decision::Finding(SubIndication::FormatFailure))
     );
+}
+
+#[test]
+fn an_unreadable_token_leaves_the_others_in_use() {
+    // The signature timestamp is broken; the archive timestamp still proves
+    // the time of the signature.
+    let anchors = [recognized(ROOT)];
+    let open = "<xades:EncapsulatedTimeStamp>";
+    let start = B_LTA.find(open).expect("a token") + open.len();
+    // No DER, and no Base64.
+    for broken in ["AAAA", "****"] {
+        let xml = format!("{}{broken}{}", &B_LTA[..start], &B_LTA[start + 4..]);
+        let (roles, integrity, unread) = Case::new(&xml, &anchors)
+            .run(|found| {
+                let tokens = found.tokens();
+                (
+                    tokens.iter().map(TokenDecision::role).collect::<Vec<_>>(),
+                    tokens[0].integrity(),
+                    matches!(found.unread(), Some(ValidationError::Tokens(_))),
+                )
+            })
+            .expect("the decision completes");
+        assert_eq!(roles, [TimestampRole::Archive], "{broken}");
+        // Its imprint covers the signature timestamp as it was.
+        assert_eq!(integrity, TokenIntegrity::ImprintMismatch);
+        assert!(unread, "the refused reading is reported");
+    }
+}
+
+#[test]
+fn a_token_answers_to_the_constraints_on_its_own_hash() {
+    // Every token of the fixture is signed over SHA-256. A constraint on
+    // suites is one on the signature, so it says nothing of the tokens.
+    let anchors = [recognized(ROOT)];
+    let sha384 = [HashRule {
+        hash: Hash::Sha384,
+        until: None,
+    }];
+    let refused = Decision::Finding(SubIndication::CryptoConstraintsFailureNoPoe);
+    for (hashes, suites, expected) in [
+        (HASHES, SUITES, Decision::Passed),
+        (&sha384[..], SUITES, refused),
+        (HASHES, &[], Decision::Passed),
+    ] {
+        let case = Case {
+            requirements: Requirements {
+                crypto: Constraints {
+                    hashes,
+                    suites,
+                    ..REQUIREMENTS.crypto
+                },
+                ..REQUIREMENTS
+            },
+            ..Case::new(B_LT, &anchors)
+        };
+        let current = case
+            .run(|found| found.tokens()[0].current())
+            .expect("the decision completes");
+        assert_eq!(current, Some(expected), "{hashes:?} {suites:?}");
+    }
+}
+
+#[test]
+fn revocation_lists_of_key_info_are_evidence() {
+    let anchors = [recognized(ROOT)];
+    let open = "<xades:EncapsulatedCRLValue>";
+    let mut lists = String::new();
+    for rest in B_LT.split(open).skip(1) {
+        let end = rest.find('<').expect("a closed value");
+        lists.push_str("<ds:X509CRL>");
+        lists.push_str(&rest[..end]);
+        lists.push_str("</ds:X509CRL>");
+    }
+    let end = "</ds:X509Data>";
+    let carried = B_T.replacen(end, &format!("{lists}{end}"), 1);
+    let status = |xml| {
+        Case::new(xml, &anchors)
+            .run(signer_status)
+            .expect("the decision completes")
+    };
+    assert_eq!(status(B_T), Some(Status::NoEvidence));
+    let found = status(&carried);
+    assert!(
+        matches!(found, Some(Status::NotRevoked { .. })),
+        "{found:?}"
+    );
+    // One that is no CRL states nothing.
+    let broken = B_T.replacen(end, &format!("<ds:X509CRL>AAAA</ds:X509CRL>{end}"), 1);
+    assert_eq!(status(&broken), Some(Status::NoEvidence));
 }
 
 #[test]

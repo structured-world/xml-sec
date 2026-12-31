@@ -2,6 +2,7 @@
 //! about the signature, a mechanism this build lacks, or neither.
 
 use structured_asn1::memory::MemoryError;
+use xml_sec::xmldsig::caller::CallerTransformError;
 
 use super::*;
 
@@ -35,6 +36,13 @@ fn a_policy_refusal_is_the_same_finding_wherever_it_is_raised() {
         ))),
         DsigError::Crypto(SignatureVerificationError::KeyPolicy(algorithm())),
         DsigError::KeyEstablishment(KeyEstablishmentError::Policy(algorithm())),
+        DsigError::KeyResolution(KeyResolutionError::Chain(X509ChainError::Policy(
+            algorithm(),
+        ))),
+        DsigError::KeyResolution(KeyResolutionError::Chain(X509ChainError::KeyPolicy {
+            position: 1,
+            source: algorithm(),
+        })),
     ] {
         assert_eq!(
             refusal_finding(&error),
@@ -73,6 +81,14 @@ fn a_limit_a_provider_or_an_account_says_nothing_about_the_signature() {
         DsigError::KeyResolution(KeyResolutionError::Chain(
             X509ChainError::Provider(failed()),
         )),
+        DsigError::KeyResolution(KeyResolutionError::Chain(X509ChainError::Policy(limit()))),
+        DsigError::Reference(ReferenceProcessingError::Transform(TransformError::Caller(
+            CallerTransformError {
+                algorithm: "urn:caller".into(),
+                reason: "its service is down".into(),
+                exceeded: None,
+            },
+        ))),
         DsigError::InvalidRequest { reason: "none" },
     ] {
         assert_eq!(refusal_finding(&error), None, "{error:?}");

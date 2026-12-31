@@ -46,8 +46,10 @@ fn verified_with<W: Work>(
 }
 
 /// The signer of a signature some key verified: the certificate with that key
-/// which a signed reference names, or which `KeyInfo` carries when no signed
-/// reference is read. A CA the references also name is no signer.
+/// which a signed reference names. Signed properties without a reference leave
+/// only what `KeyInfo` carries. Without signed properties it is any available
+/// certificate with that key, one of `KeyInfo` first (EN 319 102-1 V1.4.1
+/// §5.2.3.4). A CA the references also name is no signer.
 ///
 /// Where the key did not verify the value (`status`), nothing the signature
 /// signs is read, and the end certificate of `KeyInfo` is the one whose
@@ -68,20 +70,23 @@ pub(super) fn identify<'d, 'a, 'v, 's, 'i, W: Work>(
         }
         _ => {}
     }
-    let signed = signed.filter(|signed| signed.references() != 0);
-    let pool = match signed {
-        Some(_) => candidates.known,
-        None => candidates.key_info,
+    let named = signed.filter(|signed| signed.references() != 0);
+    let pools: [&[&Certificate<'_>]; 2] = match (signed, named) {
+        (_, Some(_)) => [candidates.known, &[]],
+        // Without a reference these properties protect the certificate by
+        // signing the `KeyInfo` that carries it (ETSI TS 101 903 §7.2.2).
+        (Some(_), None) => [candidates.key_info, &[]],
+        (None, None) => [candidates.key_info, candidates.known],
     };
-    for certificate in pool.iter().copied() {
+    for certificate in pools.into_iter().flatten().copied() {
         if !verified_with(document, signature, certificate, memory)? {
             continue;
         }
-        let Some(signed) = signed else {
+        let Some(named) = named else {
             return Ok(Some(certificate));
         };
-        for index in 0..signed.references() {
-            if signed.names(document, index, certificate, memory)? {
+        for index in 0..named.references() {
+            if named.names(document, index, certificate, memory)? {
                 return Ok(Some(certificate));
             }
         }

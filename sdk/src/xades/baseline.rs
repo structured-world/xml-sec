@@ -2,16 +2,16 @@
 
 use core::fmt::Debug;
 
-use signature_sdk_contracts::ades::{Baseline, Diagnostic, Level, SignatureParts, Stamped};
-use signature_sdk_contracts::memory::{MemoryError, Work};
-use signature_sdk_contracts::{Error, Operation};
+use structured_asn1::memory::{MemoryError, Work};
 use xml_sec::document::NodeIdentity;
 use xml_sec::xmldsig::VerifiedSession;
 use xml_sec_xades::{
     DecidedPath, Inputs, Outcome, PathFailure, Requirements, validate_on_decided_paths,
 };
 
-use crate::validate::stopped;
+use super::validate::stopped;
+use crate::format::{Operation, SignatureParts};
+use crate::{Baseline, Diagnostic, Error, Level, Stamped};
 
 /// The levels from the highest to the lowest.
 const LEVELS: [(Level, Requirements); 4] = [

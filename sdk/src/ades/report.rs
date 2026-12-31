@@ -8,7 +8,7 @@ use core::fmt::{self, Write as _};
 use structured_asn1::memory::{Memory, MemoryError, OwnedText, OwnedVec, Work};
 use structured_ltv::pki::status::Status;
 use structured_ltv::validation::long_term::{Decision, Stage};
-use structured_ltv::validation::{Axes, Indication, Integrity};
+use structured_ltv::validation::{Axes, Indication, Integrity, SubIndication};
 use structured_pkix::temporal::Instant;
 
 use crate::FormatId;
@@ -441,7 +441,10 @@ impl SignatureReport {
                     _ => None,
                 });
         let signer = match self.0.signer {
-            None => Some(Missing::SigningCertificate),
+            // A signature can also be refused before its signer is looked for.
+            None => (self.0.decision
+                == Decision::Finding(SubIndication::NoSigningCertificateFound))
+            .then_some(Missing::SigningCertificate),
             Some(_) => {
                 (self.0.signer_status == Some(Status::NoEvidence)).then_some(Missing::SignerStatus)
             }

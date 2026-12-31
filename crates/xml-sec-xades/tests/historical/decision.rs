@@ -146,6 +146,62 @@ fn an_archived_historical_signature_has_both_tokens_judged() {
 }
 
 #[test]
+fn a_timestamp_over_an_unreadable_one_is_left_out_with_it() {
+    // An archive timestamp takes in the signature timestamps before it. Once
+    // one of them does not read, its own input is not known, so its imprint
+    // is no evidence of a change; a timestamp beside it still counts.
+    let fixture = Fixture::historical();
+    for (profile, response) in &RESPONSES[1..] {
+        let mut document = timestamped(&fixture, *profile, response);
+        values_of(&fixture, &mut document, *profile).expect("the values are added");
+        let xml = document.as_xml();
+        let name = "SignatureTimeStamp";
+        let start = xml.find(name).expect("a timestamp");
+        let start = xml[..start].rfind('<').expect("its tag");
+        let end = xml.rfind(name).expect("a closed timestamp") + name.len() + 1;
+        let stamp = &xml[start..end];
+        let token = stamp.find("EncapsulatedTimeStamp").expect("a token");
+        let value = token + stamp[token..].find('>').expect("its value") + 1;
+        let broken = [&stamp[..value], "AAAA", &stamp[value + 4..]].concat();
+        let archive = stamp.replace("SignatureTimeStamp", "ArchiveTimeStamp");
+        let last = xml
+            .find("</xades:UnsignedSignatureProperties>")
+            .expect("unsigned properties");
+        let read = |first: &str| {
+            let xml = [
+                &xml[..start],
+                first,
+                &xml[start..last],
+                &archive,
+                &xml[last..],
+            ]
+            .concat();
+            let document = XmlDocument::parse(&xml).expect("the document parses");
+            decided(&fixture, &document, &[])
+        };
+
+        // The token is of the signature value, not of the archived elements.
+        let whole = read("");
+        let archived = whole.tokens.last().expect("the archive timestamp");
+        assert_eq!(archived.0, TimestampRole::Archive, "{profile:?}");
+        assert_ne!(archived.1, TokenIntegrity::Intact, "{profile:?}");
+
+        let found = read(&broken);
+        assert!(found.unread, "{profile:?}");
+        assert_eq!(found.decision, Decision::Passed, "{profile:?}: {found:?}");
+        assert_eq!(
+            found.tokens,
+            [(
+                TimestampRole::Signature,
+                TokenIntegrity::Intact,
+                Some(Decision::Passed)
+            )],
+            "{profile:?}"
+        );
+    }
+}
+
+#[test]
 fn a_timestamp_that_names_no_canonicalization_uses_the_default_one() {
     // ETSI TS 101 903 V1.4.2 §7.1.4.2: Canonical XML 1.0 without comments.
     // The fixture's SignatureValue has the same form in it as in the

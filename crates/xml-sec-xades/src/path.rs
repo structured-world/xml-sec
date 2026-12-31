@@ -93,6 +93,10 @@ pub struct DecidedPath<'a> {
     /// The instant the path was accepted at, as
     /// [`ChainDecision::checked_at`](crate::ChainDecision::checked_at) returns it.
     pub checked_at: Instant,
+    /// The instant the signature is validated at, the
+    /// [`Conditions::now`](crate::Conditions::now) of the decision. It is
+    /// later than `checked_at` once a member of the path expired.
+    pub validated_at: Instant,
 }
 
 /// What names the path of one signer.
@@ -109,6 +113,13 @@ impl SignerTrust<'_> {
         match self {
             Self::Verified(evidence) => evidence.verification_time(),
             Self::Decided(path) => path.checked_at,
+        }
+    }
+
+    fn validated_at(&self) -> Instant {
+        match self {
+            Self::Verified(evidence) => evidence.verification_time(),
+            Self::Decided(path) => path.validated_at,
         }
     }
 }
@@ -163,18 +174,21 @@ pub(crate) fn key_info_certificates<W: Work, Q: Work>(
 ) -> Result<OwnedVec<(NodeIdentity, OwnedVec<u8>)>, Error> {
     let mut decoded = storage.vector();
     for signature in signatures {
-        each_key_info_certificate(session, signature, storage, |value, bytes| {
+        let certificates = "X509Certificate";
+        each_x509_data_value(session, signature, certificates, storage, |value, bytes| {
             Ok(decoded.try_push((value, bytes?))?)
         })?;
     }
     Ok(decoded.into_owned())
 }
 
-/// Give `receive` every `KeyInfo` certificate element of `signature` with its
-/// decoded bytes, or why they could not be decoded.
-pub(crate) fn each_key_info_certificate<W: Work, Q: Work>(
+/// Give `receive` every element named `local` in the `X509Data` of the
+/// `KeyInfo` of `signature`, `X509Certificate` or `X509CRL` (`XMLDSig` 1.1
+/// §4.5.4), with its decoded bytes, or why they could not be decoded.
+pub(crate) fn each_x509_data_value<W: Work, Q: Work>(
     session: &VerifiedSession<'_, '_, '_, W>,
     signature: NodeIdentity,
+    local: &str,
     storage: &Q,
     mut receive: impl FnMut(NodeIdentity, Result<OwnedVec<u8>, Error>) -> Result<(), Error>,
 ) -> Result<(), Error> {
@@ -183,7 +197,7 @@ pub(crate) fn each_key_info_certificate<W: Work, Q: Work>(
     let (view, work) = (session.view(), session.execution());
     for key_info in &children(session, signature, "KeyInfo", work)? {
         for data in &children(session, *key_info, "X509Data", work)? {
-            for value in &children(session, *data, "X509Certificate", work)? {
+            for value in &children(session, *data, local, work)? {
                 let bytes = extension::with_base64(view, *value, work, |bytes| {
                     let mut copy = storage.vector();
                     copy.try_extend_from_slice(bytes)
@@ -200,8 +214,19 @@ pub(crate) fn each_key_info_certificate<W: Work, Q: Work>(
     Ok(())
 }
 
-/// The instant `signature`'s path was validated at, if it has one.
+/// The instant `signature` is validated at, if it has a path.
 pub(crate) fn verification_time(
+    signers: &[(NodeIdentity, SignerTrust<'_>)],
+    signature: NodeIdentity,
+) -> Option<Instant> {
+    signers
+        .iter()
+        .find(|(identity, _)| *identity == signature)
+        .map(|(_, trust)| trust.validated_at())
+}
+
+/// The instant the path of `signature` is checked at, if it has one.
+pub(crate) fn check_time(
     signers: &[(NodeIdentity, SignerTrust<'_>)],
     signature: NodeIdentity,
 ) -> Option<Instant> {

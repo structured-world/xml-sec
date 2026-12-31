@@ -7,19 +7,20 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use signature_sdk::{
+use structured_signature::xades::{Xades, XadesPolicy};
+use structured_signature::{
     Baseline, Cancellation, Constraints, Coverage, Decision, Detached, Diagnostic, Error, Evidence,
     Indication, Integrity, Level, Memory, MemoryAccount, MemoryError, Missing, Object, ObjectState,
     PolicyProfile, Qualification, Report, RustCryptoProvider, SignatureReport, Stamped,
     SubIndication, TimestampState, Trust, TrustAnchor, Utc, Validator,
 };
 
+use xml_sec::policy::SigningPolicy;
+use xml_sec::xmldsig::{RsaSigningKey, SignContext, UriTypeSet};
+
 macro_rules! fixture {
     ($name:literal) => {
-        include_bytes!(concat!(
-            "../../../crates/xml-sec-xades/tests/fixtures/",
-            $name
-        ))
+        include_bytes!(concat!("../../crates/xml-sec-xades/tests/fixtures/", $name))
     };
 }
 
@@ -32,6 +33,11 @@ const B_LT_COUNTERSIGNED: &[u8] = fixture!("levels/b-lt-countersigned.xml");
 const B_LT_DETACHED: &[u8] = fixture!("levels/b-lt-detached.xml");
 const B_LTA: &[u8] = fixture!("levels/b-lta.xml");
 const DETACHED: &[u8] = fixture!("levels/detached.txt");
+const CONTENT_ROOT: &[u8] = fixture!("content/root.der");
+const CONTENT_INTERMEDIATE: &[u8] = fixture!("content/intermediate.der");
+const CONTENT_SIGNER: &[u8] = fixture!("content/signer.der");
+const CONTENT_KEY: &str =
+    include_str!("../../crates/xml-sec-xades/tests/fixtures/content/signer.key");
 
 /// Inside every fixture certificate and CRL window.
 const AT: i64 = 1_800_000_000;
@@ -263,6 +269,94 @@ fn what_is_covered_is_stated_without_the_signature_s_own_properties() {
     assert_eq!(covered.coverage, Coverage::WithoutSignature);
 }
 
+/// `<doc>` with `content` and a signature without `XAdES` properties whose one
+/// reference is to `#part` and has the attributes `kind`. `key_info` is its
+/// `X509Data`.
+fn plain(content: &str, kind: &str, key_info: &str) -> String {
+    let mut policy = SigningPolicy::default();
+    policy.uris.references = UriTypeSet::ALL;
+    let template = format!(
+        "<doc>{content}<ds:Signature xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:SignedInfo>\
+         <ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\
+         <ds:SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\"/>\
+         <ds:Reference URI=\"#part\"{kind}><ds:Transforms>\
+         <ds:Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/></ds:Transforms>\
+         <ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\
+         <ds:DigestValue/></ds:Reference></ds:SignedInfo><ds:SignatureValue/>\
+         <ds:KeyInfo><ds:X509Data>{key_info}</ds:X509Data></ds:KeyInfo></ds:Signature></doc>"
+    );
+    let key = RsaSigningKey::from_pkcs8_pem(CONTENT_KEY).expect("the fixture key");
+    let signed = SignContext::new(&key)
+        .policy(policy)
+        .sign_template(&template);
+    signed.expect("the template signs").output
+}
+
+fn carried_certificate() -> String {
+    let certificate = structured_base64::STANDARD
+        .encode(CONTENT_SIGNER)
+        .expect("a short certificate");
+    format!("<ds:X509Certificate>{certificate}</ds:X509Certificate>")
+}
+
+#[test]
+fn an_object_that_only_claims_to_be_the_properties_is_stated() {
+    let kind = " Type=\"http://uri.etsi.org/01903#SignedProperties\"";
+    for content in [
+        "<SignedProperties Id=\"part\">text</SignedProperties>",
+        // Of the right vocabulary, and of no signature.
+        "<SignedProperties xmlns=\"http://uri.etsi.org/01903/v1.3.2#\" Id=\"part\"/>",
+    ] {
+        let report = report(plain(content, kind, &carried_certificate()).as_bytes());
+        let signature = only(&report);
+        assert_eq!(signature.integrity(), Some(Integrity::Intact));
+        let [covered] = signature.covered() else {
+            panic!("one object: {signature:?}");
+        };
+        assert!(matches!(&covered.object, Object::Part(name) if &**name == "part"));
+    }
+}
+
+#[test]
+fn a_plain_signature_may_name_a_supplied_certificate() {
+    // The subject of the fixture's signer, which the document does not carry.
+    let named = "<ds:X509SubjectName>CN=xml-sec XAdES Test Signer</ds:X509SubjectName>";
+    let document = plain("<part Id=\"part\">text</part>", "", named);
+    let validator = Validator::new(
+        RustCryptoProvider,
+        PolicyProfile::Xades,
+        trust(CONTENT_ROOT),
+    )
+    .expect("the profile");
+    let run = |certificates: &[&[u8]]| {
+        validator
+            .validate(document.as_bytes())
+            .at(AT)
+            .with_evidence(Evidence {
+                certificates,
+                ..Evidence::default()
+            })
+            .execute(&ample())
+            .expect("the validation completes")
+    };
+    let supplied = run(&[CONTENT_SIGNER, CONTENT_INTERMEDIATE]);
+    let signature = only(&supplied);
+    assert_eq!(signature.signer(), Some(CONTENT_SIGNER), "{signature:?}");
+    assert!(signature.chains().iter().any(|chain| chain.accepted));
+    let bare = run(&[]);
+    let signature = only(&bare);
+    assert_eq!(signature.signer(), None);
+    assert_eq!(
+        signature.decision(),
+        Decision::Finding(SubIndication::NoSigningCertificateFound)
+    );
+    assert!(
+        signature
+            .missing()
+            .any(|missing| missing == Missing::SigningCertificate)
+    );
+}
+
 #[test]
 fn an_unknown_anchor_is_a_question_of_trust_only() {
     let validator = Validator::new(RustCryptoProvider, PolicyProfile::Xades, trust(OUTSIDER))
@@ -298,7 +392,7 @@ fn a_refused_algorithm_is_a_finding_with_its_reason() {
         (weak, SubIndication::CryptoConstraintsFailureNoPoe),
         (
             unknown,
-            SubIndication::Custom(signature_sdk::CustomFinding::UnsupportedAlgorithm),
+            SubIndication::Custom(structured_signature::CustomFinding::UnsupportedAlgorithm),
         ),
     ] {
         let report = report(&document);
@@ -310,6 +404,8 @@ fn a_refused_algorithm_is_a_finding_with_its_reason() {
             signature.diagnostics(),
             [Diagnostic::Refused(reason)] if !reason.is_empty()
         ));
+        // Its signer was not looked for, so no certificate can help.
+        assert_eq!(signature.missing().count(), 0);
     }
 }
 
@@ -355,13 +451,18 @@ fn an_unsigned_document_is_known_to_be_unsigned() {
 }
 
 #[test]
-fn the_constraints_apply_to_the_decision() {
+fn the_constraints_of_the_policy_apply_to_the_decision() {
     // Every status of the fixture is older than no time at all.
-    let report = validator()
-        .with_constraints(Constraints {
-            max_revocation_age_seconds: Some(0),
-            ..Constraints::default()
-        })
+    let mut policy =
+        XadesPolicy::from_profile(&RustCryptoProvider, PolicyProfile::Xades).expect("the profile");
+    policy.constraints = Constraints {
+        max_revocation_age_seconds: Some(0),
+        ..Constraints::default()
+    };
+    let format = Xades::new(Arc::new(RustCryptoProvider), policy).expect("the policy");
+    let report = Validator::without_formats(trust(ROOT))
+        .with_format(format)
+        .expect("one format")
         .validate(B_LT)
         .at(AT)
         .execute(&ample())
@@ -385,6 +486,24 @@ fn a_request_that_contradicts_itself_is_refused() {
         .execute(&ample())
         .expect_err("one name, two objects");
     assert!(matches!(error, Error::Invalid(_)), "{error:?}");
+}
+
+#[test]
+fn supplied_certificates_are_paid_for_before_they_are_copied() {
+    let large = vec![0; 1 << 20];
+    let error = validator()
+        .validate(B_LT)
+        .at(AT)
+        .with_evidence(Evidence {
+            certificates: &[&large],
+            ..Evidence::default()
+        })
+        .execute(&account(1 << 20, 1 << 32))
+        .expect_err("the account holds less");
+    assert!(
+        matches!(error, Error::Resource(MemoryError::LimitExceeded)),
+        "{error:?}"
+    );
 }
 
 #[test]

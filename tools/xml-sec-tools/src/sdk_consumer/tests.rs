@@ -1,7 +1,7 @@
 //! What the graph of an application may hold. The applications themselves are
 //! built and run by the command, with the real Cargo.
 
-use super::{APPLICATIONS, Application, CRATES_IO, check_graph, write};
+use super::{APPLICATIONS, Application, CRATES_IO, SDK, check_graph, write};
 use serde_json::{Value, json};
 
 fn package(name: &str, source: Option<&str>, dependencies: &[&str]) -> Value {
@@ -16,11 +16,7 @@ fn package(name: &str, source: Option<&str>, dependencies: &[&str]) -> Value {
 fn graph(application: &Application, extra: &[Value]) -> Value {
     let mut packages = vec![package("application", None, &[])];
     packages.extend(application.own.iter().map(|name| package(name, None, &[])));
-    let shared = application.shared.unwrap_or(&["structured-cms"]);
-    let shared = shared
-        .iter()
-        .map(|name| package(name, Some(CRATES_IO), &[]));
-    packages.extend(shared);
+    packages.push(package("structured-cms", Some(CRATES_IO), &[]));
     packages.extend_from_slice(extra);
     json!({ "packages": packages })
 }
@@ -33,11 +29,11 @@ fn the_stated_graphs_are_accepted() {
 }
 
 #[test]
-fn a_format_implementation_under_the_contract_is_refused() {
+fn a_built_in_format_without_default_features_is_refused() {
     let [_, format] = &APPLICATIONS;
-    let extra = package("structured-cms", Some(CRATES_IO), &[]);
+    let extra = package("xml-sec-xades", None, &[]);
     let error = check_graph(&graph(format, &[extra]), format).unwrap_err();
-    assert!(error.contains("structured-cms"), "{error}");
+    assert!(error.contains("xml-sec-xades"), "{error}");
 }
 
 #[test]
@@ -61,7 +57,7 @@ fn an_xml_package_that_knows_the_sdk_is_refused() {
     let mut graph = graph(validation, &[]);
     let packages = graph["packages"].as_array_mut().unwrap();
     let core = packages.iter_mut().find(|one| one["name"] == "xml-sec");
-    core.unwrap()["dependencies"] = json!([{ "name": "signature-sdk-contracts" }]);
+    core.unwrap()["dependencies"] = json!([{ "name": SDK.0 }]);
     let error = check_graph(&graph, validation).unwrap_err();
     assert_eq!(error, "xml-sec depends on the SDK");
 }
@@ -76,9 +72,11 @@ fn an_application_names_one_dependency() {
         let manifest: toml_edit::DocumentMut = text.parse().unwrap();
         let dependencies = manifest["dependencies"].as_table().unwrap();
         assert_eq!(dependencies.len(), 1);
-        let (package, path) = application.dependency;
-        let expected = format!("/checkout/{path}");
-        let found = dependencies[package]["path"].as_str();
-        assert_eq!(found, Some(expected.as_str()));
+        let sdk = &dependencies[SDK.0];
+        assert_eq!(sdk["path"].as_str(), Some("/checkout/sdk"));
+        assert_eq!(
+            sdk["default-features"].as_bool(),
+            Some(application.default_features)
+        );
     }
 }

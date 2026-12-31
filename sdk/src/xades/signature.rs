@@ -1,18 +1,18 @@
 //! The facts of one decision, copied onto the account of the operation.
 
-use signature_sdk_contracts::Error;
-use signature_sdk_contracts::ades::{
-    Baseline, Chain, Covered, Diagnostic, SignatureParts, Stamped, Timestamp, TimestampState,
-};
-use signature_sdk_contracts::ades::{Decision, temporal::Instant};
-use signature_sdk_contracts::memory::{Memory, MemoryError, OwnedText, OwnedVec, Work};
+use structured_asn1::memory::{Memory, MemoryError, OwnedText, OwnedVec, Work};
 use xml_sec::document::NodeIdentity;
 use xml_sec::xmldsig::{DsigError, VerifiedSession};
 use xml_sec_xades::{
     ChainDecision, SignatureDecision, TimestampRole, TokenDecision, TokenIntegrity, refusal_finding,
 };
 
-use crate::validate::incomplete;
+use super::validate::incomplete;
+use crate::format::SignatureParts;
+use crate::temporal::Instant;
+use crate::{
+    Baseline, Chain, Covered, Decision, Diagnostic, Error, Stamped, Timestamp, TimestampState,
+};
 
 /// The accepted path among the chains of one signature.
 #[derive(Clone, Copy)]

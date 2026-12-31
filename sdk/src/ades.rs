@@ -30,8 +30,8 @@ pub use structured_ltv::validation::{
 /// Time as the reports and the trust snapshot state it.
 pub use structured_pkix::temporal;
 
-/// The constraints of a validation beyond those of the format's own policy,
-/// which admits algorithms, keys and paths.
+/// The part of a format's policy that ETSI EN 319 102-1 defines for every
+/// `AdES` format; its other part admits algorithms, keys and paths.
 ///
 /// The default adds none: ETSI EN 319 102-1 states what then applies.
 #[derive(Debug, Clone, Copy)]
@@ -175,13 +175,4 @@ impl Trust {
             responders: Vec::new(),
         }
     }
-}
-
-/// What documents are validated against.
-#[derive(Debug, Clone)]
-pub struct Context {
-    /// What the caller trusts.
-    pub trust: Trust,
-    /// The constraints beyond the format's policy.
-    pub constraints: Constraints,
 }

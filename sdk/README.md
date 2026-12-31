@@ -1,4 +1,4 @@
-# signature-sdk
+# structured-signature
 
 Validate a signed document with one call. The answer says, for every signature
 in it:
@@ -18,16 +18,18 @@ This version reads XML documents: `XAdES` in every baseline level, the older
 
 ## Use
 
+The package is not on crates.io yet, so take it from its repository:
+
 ```toml
 [dependencies]
-signature-sdk = "0.1"
+structured-signature = { git = "https://github.com/structured-world/xml-sec" }
 ```
 
 ```rust,no_run
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use signature_sdk::{
+use structured_signature::{
     Detached, Indication, Memory, MemoryAccount, PolicyProfile, RustCryptoProvider, Trust,
     TrustAnchor, Utc, Validator,
 };
@@ -105,20 +107,23 @@ is tried.
 
 ## Trust, time and evidence
 
-- Nothing is fetched and no clock is read. You pass the time, the trust
-  anchors, and any certificates, CRLs and OCSP responses beyond those in the
-  document. Evidence you add proves nothing by itself: it is checked as the
-  document's own is.
+- Nothing is fetched. You pass the time, the trust anchors, and any
+  certificates, CRLs and OCSP responses beyond those in the document. Evidence
+  you add proves nothing by itself: it is checked as the document's own is.
+- The time you pass decides every question about the signature. The host clock
+  is read for one thing only: a policy of your own that is authorized for a
+  limited period is refused outside it, whatever time you validate for.
 - `Utc` states the leap seconds you know and the period you know them for. A
   timestamp outside that period proves no time.
 - A `PolicyProfile` says which algorithms, keys, transforms and older
   vocabularies are admitted, in the evidence too: `Xades` and `XadesExtended`
   do not use an OCSP response that identifies its certificate by a SHA-1 hash,
-  `XadesConformant` does. `Constraints` add the greatest age of a revocation
-  status and the greatest delay of a timestamp. Without them, a status is fresh
-  for the period its issuer states.
-- The signer's certificate has to be in the signature's `KeyInfo`, or be named
-  there and supplied.
+  `XadesConformant` does. `XadesPolicy::constraints` adds the greatest age of a
+  revocation status and the greatest delay of a timestamp. Without them, a
+  status is fresh for the period its issuer states.
+- The signer's certificate has to be in the signature's `KeyInfo` or among the
+  certificates you supply. A `XAdES` signature also says which certificate it
+  is: one its signed properties do not confirm is not taken as the signer.
 
 ## Limits of one operation
 
@@ -129,9 +134,27 @@ operation can therefore exceed your account by those limits.
 
 ## Other formats and providers
 
-A crate that implements `contracts::Format` adds a format with
-`Validator::with_format`. `xades::Xades` takes a policy of your own instead of
-a profile. Without the `rustcrypto` feature you pass your own `CryptoProvider`.
+Each signature format is a feature of this one package. A format of another
+crate implements the traits of the `format` module, depends on this package
+without its default features, and is added with `Validator::with_format`.
+
+To change what the built-in format admits, start from the policy of a profile:
+
+```rust
+use std::sync::Arc;
+use structured_signature::xades::{Xades, XadesPolicy};
+use structured_signature::{PolicyProfile, RustCryptoProvider, Trust, Utc, Validator};
+
+let mut policy = XadesPolicy::from_profile(&RustCryptoProvider, PolicyProfile::Xades)?;
+policy.constraints.max_revocation_age_seconds = Some(24 * 60 * 60);
+
+let trust = Trust::new(Vec::new(), Utc::new(1_483_228_800, 1_830_297_600, Vec::new())?);
+let format = Xades::new(Arc::new(RustCryptoProvider), policy)?;
+let validator: Validator = Validator::without_formats(trust).with_format(format)?;
+# Ok::<(), structured_signature::Error>(())
+```
+
+Without the `rustcrypto` feature you pass your own `CryptoProvider`.
 
 | Feature | Default | Effect |
 | --- | --- | --- |

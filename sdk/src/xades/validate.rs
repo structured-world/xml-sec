@@ -4,11 +4,8 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use signature_sdk_contracts::ades::temporal::{Instant, LeapTable};
-use signature_sdk_contracts::ades::{Context, Report, SignatureReport};
-use signature_sdk_contracts::memory::{OwnedVec, Work};
-use signature_sdk_contracts::{Detached, Error, Operation, Request};
 use structured_asn1::OwnedOid;
+use structured_asn1::memory::{MemoryError, MemoryReservation, OwnedVec, Work};
 use structured_cms::timestamp::{Accuracy, PolicyAccuracy};
 use structured_ltv::validation::Requirements as Needs;
 use xml_sec::XmlDocument;
@@ -25,8 +22,11 @@ use xml_sec_xades::{
     TrustedAnchor, ValidationError, decide,
 };
 
-use crate::signature::{self, Accepted, Judged};
-use crate::{XADES, Xades, baseline, coverage};
+use super::signature::{self, Accepted, Judged};
+use super::{XADES, Xades, baseline, coverage};
+use crate::format::{Operation, Request};
+use crate::temporal::{Instant, LeapTable};
+use crate::{Detached, Error, Report, SignatureReport, Trust};
 
 /// The error of an operation that `error` stopped.
 pub(crate) fn incomplete(error: DsigError) -> Error {
@@ -56,7 +56,7 @@ pub(crate) fn stopped(error: ValidationError) -> Error {
     }
 }
 
-/// The trust of the context in the form the validation reads.
+/// The trust of the validator in the form the validation reads.
 struct Trusted<'c> {
     now: Instant,
     utc: LeapTable<'c>,
@@ -67,8 +67,7 @@ struct Trusted<'c> {
 
 impl<'c> Trusted<'c> {
     /// `policies` are those of the timestamp authorities, in their order.
-    fn read(context: &'c Context, policies: &'c [OwnedOid], at: i64) -> Result<Self, Error> {
-        let trust = &context.trust;
+    fn read(trust: &'c Trust, policies: &'c [OwnedOid], at: i64) -> Result<Self, Error> {
         let accuracies = trust.timestamp_authorities.iter().zip(policies);
         let accuracies = accuracies.map(|(authority, policy)| {
             let accuracy = Accuracy::new(authority.seconds, authority.millis, authority.micros);
@@ -106,9 +105,9 @@ impl<'c> Trusted<'c> {
     }
 }
 
-/// The policies of the timestamp authorities of `context`.
-fn policies<W: Work>(context: &Context, work: &W) -> Result<Vec<OwnedOid>, Error> {
-    let authorities = &context.trust.timestamp_authorities;
+/// The policies of the timestamp authorities of `trust`.
+fn policies<W: Work>(trust: &Trust, work: &W) -> Result<Vec<OwnedOid>, Error> {
+    let authorities = &trust.timestamp_authorities;
     let mut policies = Vec::with_capacity(authorities.len());
     for authority in authorities {
         let policy = OwnedOid::parse_in(&authority.policy, work);
@@ -120,16 +119,33 @@ fn policies<W: Work>(context: &Context, work: &W) -> Result<Vec<OwnedOid>, Error
     Ok(policies)
 }
 
+/// Copies of `certificates` for the key resolver, which owns what it searches,
+/// and what the account holds for them. The account pays before any is made.
+fn searched<'c, W: Work>(
+    certificates: impl Iterator<Item = &'c [u8]> + Clone,
+    work: &W,
+) -> Result<(Vec<Vec<u8>>, MemoryReservation), MemoryError> {
+    let bytes = certificates
+        .clone()
+        .try_fold(0_usize, |sum, each| {
+            sum.checked_add(each.len())?
+                .checked_add(size_of::<Vec<u8>>())
+        })
+        .ok_or(MemoryError::CapacityOverflow)?;
+    let held = work.memory().reserve(bytes)?;
+    Ok((certificates.map(<[u8]>::to_vec).collect(), held))
+}
+
 /// Validate every signature of `document`.
 pub(crate) fn document<W: Work>(
     format: &Xades,
     document: &XmlDocument,
-    context: &Context,
+    trust: &Trust,
     request: &Request<'_>,
     operation: &Operation<'_, W>,
 ) -> Result<Report, Error> {
-    let policies = policies(context, operation.work())?;
-    let trusted = Trusted::read(context, &policies, request.at)?;
+    let policies = policies(trust, operation.work())?;
+    let trusted = Trusted::read(trust, &policies, request.at)?;
     let policy = policy_at(&format.policy, trusted.now);
     let listing = VerifyContext::new().shared_policy(Arc::clone(&policy));
     if listing
@@ -144,8 +160,9 @@ pub(crate) fn document<W: Work>(
     // A `KeyInfo` may name the signer's certificate without carrying it.
     let anchors = trusted.anchors.iter().map(|anchor| anchor.certificate);
     let evidence = request.evidence.certificates.iter().copied();
+    let (lookup_certs, _held) = searched(evidence.chain(anchors), operation.work())?;
     let resolver = DefaultKeyResolver::new(KeyResolverConfig {
-        lookup_certs: evidence.chain(anchors).map(<[u8]>::to_vec).collect(),
+        lookup_certs,
         ..KeyResolverConfig::default()
     });
     let verification = VerifyContext::new()
@@ -162,7 +179,6 @@ pub(crate) fn document<W: Work>(
         |session| {
             let validation = Validation {
                 format,
-                context,
                 request,
                 trusted: &trusted,
                 operation,
@@ -226,7 +242,6 @@ fn own_failure<W: Work>(session: VerifiedSession<'_, '_, '_, W>, position: usize
 /// Everything the decisions on one document share.
 struct Validation<'v, 'o, W: Work> {
     format: &'v Xades,
-    context: &'v Context,
     request: &'v Request<'v>,
     trusted: &'v Trusted<'v>,
     operation: &'v Operation<'o, W>,
@@ -264,7 +279,7 @@ impl<W: Work> Validation<'_, '_, W> {
     ) -> Result<Judged, Error> {
         let trusted = self.trusted;
         let evidence = &self.request.evidence;
-        let constraints = &self.context.constraints;
+        let constraints = &self.format.constraints;
         let id = signature::id(session, signature)?;
         let covered = match status {
             // Whoever wrote its references, no signer is shown to have.
@@ -340,6 +355,7 @@ impl<W: Work> Validation<'_, '_, W> {
                     signature,
                     certificates,
                     checked_at,
+                    validated_at: trusted.now,
                 })?;
             }
             let inputs = Inputs {

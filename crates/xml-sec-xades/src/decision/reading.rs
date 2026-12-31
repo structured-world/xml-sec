@@ -7,6 +7,7 @@
 //! `DataObjectFormat` for every reference, still has its signed certificate
 //! references honoured and its timestamps read.
 
+use super::catalogue::sort;
 use crate::basic::ValidationError;
 use crate::fault::{is_reference_unusable, is_unreadable};
 use crate::level::Stamped;
@@ -14,14 +15,17 @@ use crate::ts101903::{Ts101903Error, admits, ts101903_signature};
 use crate::{Document, Error};
 use alloc::boxed::Box;
 use core::convert::Infallible;
-use structured_asn1::Reader;
 use structured_asn1::memory::{Memory, OwnedVec, Work};
+use structured_asn1::{Encoding, Reader};
+use structured_cms::timestamp::Token;
 use structured_ltv::validation::{Element, Elements};
 use structured_pkix::Certificate;
 use structured_pkix::crl::CertificateList;
 use structured_pkix::ocsp::{BasicResponse, Response};
 use structured_pkix::path::EffectiveKey;
-use structured_xades::binary::Located;
+use structured_xades::binary::{
+    self, Error as BinaryError, Located, Location, PkiEncoding, TokenError,
+};
 use structured_xades::binding::{self, Selected, SignatureXml as _};
 use structured_xades::certificate::{self, Agreement};
 use structured_xades::container::{self, ContainerError};
@@ -33,8 +37,8 @@ use structured_xades::material::{self, Material, Value};
 use structured_xades::prepare;
 use structured_xades::properties::{self, ClaimedTimeBinding, ClaimedTimeError, DataObjectRole};
 use structured_xades::timestamp::{
-    self, CoverageFor, Input, ReferenceSyntax, RequirementError, Role, TokenProfile, TokenView,
-    XADES_141,
+    self, CoverageFor, Input, ReferenceSyntax, RequirementError, Role, TokenPipelineError,
+    TokenProfile, TokenView, XADES_141,
 };
 use structured_xades::xml::{Access, Name, Xml as _};
 use structured_xades::{commitment, format, role};
@@ -290,6 +294,11 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
             }
         }
         Ok(elements)
+    }
+
+    /// The namespace its properties are in.
+    pub(super) fn namespace(&self) -> &'static str {
+        self.bound().containers().syntax().namespace()
     }
 
     /// The timestamp properties of the signature. Those over references whose
@@ -610,6 +619,59 @@ fn named<W: Work>(
         .map_err(|cause| unprepared(prepare::Error::Access(cause)))
 }
 
+/// Whether the token at `node` decodes and reads as `profile` has it read,
+/// which the shared pool answers for all tokens at once.
+fn is_token_readable<W: Work>(
+    document: &Doc<'_, '_, '_, '_, W>,
+    node: NodeIdentity,
+    reader: &Reader<'_>,
+    profile: TokenProfile,
+) -> Result<bool, ValidationError> {
+    use TokenPipelineError as Pool;
+    let snapshot = document.snapshot();
+    let location = Location { snapshot, node };
+    let declared = binary::with_token(document, location, reader, |_, _| Ok::<_, Infallible>(()));
+    let error = match declared {
+        Ok(()) => return Ok(true),
+        Err(BinaryError::UnknownEncoding { .. }) => {
+            Pool::Encoding(BinaryError::UnknownEncoding { location })
+        }
+        Err(BinaryError::Access { cause, .. }) => Pool::Access(cause),
+        Err(BinaryError::UnsupportedEncoding { encoding, .. })
+            if profile != TokenProfile::Cms || encoding != PkiEncoding::Cer =>
+        {
+            Pool::Encoding(BinaryError::UnsupportedEncoding { location, encoding })
+        }
+        // This profile reads every token as BER, whatever it declares.
+        Err(_) if profile == TokenProfile::Cms => {
+            match binary::owned_source(document, location, reader) {
+                Err(cause) => Pool::Access(cause),
+                Ok(source) => match source.value.reader_in(reader, Encoding::Ber) {
+                    Err(cause) => Pool::Reader { location, cause },
+                    Ok(mut reader) => match Token::read_from(&mut reader) {
+                        Ok(_) => return Ok(true),
+                        Err(cause) => Pool::Token { location, cause },
+                    },
+                },
+            }
+        }
+        Err(BinaryError::UnsupportedEncoding { encoding, .. }) => {
+            Pool::Encoding(BinaryError::UnsupportedEncoding { location, encoding })
+        }
+        Err(BinaryError::ReaderCreation { cause, .. }) => Pool::Reader { location, cause },
+        Err(BinaryError::Callback { cause, .. }) => match cause {
+            TokenError::Processing(cause) => Pool::Token { location, cause },
+            TokenError::Callback(never) => match never {},
+        },
+    };
+    let error = ValidationError::Tokens(Box::new(error));
+    if is_unreadable(&error) {
+        Ok(false)
+    } else {
+        Err(error)
+    }
+}
+
 /// The timestamp properties of one signature, in the vocabulary of its signed
 /// ones.
 pub(super) enum Timestamps<'p, 'a, 'v, 's, 'i, W: Work> {
@@ -627,6 +689,85 @@ impl<'a, 'v, 's, 'i, W: Work> Timestamps<'_, 'a, 'v, 's, 'i, W> {
             Self::Current { bound, properties } => Stamped::Extended { bound, properties },
             Self::Historical(inventory) => Stamped::Historical(inventory),
         }
+    }
+
+    /// The tokens that do not read, and their property where it has no other,
+    /// sorted: one of them keeps the shared pool from opening for all. The
+    /// properties are of the vocabulary `namespace`.
+    pub(super) fn unreadable(
+        &self,
+        document: &Doc<'a, 'v, 's, 'i, W>,
+        namespace: &str,
+        reader: &Reader<'_>,
+        profile: TokenProfile,
+        memory: &Memory,
+    ) -> Result<OwnedVec<NodeIdentity>, ValidationError> {
+        let execution = document.session().execution();
+        let access = Access::new(document, document.snapshot(), execution);
+        let local = "XMLTimeStamp";
+        let mut found = memory.vector().into_owned();
+        let mut read = |property, tokens: &[NodeIdentity]| {
+            let mut left = tokens.len();
+            for token in tokens {
+                // The pool holds the encapsulated tokens only.
+                if !named(&access, *token, Name { namespace, local })?
+                    && !is_token_readable(document, *token, reader, profile)?
+                {
+                    found.try_push(*token).map_err(Error::from)?;
+                    left -= 1;
+                }
+            }
+            if left == 0 {
+                found.try_push(property).map_err(Error::from)?;
+            }
+            Ok::<_, ValidationError>(left == 0)
+        };
+        match self {
+            Self::Current { properties, .. } => {
+                for stamp in properties.timestamps() {
+                    read(stamp.node(), stamp.tokens())?;
+                }
+            }
+            Self::Historical(inventory) => {
+                // Before V1.3.2 the input of a timestamp is collected from
+                // the properties that are left, not from the document. One
+                // that takes in a property passed over has no known input
+                // and is passed over with it.
+                let collected = namespace != Profile::PreEn.namespace();
+                let (mut lost_signature, mut lost_later) = (false, false);
+                let mut dependent = memory.vector();
+                for stamp in inventory.entries() {
+                    let role = stamp.role();
+                    let depends = collected
+                        && match role {
+                            Role::SignatureAndReferences => lost_signature,
+                            Role::Archive => lost_signature || lost_later,
+                            _ => false,
+                        };
+                    if depends {
+                        dependent.try_push(stamp.node()).map_err(Error::from)?;
+                    }
+                    if !read(stamp.node(), stamp.tokens())? && !depends {
+                        continue;
+                    }
+                    match role {
+                        Role::Signature => lost_signature = true,
+                        Role::AllDataObjects | Role::IndividualDataObjects => {}
+                        Role::SignatureAndReferences | Role::ReferencesOnly | Role::Archive => {
+                            lost_later = true;
+                        }
+                    }
+                }
+                for node in &dependent {
+                    found.try_push(*node).map_err(Error::from)?;
+                }
+            }
+        }
+        sort(&mut found, |one, other| {
+            memory.charge_work(1)?;
+            Ok(one.cmp(other))
+        })?;
+        Ok(found)
     }
 
     /// Run `visitor` over every token, decoded once.

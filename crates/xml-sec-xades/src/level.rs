@@ -1551,9 +1551,9 @@ pub(crate) fn signature_span<'s, W: Work>(
     operation: &Reader<'s>,
     stated: &[Stated<'s>],
     timing: Option<Timing<'_>>,
-    verified_at: Option<Instant>,
+    checked_at: Option<Instant>,
 ) -> Result<Option<Interval>, ValidationError> {
-    let (Some(Timing { utc, profile, .. }), Some(at)) = (timing, verified_at) else {
+    let (Some(Timing { utc, profile, .. }), Some(at)) = (timing, checked_at) else {
         return Ok(None);
     };
     let parent = operation;

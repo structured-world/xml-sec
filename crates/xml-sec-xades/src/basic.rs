@@ -478,7 +478,7 @@ pub(crate) fn with_stage<W: Work, R>(
         &operation,
         &stated,
         timing,
-        verified_at,
+        path::check_time(&signers, signature),
     )?;
     let paths = path::check(session, &selection, (signature, span), x509)?;
     let root = match paths.get(signature, x509) {

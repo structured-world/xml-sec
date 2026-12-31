@@ -8,22 +8,30 @@ use crate::Error;
 use structured_asn1::memory::{Memory, OwnedVec};
 use structured_ltv::pki::status::Status;
 use structured_ltv::validation::long_term::{
-    self, BaseCrl, Candidate, Covered, Decision, Inputs, Member, Object, Report, RetryCause,
-    Revocation, RevocationCheck, RevocationData, Signature, Timestamp, Validity, ValidityModel,
+    self, BaseCrl, Candidate, Covered, CryptoObject, Decision, Inputs, Member, Object, Report,
+    RetryCause, Revocation, RevocationCheck, RevocationData, Signature, Timestamp, Validity,
+    ValidityModel,
 };
-use structured_ltv::validation::{Chain, Facts, Hash, Requirements, RevocationRetry};
+use structured_ltv::validation::{Chain, Facts, Hash, Material, Requirements, RevocationRetry};
 use structured_pkix::Certificate;
 use structured_pkix::temporal::Instant;
 
 #[cfg(test)]
 mod tests;
 
-/// One historical chain with its members' status data, issuer to target.
+/// One member of a historical chain: what its signature rests on and the
+/// statements about it.
+struct PastMember {
+    crypto: [CryptoObject; 1],
+    data: OwnedVec<RevocationData<'static>>,
+}
+
+/// One historical chain with its members, issuer to target.
 struct PastChain {
     chain: Chain,
     anchor: usize,
     validity: Validity,
-    members: OwnedVec<(Object, OwnedVec<RevocationData<'static>>)>,
+    members: OwnedVec<PastMember>,
 }
 
 /// The past signature validation inputs of one signed object (§5.6.2.4).
@@ -33,6 +41,10 @@ pub(super) struct Past {
     chains: OwnedVec<PastChain>,
     /// When a CA of a chain was revoked, where the current process found one.
     revoked_authority: Option<Instant>,
+    /// Each object an algorithm the constraints judge was used in: they all
+    /// have to be proven while it was reliable (§5.6.2.4.4 step 4). None where
+    /// the failure may be in what has no object.
+    affected: OwnedVec<CryptoObject>,
     retry: Option<(RevocationRetry, Object)>,
 }
 
@@ -42,7 +54,7 @@ impl Past {
         self.chains
             .first()
             .and_then(|chain| chain.members.last())
-            .map_or(&[], |(_, data)| data)
+            .map_or(&[], |member| &member.data)
     }
 }
 
@@ -93,13 +105,20 @@ fn data(
 
 fn members(
     records: &[MemberRecords<'_>],
+    materials: &[Material],
     catalogue: &Catalogue<'_>,
     memory: &Memory,
-) -> Result<OwnedVec<(Object, OwnedVec<RevocationData<'static>>)>, Error> {
+) -> Result<OwnedVec<PastMember>, Error> {
     let mut found = memory.vector();
-    for member in records {
+    for (member, material) in records.iter().zip(materials) {
         if let Some((object, _)) = catalogue.certificate(member.certificate, memory)? {
-            found.try_push((object, data(&member.records, catalogue, memory)?))?;
+            found.try_push(PastMember {
+                crypto: [CryptoObject {
+                    object,
+                    material: *material,
+                }],
+                data: data(&member.records, catalogue, memory)?,
+            })?;
         }
     }
     Ok(found.into_owned())
@@ -113,12 +132,14 @@ fn revoked_authority(chain: &ChainFacts<'_>) -> Option<Instant> {
     })
 }
 
-/// The past validation inputs of the object `value` signed by `target`.
+/// The past validation inputs of the object `value`, which rests on
+/// `materials`, signed by `target`. Without materials no proof recovers a
+/// failure of the constraints on algorithms.
 pub(super) fn past(
     value: Object,
+    materials: &[Material],
     target: &Certificate<'_>,
     paths: &PathFacts<'_>,
-    model: ValidityModel,
     catalogue: &Catalogue<'_>,
     memory: &Memory,
 ) -> Result<Past, Error> {
@@ -133,14 +154,26 @@ pub(super) fn past(
             // whatever the validation time says of it (§5.6.2.1).
             chain: Chain::Valid,
             anchor: chain.route.anchor,
-            validity: match model {
-                ValidityModel::Shell => history.validity,
-                ValidityModel::Chain => own,
-            },
-            members: members(&history.members, catalogue, memory)?,
+            validity: history.validity,
+            members: members(&history.members, &chain.materials, catalogue, memory)?,
         })?;
     }
+    let mut affected = memory.vector();
+    if !materials.is_empty() {
+        for material in materials {
+            affected.try_push(CryptoObject {
+                object: value,
+                material: *material,
+            })?;
+        }
+        // Which chain the constraints refused is not told, so each has to be
+        // proven.
+        for member in chains.iter().flat_map(|chain: &PastChain| &chain.members) {
+            affected.try_extend_from_slice(&member.crypto)?;
+        }
+    }
     Ok(Past {
+        affected: affected.into_owned(),
         value,
         validity: own,
         chains: chains.into_owned(),
@@ -184,11 +217,11 @@ impl LongTerm<'_> {
         let mut chains = self.memory.vector();
         for chain in &past.chains {
             let mut members = self.memory.vector();
-            for (object, data) in &chain.members {
+            for member in &chain.members {
                 members.try_push(Member {
-                    object: *object,
-                    crypto: &[],
-                    revocations: RevocationCheck::Required(data),
+                    object: member.crypto[0].object,
+                    crypto: &member.crypto,
+                    revocations: RevocationCheck::Required(&member.data),
                 })?;
             }
             chains.try_push(members.into_owned())?;
@@ -237,7 +270,7 @@ impl LongTerm<'_> {
             model: self.model,
             revoked_ca_at: past.revoked_authority,
             revocations: past.own(),
-            affected_crypto: &[],
+            affected_crypto: &past.affected,
             retry,
         }
     }

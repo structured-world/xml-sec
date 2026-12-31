@@ -1,19 +1,21 @@
 //! What a signature refers to, by its authenticated references.
 
-use signature_sdk_contracts::Error;
-use signature_sdk_contracts::ades::{Coverage, Covered, Object, ObjectState};
-use signature_sdk_contracts::memory::{Memory, MemoryError, OwnedText, OwnedVec, Work};
+use structured_asn1::memory::{Memory, MemoryError, OwnedText, OwnedVec, Work};
 use xml_sec::document::NodeIdentity;
 use xml_sec::xmldsig::{
     AuthenticatedReference, CatalogueError, DsigStatus, FailureReason, ReferenceCoverage,
     ReferenceLocation, ReferenceResult, VerifiedSession,
 };
 
-use crate::validate::incomplete;
+use super::validate::incomplete;
+use crate::{Coverage, Covered, Error, Object, ObjectState};
 
 /// The `Type` of the reference to the signature's own properties (ETSI EN
 /// 319 132-1 V1.3.1 §4.4.2).
 const SIGNED_PROPERTIES: &str = "http://uri.etsi.org/01903#SignedProperties";
+
+/// How the namespace of every `XAdES` version begins.
+const XADES_NAMESPACES: &str = "http://uri.etsi.org/01903/v";
 
 /// Every object `signature` refers to but its own properties, in the order of
 /// its references and those of the manifests the policy processes.
@@ -26,7 +28,7 @@ pub(crate) fn of<W: Work>(
     let selected = session.select_signature(signature).map_err(incomplete)?;
     selected
         .visit_authenticated_references(|reference| {
-            if is_own_properties(session, &reference) {
+            if is_own_properties(session, signature, &reference) {
                 return Ok(());
             }
             covered.try_push(Covered {
@@ -43,19 +45,31 @@ pub(crate) fn of<W: Work>(
 }
 
 /// The type is a claim of the document, so it hides a reference only while the
-/// target is not known to be something else.
+/// target is not known to be something else: a known one has to be the
+/// `Object/QualifyingProperties/SignedProperties` of `signature` itself.
 fn is_own_properties<W: Work>(
     session: &VerifiedSession<'_, '_, '_, W>,
+    signature: NodeIdentity,
     reference: &AuthenticatedReference<'_>,
 ) -> bool {
     if reference.reference_type != Some(SIGNED_PROPERTIES) {
         return false;
     }
+    let view = session.view();
     match reference.location {
-        ReferenceLocation::SameDocument(target) => session
-            .view()
-            .node_of_identity(target)
-            .is_ok_and(|node| node.tag_name().name() == "SignedProperties"),
+        ReferenceLocation::SameDocument(target) => {
+            let (Ok(node), Ok(owner)) = (
+                view.node_of_identity(target),
+                view.node_of_identity(signature),
+            ) else {
+                return false;
+            };
+            let name = node.tag_name();
+            let versioned = |uri: &str| uri.starts_with(XADES_NAMESPACES);
+            name.name() == "SignedProperties"
+                && name.namespace().is_some_and(versioned)
+                && node.ancestors().nth(3) == Some(owner)
+        }
         ReferenceLocation::Detached(_) => false,
         ReferenceLocation::Unchecked => true,
     }

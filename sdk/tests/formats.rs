@@ -3,10 +3,12 @@
 
 use std::sync::Arc;
 
-use signature_sdk::contracts::{BoxedDocument, Document, Format, Operation, Recognition, Request};
-use signature_sdk::{
-    Context, Error, FormatId, Memory, MemoryAccount, PolicyProfile, Report, RustCryptoProvider,
-    Trust, Utc, Validator, Work, xades,
+use structured_signature::format::{
+    BoxedDocument, Document, Format, Operation, Recognition, Request,
+};
+use structured_signature::{
+    Error, FormatId, Memory, MemoryAccount, PolicyProfile, Report, RustCryptoProvider, Trust, Utc,
+    Validator, Work, xades,
 };
 
 const NOTE: FormatId = FormatId::new("note");
@@ -20,7 +22,7 @@ struct Notes {
 
 struct Note(FormatId);
 
-impl<W: Work> Format<W, Context, Report> for Notes {
+impl<W: Work> Format<W> for Notes {
     fn id(&self) -> FormatId {
         self.id
     }
@@ -29,7 +31,7 @@ impl<W: Work> Format<W, Context, Report> for Notes {
         &'d self,
         input: &'d [u8],
         operation: &Operation<'_, W>,
-    ) -> Result<Recognition<BoxedDocument<'d, W, Context, Report>>, Error> {
+    ) -> Result<Recognition<BoxedDocument<'d, W>>, Error> {
         operation.work().charge_work(1)?;
         Ok(match input.strip_prefix(self.prefix) {
             None => Recognition::No,
@@ -39,10 +41,10 @@ impl<W: Work> Format<W, Context, Report> for Notes {
     }
 }
 
-impl<W: Work> Document<W, Context, Report> for Note {
+impl<W: Work> Document<W> for Note {
     fn validate(
         &self,
-        _: &Context,
+        _: &Trust,
         _: &Request<'_>,
         operation: &Operation<'_, W>,
     ) -> Result<Report, Error> {

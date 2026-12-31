@@ -1,28 +1,30 @@
-//! A signature format written against the contract alone, with a report of its
-//! own: it needs neither the SDK nor any existing format.
+//! A signature format of another crate. Its only dependency is the SDK without
+//! default features, so no built-in format is compiled.
 
 use std::sync::Arc;
 
-use signature_sdk_contracts::memory::{Memory, MemoryAccount, Work};
-use signature_sdk_contracts::{
-    BoxedDocument, Document, Error, Evidence, Format, FormatId, Operation, Recognition, Request,
+use structured_signature::format::{
+    BoxedDocument, Document, Format, FormatId, Operation, Recognition, Request,
 };
+use structured_signature::{Error, Memory, MemoryAccount, Report, Trust, Utc, Validator, Work};
 
-/// Lines, of which those that begin with `signed:` count as signed.
+const LINES: FormatId = FormatId::new("lines");
+
+/// Text documents, none of which is signed.
 struct Lines;
 
 struct Text<'d>(&'d str);
 
-impl<W: Work> Format<W, (), usize> for Lines {
+impl<W: Work> Format<W> for Lines {
     fn id(&self) -> FormatId {
-        FormatId::new("lines")
+        LINES
     }
 
     fn recognize<'d>(
         &'d self,
         input: &'d [u8],
         operation: &Operation<'_, W>,
-    ) -> Result<Recognition<BoxedDocument<'d, W, (), usize>>, Error> {
+    ) -> Result<Recognition<BoxedDocument<'d, W>>, Error> {
         operation.work().charge_work(input.len() as u64)?;
         Ok(match std::str::from_utf8(input) {
             Ok(text) => Recognition::Recognized(Box::new(Text(text))),
@@ -31,35 +33,30 @@ impl<W: Work> Format<W, (), usize> for Lines {
     }
 }
 
-impl<W: Work> Document<W, (), usize> for Text<'_> {
+impl<W: Work> Document<W> for Text<'_> {
     fn validate(
         &self,
-        (): &(),
-        _: &Request<'_>,
+        _: &Trust,
+        request: &Request<'_>,
         operation: &Operation<'_, W>,
-    ) -> Result<usize, Error> {
+    ) -> Result<Report, Error> {
+        assert_eq!((self.0, request.at), ("text", 1));
         operation.checkpoint()?;
-        let signed = |line: &&str| line.starts_with("signed:");
-        Ok(self.0.lines().filter(signed).count())
+        Ok(Report::new(LINES, operation.work().memory().vector()))
     }
 }
 
 fn main() {
-    let work = Memory::new(Arc::new(MemoryAccount::new(1 << 10, 1 << 10)));
-    let operation = Operation::new(&work, None);
-    let request = Request {
-        at: 0,
-        detached: &[],
-        evidence: Evidence::default(),
-    };
-    let format: &dyn Format<Memory, (), usize> = &Lines;
-    let document = match format.recognize(b"a\nsigned:b\n", &operation) {
-        Ok(Recognition::Recognized(document)) => document,
-        _ => panic!("text is recognized"),
-    };
-    let count = document
-        .validate(&(), &request, &operation)
-        .expect("the count");
-    assert_eq!(count, 1);
-    println!("the contract alone: a format with its own report");
+    let utc = Utc::new(0, 86_400, Vec::new()).expect("a period");
+    let validator = Validator::without_formats(Trust::new(Vec::new(), utc))
+        .with_format(Lines)
+        .expect("one format");
+    let account = Memory::new(Arc::new(MemoryAccount::new(1 << 10, 1 << 10)));
+    let report = validator.validate(b"text").at(1).execute(&account);
+    let report = report.expect("the validation completes");
+    assert_eq!(report.format(), LINES);
+    assert!(report.signatures().is_empty());
+    let other = validator.validate(b"\xFF").at(1).execute(&account);
+    assert!(matches!(other, Err(Error::UnknownFormat)));
+    println!("a format of another crate, without the built-in ones");
 }

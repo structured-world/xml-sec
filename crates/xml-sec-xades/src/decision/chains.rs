@@ -12,7 +12,7 @@ use structured_ltv::pki::status::{
     self as revocation, ExpiryEvidence, Finding, Query, Responder, Source, Statement, Status,
 };
 use structured_ltv::pki::{CheckedPath, CrlAuthority};
-use structured_ltv::validation::long_term::Validity;
+use structured_ltv::validation::long_term::{Validity, ValidityModel};
 use structured_ltv::validation::{
     Chain, Family, Material, RevocationIssuer, RevocationRetry, Signer,
 };
@@ -51,7 +51,7 @@ pub(super) struct Evidence<'d> {
 /// Why a prospective chain was not accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChainRejection {
-    /// Its members are at no instant all valid.
+    /// Its members are at no instant all valid, as the shell model requires.
     NeverValidTogether,
     /// Path validation did not accept it.
     Path(PathFailure),
@@ -174,12 +174,18 @@ pub(super) fn validity(certificate: &Certificate<'_>) -> Validity {
     }
 }
 
-/// The time all of `members` are valid, if there is any.
-fn joint_validity<'c, 'd: 'c>(
+/// The time the chain of `first` below `members` is valid under `model`, if
+/// there is any. In the shell model every member has to be valid; in the chain
+/// model each only when it issued the next, which path validation checks.
+fn chain_validity<'c, 'd: 'c>(
+    model: ValidityModel,
     first: &Certificate<'_>,
     members: impl IntoIterator<Item = &'c &'d Certificate<'d>>,
 ) -> Option<Validity> {
     let mut joint = validity(first);
+    if model == ValidityModel::Chain {
+        return Some(joint);
+    }
     for member in members {
         let own = validity(member);
         joint.not_before = joint.not_before.max(own.not_before);
@@ -338,23 +344,25 @@ fn chain_facts<'d, W: Work>(
         signer: Status::NoEvidence,
         expiry: ExpiryEvidence::Unestablished,
     };
-    // Checked where all members are valid, as close to `now` as they allow:
+    // Checked where the chain is valid, as close to `now` as that allows:
     // §5.2.6.4 step 4 leaves the signer's own validity to step 7, the CA
     // members are held to `now` below, and past certificate validation
     // (§5.6.2.1) needs the chain at the times it was valid.
-    let Some(joint) = joint_validity(signer, chain) else {
+    let model = session.certificate_path_validity().model;
+    let Some(valid) = chain_validity(model, signer, chain) else {
         return Ok(rejected(ChainRejection::NeverValidTogether, route));
     };
-    let at = now.max(joint.not_before).min(joint.not_after);
+    let at = now.max(valid.not_before).min(valid.not_after);
     route.checked_at = Some(at);
     let path = match checked(session, chain, anchor, Interval::at_instant(at), memory)? {
         Ok(path) => path,
         Err(failure) => return Ok(rejected(ChainRejection::Path(failure), route)),
     };
-    let authorities_valid = chain.iter().skip(1).all(|member| {
-        let own = validity(member);
-        own.not_before <= now && now <= own.not_after
-    });
+    let authorities_valid = model == ValidityModel::Chain
+        || chain.iter().skip(1).all(|member| {
+            let own = validity(member);
+            own.not_before <= now && now <= own.not_after
+        });
     let authorities = authority_paths(session, chain, anchor, evidence)?;
     let count = path.members().len();
     let mut statuses = memory.vector();
@@ -409,7 +417,7 @@ fn chain_facts<'d, W: Work>(
             issuers: issuers.into_owned(),
             retry,
             history: Some(History {
-                validity: joint,
+                validity: valid,
                 members: members.into_owned(),
             }),
         },
@@ -428,17 +436,18 @@ fn authority_paths<'d, W: Work>(
     evidence: &Evidence<'d>,
 ) -> Result<OwnedVec<CheckedPath<'d>>, Error> {
     let memory = evidence.memory;
-    // Checked over the whole time its members are valid: §5.2.6.4 step 4
-    // holds the issuance of a status to its issuer's validity, which may be
-    // long before the validation time.
+    let model = session.certificate_path_validity().model;
+    // Checked over the whole time the path is valid: §5.2.6.4 step 4 holds
+    // the issuance of a status to its issuer's validity, which may be long
+    // before the validation time.
     let within = |members: &[&'d Certificate<'d>]| -> Result<Option<CheckedPath<'d>>, Error> {
         let Some((first, others)) = members.split_first() else {
             return Ok(None);
         };
-        let Some(joint) = joint_validity(first, others) else {
+        let Some(valid) = chain_validity(model, first, others) else {
             return Ok(None);
         };
-        let interval = Interval::between_instants(joint.not_before, joint.not_after);
+        let interval = Interval::between_instants(valid.not_before, valid.not_after);
         Ok(checked(session, members, anchor, interval, memory)?.ok())
     };
     let mut found = memory.vector();

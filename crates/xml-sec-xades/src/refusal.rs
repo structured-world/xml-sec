@@ -100,6 +100,12 @@ fn key(error: &KeyResolutionError) -> Option<SubIndication> {
         KeyResolutionError::SystemTime | KeyResolutionError::Chain(X509ChainError::Provider(_)) => {
             None
         }
+        KeyResolutionError::Chain(
+            X509ChainError::Policy(violation)
+            | X509ChainError::KeyPolicy {
+                source: violation, ..
+            },
+        ) => policy(violation),
         _ => Some(NoSigningCertificateFound),
     }
 }
@@ -131,6 +137,8 @@ fn reference(error: &ReferenceProcessingError) -> Option<SubIndication> {
 fn transform(error: &TransformError, otherwise: SubIndication) -> Option<SubIndication> {
     match error {
         TransformError::Policy(violation) => policy(violation),
+        // The caller's own transform stopped, for a reason of its own.
+        TransformError::Caller(_) => None,
         TransformError::UnsupportedTransform(_)
         | TransformError::AccountedUnsupportedTransform(_)
         | TransformError::C14n(C14nError::UnsupportedAlgorithm(_)) => Some(UNSUPPORTED),

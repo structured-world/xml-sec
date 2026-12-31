@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use signature_sdk::{
+use structured_signature::{
     Baseline, Decision, Detached, Level, Memory, MemoryAccount, Object, ObjectState, PolicyProfile,
     Report, RustCryptoProvider, Trust, TrustAnchor, Utc, Validator,
 };

@@ -3,15 +3,12 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use signature_sdk_contracts::ades::{Constraints, Context, Report, Trust};
-use signature_sdk_contracts::memory::{Memory, Work};
-use signature_sdk_contracts::{
-    BoxedDocument, Cancellation, Detached, Error, Evidence, Format, FormatId, Operation,
-    Recognition, Request,
-};
+use structured_asn1::memory::{Memory, Work};
 
-type Composed<W> = Box<dyn Format<W, Context, Report> + Send + Sync>;
-type Opened<'d, W> = BoxedDocument<'d, W, Context, Report>;
+use crate::format::{BoxedDocument, Format, FormatId, Operation, Recognition, Request};
+use crate::{Cancellation, Detached, Error, Evidence, Report, Trust};
+
+type Composed<W> = Box<dyn Format<W> + Send + Sync>;
 
 /// Validates signed documents against one trust snapshot and one policy.
 ///
@@ -20,7 +17,7 @@ type Opened<'d, W> = BoxedDocument<'d, W, Context, Report>;
 /// an operation never sees two of them.
 pub struct Validator<W: Work = Memory> {
     formats: Vec<Composed<W>>,
-    context: Context,
+    trust: Trust,
 }
 
 #[cfg(feature = "xades")]
@@ -31,11 +28,12 @@ impl<W: Work> Validator<W> {
     /// # Errors
     /// [`Error::Incomplete`] when `provider` cannot carry out the profile.
     pub fn new(
-        provider: impl signature_sdk_xades::CryptoProvider + 'static,
-        profile: signature_sdk_xades::PolicyProfile,
+        provider: impl crate::xades::CryptoProvider + 'static,
+        profile: crate::xades::PolicyProfile,
         trust: Trust,
     ) -> Result<Self, Error> {
-        let xades = signature_sdk_xades::Xades::new(alloc::sync::Arc::new(provider), profile)?;
+        let policy = crate::xades::XadesPolicy::from_profile(&provider, profile)?;
+        let xades = crate::xades::Xades::new(alloc::sync::Arc::new(provider), policy)?;
         Self::without_formats(trust).with_format(xades)
     }
 }
@@ -46,10 +44,7 @@ impl<W: Work> Validator<W> {
     pub fn without_formats(trust: Trust) -> Self {
         Self {
             formats: Vec::new(),
-            context: Context {
-                trust,
-                constraints: Constraints::default(),
-            },
+            trust,
         }
     }
 
@@ -59,20 +54,13 @@ impl<W: Work> Validator<W> {
     /// [`Error::Invalid`] when a format of that name is there already.
     pub fn with_format(
         mut self,
-        format: impl Format<W, Context, Report> + Send + Sync + 'static,
+        format: impl Format<W> + Send + Sync + 'static,
     ) -> Result<Self, Error> {
         if self.format(format.id()).is_some() {
             return Err(Error::Invalid("two formats have the same name"));
         }
         self.formats.push(Box::new(format));
         Ok(self)
-    }
-
-    /// The validator with `constraints` in place of the default ones.
-    #[must_use]
-    pub fn with_constraints(mut self, constraints: Constraints) -> Self {
-        self.context.constraints = constraints;
-        self
     }
 
     /// Begin the validation of `document`.
@@ -93,7 +81,7 @@ impl<W: Work> Validator<W> {
         id: FormatId,
         document: &'v [u8],
         operation: &Operation<'_, W>,
-    ) -> Result<Opened<'v, W>, Error> {
+    ) -> Result<BoxedDocument<'v, W>, Error> {
         let format = self.format(id).ok_or(Error::FormatUnavailable(id))?;
         match format.recognize(document, operation)? {
             Recognition::Recognized(document) => Ok(document),
@@ -107,8 +95,8 @@ impl<W: Work> Validator<W> {
         &'v self,
         document: &'v [u8],
         operation: &Operation<'_, W>,
-    ) -> Result<Opened<'v, W>, Error> {
-        let mut recognized: Option<(FormatId, Opened<'v, W>)> = None;
+    ) -> Result<BoxedDocument<'v, W>, Error> {
+        let mut recognized: Option<(FormatId, BoxedDocument<'v, W>)> = None;
         let mut unreadable = None;
         for format in &self.formats {
             operation.checkpoint()?;
@@ -213,6 +201,6 @@ impl<'v, W: Work> Validation<'v, W> {
             None => self.validator.read(self.document, &operation)?,
         };
         operation.checkpoint()?;
-        document.validate(&self.validator.context, &self.request, &operation)
+        document.validate(&self.validator.trust, &self.request, &operation)
     }
 }

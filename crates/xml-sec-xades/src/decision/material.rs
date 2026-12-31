@@ -3,7 +3,9 @@
 
 use crate::Error;
 use crate::tokens::TokenIntegrity;
+use structured_asn1::Oid;
 use structured_asn1::memory::{Memory, OwnedVec};
+use structured_cms::signer::SignerInfo;
 use structured_cms::timestamp::{HashAlgorithmReading, TokenInfo};
 use structured_ltv::validation::{Family, Hash, Material, Reference, Scheme, SubIndication, Value};
 use structured_pkix::key::{dsa, ec, rsa};
@@ -13,6 +15,9 @@ use structured_pkix::{Certificate, Error as PkixError};
 use xml_sec::xmldsig::{
     DigestAlgorithm, DsigStatus, FailureReason, SignatureAlgorithm, VerifyResult, X509ChainError,
 };
+
+#[cfg(test)]
+mod tests;
 
 /// `id-dsa`, 1.2.840.10040.4.1 (RFC 3279 §2.3.2).
 const DSA_KEY: [u8; 7] = [0x2a, 0x86, 0x48, 0xce, 0x38, 0x04, 0x01];
@@ -96,15 +101,46 @@ pub(super) fn suite_of(algorithm: SignatureAlgorithm) -> Option<(Family, Option<
 /// The hash of a timestamp token's message imprint.
 pub(super) fn imprint_hash(info: &TokenInfo<'_>) -> Hash {
     match info.imprint().algorithm() {
-        HashAlgorithmReading::Identifier(identifier) => {
-            let oid = identifier.algorithm();
-            HASHES
-                .iter()
-                .find(|(_, known, _)| *known == oid.as_bytes())
-                .map_or(Hash::Other, |(.., hash)| *hash)
-        }
+        HashAlgorithmReading::Identifier(identifier) => named_hash(identifier.algorithm()),
         HashAlgorithmReading::Malformed { .. } => Hash::Other,
     }
+}
+
+fn named_hash(oid: Oid<'_>) -> Hash {
+    HASHES
+        .iter()
+        .find(|(_, known, _)| *known == oid.as_bytes())
+        .map_or(Hash::Other, |(.., hash)| *hash)
+}
+
+/// What the signature of a timestamp token rests on: the hash its signer
+/// names (RFC 5652 §5.3) and the key of `authority`, in the family its method
+/// uses the key in.
+///
+/// They are two materials, so that no suite is looked up for them: the suites
+/// of the constraints are the methods admitted for the signature itself, and
+/// the policy admits those of tokens and certificates by a list of its own,
+/// which the token's check has already applied.
+pub(super) fn token_materials(
+    signer: &SignerInfo<'_>,
+    authority: &Certificate<'_>,
+    memory: &Memory,
+) -> Result<[Material; 2], Error> {
+    let family = if signer.signature_algorithm().algorithm() == oid::RSASSA_PSS {
+        Family::RsaPss
+    } else {
+        Family::RsaPkcs1
+    };
+    Ok([
+        Material {
+            hash: Some(named_hash(signer.digest_algorithm().algorithm())),
+            scheme: None,
+        },
+        Material {
+            hash: None,
+            scheme: Some(scheme_of(authority, family, memory)?),
+        },
+    ])
 }
 
 /// `result`, or `None` for a key that is malformed. An exhausted budget says
@@ -117,10 +153,13 @@ pub(super) fn readable<T>(result: Result<T, PkixError>) -> Result<Option<T>, Err
     }
 }
 
-/// The bits of the octets of `bytes` from its first nonzero one.
+/// The bit length of the big-endian number `bytes`.
 fn octet_bits(bytes: &[u8]) -> Option<u32> {
-    let significant = bytes.iter().skip_while(|byte| **byte == 0).count();
-    u32::try_from(significant.checked_mul(8)?).ok()
+    let Some(start) = bytes.iter().position(|byte| *byte != 0) else {
+        return Some(0);
+    };
+    let bits = u32::try_from((bytes.len() - start).checked_mul(8)?).ok()?;
+    Some(bits - bytes[start].leading_zeros())
 }
 
 /// The key of `certificate` as a constraint judges it. An RSA key serves

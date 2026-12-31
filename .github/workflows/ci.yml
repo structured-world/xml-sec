@@ -784,7 +784,7 @@ jobs:
           --features xml-backend-roxmltree
           --target thumbv7em-none-eabihf -- -D warnings
       - run: >-
-          cargo clippy -p signature-sdk --lib --no-default-features
+          cargo clippy -p structured-signature --lib --no-default-features
           --features xades,rustcrypto
           --target thumbv7em-none-eabihf -- -D warnings
       - uses: ./.github/actions/nextest

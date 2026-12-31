@@ -5,7 +5,7 @@ use super::Conditions;
 use super::catalogue::Catalogue;
 use super::chains::{Evidence, PathFacts, path_facts};
 use super::long_term::{Past, Token, past};
-use super::material::{imprint_hash, scheme_of, token_finding};
+use super::material::{imprint_hash, token_finding, token_materials};
 use super::reading::Timestamps;
 use crate::basic::{TimestampCheckError, ValidationError};
 use crate::fault::is_token_rejected;
@@ -17,9 +17,9 @@ use core::convert::Infallible;
 use structured_asn1::memory::{Memory, OwnedVec, Work};
 use structured_ltv::material::CoverageError;
 use structured_ltv::timestamp::{Interval, TemporalError};
-use structured_ltv::validation::long_term::{Covered, Decision, ValidityModel};
+use structured_ltv::validation::long_term::{Covered, Decision};
 use structured_ltv::validation::{
-    Changes, Context, Custom, Elements, Facts, Family, Format, Hash, Material, Order, Outcome,
+    Changes, Context, Custom, Elements, Facts, Format, Hash, Material, Order, Outcome,
     Requirements, SignatureTimestamp, SubIndication, Time, Value,
 };
 use structured_pkix::Certificate;
@@ -139,7 +139,6 @@ pub(super) struct TokenScope<'c, 'd, 'a, 'v, 's, 'i, W: Work> {
     pub(super) cms: &'c CmsProvider<'c>,
     pub(super) evidence: &'c Evidence<'d>,
     pub(super) conditions: &'c Conditions<'c>,
-    pub(super) model: ValidityModel,
     pub(super) catalogue: &'c Catalogue<'c>,
 }
 
@@ -207,9 +206,11 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
                         let paths = path_facts(session, sound.signer, self.evidence)
                             .map_err(|error| ValidationError::Status(Box::new(error)))?;
                         truncated |= paths.truncated;
-                        let outcome = self.authority(sound.signer, &paths)?;
+                        let signer = self.check.tokens.readings()[ordinal].token().signer();
+                        let materials = token_materials(signer, sound.signer, memory)?;
+                        let outcome = self.authority(&materials, &paths)?;
                         decision.current = Some(Decision::from(outcome));
-                        past = Some(self.past(ordinal, sound.signer, &paths)?);
+                        past = Some(self.past(ordinal, &materials, sound.signer, &paths)?);
                     }
                 }
             }
@@ -280,39 +281,37 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
     fn past(
         &self,
         ordinal: usize,
+        materials: &[Material],
         signer: &Certificate<'_>,
         paths: &PathFacts<'_>,
     ) -> Result<Past, Error> {
         past(
             Catalogue::token(ordinal),
+            materials,
             signer,
             paths,
-            self.model,
             self.catalogue,
             self.evidence.memory,
         )
     }
 
     /// The basic validation of a sound token (§5.4 over §5.3.4): the X.509
-    /// building block and the constraints on its signer's key decide it.
+    /// building block and the constraints on what its signature rests on
+    /// decide it.
     fn authority(
         &self,
-        signer: &Certificate<'_>,
+        materials: &[Material],
         paths: &PathFacts<'_>,
     ) -> Result<Outcome, ValidationError> {
         let memory = self.evidence.memory;
         let views = paths.views(self.conditions.anchors, memory)?;
-        let materials = [Material {
-            hash: None,
-            scheme: Some(scheme_of(signer, Family::RsaPkcs1, memory)?),
-        }];
         let facts = Facts {
             format: Format::Conformant,
             context: Context::Ready,
             signer: Some(paths.signer),
             references: &[],
             value: Value::Verified,
-            materials: &materials,
+            materials,
             signed_attribute_materials: &[],
             elements: Elements::NONE,
             time: Time {
