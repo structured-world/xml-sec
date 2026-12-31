@@ -831,26 +831,6 @@
   "dss-xades/src/test/resources/validation/Signature-X-HU_POL-3.xml": [
     {
       "overall": [
-        "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
-      ],
-      "observed": [
-        [
-          {
-            "FC": "PASSED/not-reached",
-            "ISC": "PASSED/not-reached",
-            "CV": "PASSED/not-reached",
-            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
-            "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND/not-reached",
-            "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
-          }
-        ]
-      ],
-      "class": "dss-deviation",
-      "reason": "A CA of every chain is outside its validity at the validation time. Under the shell model, which DSS's policy also selects (Model SHELL), path validation then fails (RFC 5280 section 6.1.3 (a)(2), EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)) with CERTIFICATE_CHAIN_GENERAL_FAILURE, which neither section 5.5.4 step 2 nor section 5.6.3.4 step 3 continues into the validation in the past (Table 7: only another chain changes it). DSS's X.509 validation does not check that CA's validity at the validation time at all, although its policy sets CACertificate NotExpired to FAIL; its OUT_OF_BOUNDS sub-indication comes from the signing certificate's own expiry (section 5.2.6.4 step 7), which it then recovers through clause 5.6."
-    },
-    {
-      "overall": [
         "TOTAL_PASSED:-/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
       ],
       "observed": [
@@ -868,6 +848,26 @@
       ],
       "class": "normative-difference",
       "reason": "The second pass validates at the claimed signing time, and the signing certificate's OCSP response was produced in the second of that time or after it, when the signature was extended. xml-sec's X.509 validation takes the statuses issued by the validation time (RFC 5280 section 6.3, EN 319 102-1 V1.4.1 section 5.2.6.4 step 4), finds none for the signing certificate and returns INDETERMINATE CERTIFICATE_CHAIN_GENERAL_FAILURE; DSS takes the later status as the certificate's at that time and passes."
+    },
+    {
+      "overall": [
+        "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+      ],
+      "observed": [
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/not-reached",
+            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "SAV": "PASSED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
+            "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+          }
+        ]
+      ],
+      "class": "dss-deviation",
+      "reason": "A CA of every chain is outside its validity at the validation time. Under the shell model, which DSS's policy also selects (Model SHELL), path validation then fails (RFC 5280 section 6.1.3 (a)(2), EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)) with CERTIFICATE_CHAIN_GENERAL_FAILURE, which neither section 5.5.4 step 2 nor section 5.6.3.4 step 3 continues into the validation in the past (Table 7: only another chain changes it). DSS's X.509 validation does not check that CA's validity at the validation time at all, although its policy sets CACertificate NotExpired to FAIL; its OUT_OF_BOUNDS sub-indication comes from the signing certificate's own expiry (section 5.2.6.4 step 7), which it then recovers through clause 5.6."
     }
   ],
   "dss-xades/src/test/resources/validation/doubleSignedTest.xml": [
@@ -945,13 +945,13 @@
             "CV": "PASSED/not-reached",
             "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/FAILED:FORMAT_FAILURE",
             "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
       ],
       "class": "dss-deviation",
-      "reason": "A CA of every chain is outside its validity at the validation time. Under the shell model, which DSS's policy also selects (Model SHELL), path validation then fails (RFC 5280 section 6.1.3 (a)(2), EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)) with CERTIFICATE_CHAIN_GENERAL_FAILURE, which neither section 5.5.4 step 2 nor section 5.6.3.4 step 3 continues into the validation in the past (Table 7: only another chain changes it). DSS's X.509 validation does not check that CA's validity at the validation time at all, although its policy sets CACertificate NotExpired to FAIL; its OUT_OF_BOUNDS sub-indication comes from the signing certificate's own expiry (section 5.2.6.4 step 7), which it then recovers through clause 5.6."
+      "reason": "A CA of every chain is outside its validity at the validation time. Under the shell model, which DSS's policy also selects (Model SHELL), path validation then fails (RFC 5280 section 6.1.3 (a)(2), EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)) with CERTIFICATE_CHAIN_GENERAL_FAILURE, which neither section 5.5.4 step 2 nor section 5.6.3.4 step 3 continues into the validation in the past (Table 7: only another chain changes it). DSS's X.509 validation does not check that CA's validity at the validation time at all, although its policy sets CACertificate NotExpired to FAIL; its OUT_OF_BOUNDS sub-indication comes from the signing certificate's own expiry (section 5.2.6.4 step 7), which it then recovers through clause 5.6. Both timestamps carry a ds:CanonicalizationMethod with an empty Algorithm, which names no canonicalization algorithm (XMLDSig 1.1 section 4.4.1), so what they cover cannot be computed and xml-sec rejects them with FORMAT_FAILURE; DSS computes it with its default algorithm."
     },
     {
       "overall": [
@@ -965,13 +965,13 @@
             "CV": "PASSED/pass",
             "XCV": "PASSED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "PASSED/pass",
-            "TIMESTAMPS": "INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND/FAILED:FORMAT_FAILURE",
             "OVERALL": "TOTAL_PASSED:-/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
       ],
       "class": "normative-difference",
-      "reason": "The second pass validates at the claimed signing time, and every revocation status the document carries for the chain's CA was issued after it, when the signature was extended. xml-sec's X.509 validation takes the statuses issued by the validation time (RFC 5280 section 6.3, EN 319 102-1 V1.4.1 section 5.2.6.4 step 4), finds none for that member and returns INDETERMINATE CERTIFICATE_CHAIN_GENERAL_FAILURE (step 4 e)); DSS takes the later status as the member's at that time and passes."
+      "reason": "The second pass validates at the claimed signing time, and every revocation status the document carries for the chain's CA was issued after it, when the signature was extended. xml-sec's X.509 validation takes the statuses issued by the validation time (RFC 5280 section 6.3, EN 319 102-1 V1.4.1 section 5.2.6.4 step 4), finds none for that member and returns INDETERMINATE CERTIFICATE_CHAIN_GENERAL_FAILURE (step 4 e)); DSS takes the later status as the member's at that time and passes. Both timestamps carry a ds:CanonicalizationMethod with an empty Algorithm, which names no canonicalization algorithm (XMLDSig 1.1 section 4.4.1), so what they cover cannot be computed and xml-sec rejects them with FORMAT_FAILURE; DSS computes it with its default algorithm."
     }
   ],
   "dss-xades/src/test/resources/validation/dss2278/xades-with-multiple-archivetimestamps.xml": [
@@ -1227,26 +1227,6 @@
   "dss-xades/src/test/resources/validation/sig-with-orphan-ocsp-ref.xml": [
     {
       "overall": [
-        "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
-      ],
-      "observed": [
-        [
-          {
-            "FC": "PASSED/not-reached",
-            "ISC": "PASSED/not-reached",
-            "CV": "PASSED/not-reached",
-            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
-            "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/not-reached",
-            "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
-          }
-        ]
-      ],
-      "class": "dss-deviation",
-      "reason": "A CA of every chain is outside its validity at the validation time. Under the shell model, which DSS's policy also selects (Model SHELL), path validation then fails (RFC 5280 section 6.1.3 (a)(2), EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)) with CERTIFICATE_CHAIN_GENERAL_FAILURE, which neither section 5.5.4 step 2 nor section 5.6.3.4 step 3 continues into the validation in the past (Table 7: only another chain changes it). DSS's X.509 validation does not check that CA's validity at the validation time at all, although its policy sets CACertificate NotExpired to FAIL; its OUT_OF_BOUNDS sub-indication comes from the signing certificate's own expiry (section 5.2.6.4 step 7), which it then recovers through clause 5.6."
-    },
-    {
-      "overall": [
         "TOTAL_PASSED:-/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
       ],
       "observed": [
@@ -1264,9 +1244,7 @@
       ],
       "class": "normative-difference",
       "reason": "The second pass validates at the claimed signing time, and the signing certificate's OCSP response was produced the next day, when the signature was extended. xml-sec's X.509 validation takes the statuses issued by the validation time (RFC 5280 section 6.3, EN 319 102-1 V1.4.1 section 5.2.6.4 step 4), finds none for the signing certificate and returns INDETERMINATE CERTIFICATE_CHAIN_GENERAL_FAILURE; DSS takes the later status as the certificate's at that time and passes. The signature also carries SigningCertificate and CompleteCertificateRefs, which the EN 319 132-1 V1.3.1 clause 6.3 baseline excludes; xml-sec's B-B level refuses them as signature acceptance (EN 319 102-1 V1.4.1 clause 5.2.8), where DSS passes SAV."
-    }
-  ],
-  "dss-xades/src/test/resources/validation/xades-attr-authorities-values.xml": [
+    },
     {
       "overall": [
         "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
@@ -1279,14 +1257,16 @@
             "CV": "PASSED/not-reached",
             "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:OUT_OF_BOUNDS_NO_POE",
             "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
       ],
       "class": "dss-deviation",
-      "reason": "A CA of every chain is outside its validity at the validation time. Under the shell model, which DSS's policy also selects (Model SHELL), path validation then fails (RFC 5280 section 6.1.3 (a)(2), EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)) with CERTIFICATE_CHAIN_GENERAL_FAILURE, which neither section 5.5.4 step 2 nor section 5.6.3.4 step 3 continues into the validation in the past (Table 7: only another chain changes it). DSS's X.509 validation does not check that CA's validity at the validation time at all, although its policy sets CACertificate NotExpired to FAIL; its OUT_OF_BOUNDS sub-indication comes from the signing certificate's own expiry (section 5.2.6.4 step 7), which it then recovers through clause 5.6."
-    },
+      "reason": "A CA of every chain is outside its validity at the validation time. Under the shell model, which DSS's policy also selects (Model SHELL), path validation then fails (RFC 5280 section 6.1.3 (a)(2), EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)) with CERTIFICATE_CHAIN_GENERAL_FAILURE, which neither section 5.5.4 step 2 nor section 5.6.3.4 step 3 continues into the validation in the past (Table 7: only another chain changes it). DSS's X.509 validation does not check that CA's validity at the validation time at all, although its policy sets CACertificate NotExpired to FAIL; its OUT_OF_BOUNDS sub-indication comes from the signing certificate's own expiry (section 5.2.6.4 step 7), which it then recovers through clause 5.6. The timestamp authority's certificate has expired too, and the document carries for it only statuses issued before that expiry, so xml-sec concludes OUT_OF_BOUNDS_NO_POE for the token (section 5.2.6.4 step 7, NOTE 8), where DSS takes the earlier status as establishing non-revocation."
+    }
+  ],
+  "dss-xades/src/test/resources/validation/xades-attr-authorities-values.xml": [
     {
       "overall": [
         "TOTAL_PASSED:-/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
@@ -1306,6 +1286,26 @@
       ],
       "class": "normative-difference",
       "reason": "The signing certificate's OCSP response is signed by ocsp-responder, which root-ca issued, while good-ca issued the certificate in question. RFC 6960 section 4.2.2.2 authorizes only the issuing CA, a responder it delegated to or one the relying party trusts locally, so xml-sec takes that response as unusable, the signing certificate's status is not established and X.509 validation returns INDETERMINATE CERTIFICATE_CHAIN_GENERAL_FAILURE at the claimed signing time (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4); DSS accepts the response and passes. The signature also carries attribute-authority validation data while claiming no attribute certificate, which the EN 319 132-1 V1.3.1 clause 6.3 baseline excludes; xml-sec's B-B level refuses it as signature acceptance (EN 319 102-1 V1.4.1 clause 5.2.8), where DSS passes SAV."
+    },
+    {
+      "overall": [
+        "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+      ],
+      "observed": [
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/not-reached",
+            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "SAV": "PASSED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:OUT_OF_BOUNDS_NO_POE",
+            "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+          }
+        ]
+      ],
+      "class": "dss-deviation",
+      "reason": "A CA of every chain is outside its validity at the validation time. Under the shell model, which DSS's policy also selects (Model SHELL), path validation then fails (RFC 5280 section 6.1.3 (a)(2), EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)) with CERTIFICATE_CHAIN_GENERAL_FAILURE, which neither section 5.5.4 step 2 nor section 5.6.3.4 step 3 continues into the validation in the past (Table 7: only another chain changes it). DSS's X.509 validation does not check that CA's validity at the validation time at all, although its policy sets CACertificate NotExpired to FAIL; its OUT_OF_BOUNDS sub-indication comes from the signing certificate's own expiry (section 5.2.6.4 step 7), which it then recovers through clause 5.6. The timestamp authority's certificate has expired too, and the document carries for it only statuses issued before that expiry, so xml-sec concludes OUT_OF_BOUNDS_NO_POE for the token (section 5.2.6.4 step 7, NOTE 8), where DSS takes the earlier status as establishing non-revocation."
     }
   ],
   "dss-xades/src/test/resources/validation/xades-counter-sig-copied-sigtst.xml": [
@@ -1425,7 +1425,7 @@
             "CV": "PASSED/not-reached",
             "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "FAILED:HASH_FAILURE/not-reached",
+            "TIMESTAMPS": "FAILED:HASH_FAILURE/FAILED:HASH_FAILURE",
             "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
@@ -1445,7 +1445,7 @@
             "CV": "PASSED/pass",
             "XCV": "PASSED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "PASSED/pass",
-            "TIMESTAMPS": "FAILED:HASH_FAILURE/not-reached",
+            "TIMESTAMPS": "FAILED:HASH_FAILURE/FAILED:HASH_FAILURE",
             "OVERALL": "TOTAL_PASSED:-/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
@@ -1499,26 +1499,6 @@
   "dss-xades/src/test/resources/validation/xades-ocsp-not-embeds-certs.xml": [
     {
       "overall": [
-        "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
-      ],
-      "observed": [
-        [
-          {
-            "FC": "PASSED/not-reached",
-            "ISC": "PASSED/not-reached",
-            "CV": "PASSED/not-reached",
-            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
-            "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/not-reached",
-            "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
-          }
-        ]
-      ],
-      "class": "dss-deviation",
-      "reason": "A CA of every chain is outside its validity at the validation time. Under the shell model, which DSS's policy also selects (Model SHELL), path validation then fails (RFC 5280 section 6.1.3 (a)(2), EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)) with CERTIFICATE_CHAIN_GENERAL_FAILURE, which neither section 5.5.4 step 2 nor section 5.6.3.4 step 3 continues into the validation in the past (Table 7: only another chain changes it). DSS's X.509 validation does not check that CA's validity at the validation time at all, although its policy sets CACertificate NotExpired to FAIL; its OUT_OF_BOUNDS sub-indication comes from the signing certificate's own expiry (section 5.2.6.4 step 7), which it then recovers through clause 5.6."
-    },
-    {
-      "overall": [
         "TOTAL_PASSED:-/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
       ],
       "observed": [
@@ -1536,31 +1516,31 @@
       ],
       "class": "normative-difference",
       "reason": "The intermediate CA's OCSP response is signed by its issuer, AddTrust External CA Root, whose keyUsage asserts keyCertSign and cRLSign only. An OCSP response's signature is neither a certificate nor a CRL signature, so the key that makes it needs digitalSignature or contentCommitment (RFC 5280 sections 4.2.1.3 and 4.2.1.12); xml-sec takes the response as unusable, the CA's status is not established and X.509 validation returns INDETERMINATE CERTIFICATE_CHAIN_GENERAL_FAILURE at the claimed signing time (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4); DSS accepts the response and passes."
+    },
+    {
+      "overall": [
+        "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+      ],
+      "observed": [
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/not-reached",
+            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "SAV": "PASSED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
+            "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+          }
+        ]
+      ],
+      "class": "dss-deviation",
+      "reason": "A CA of every chain is outside its validity at the validation time. Under the shell model, which DSS's policy also selects (Model SHELL), path validation then fails (RFC 5280 section 6.1.3 (a)(2), EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)) with CERTIFICATE_CHAIN_GENERAL_FAILURE, which neither section 5.5.4 step 2 nor section 5.6.3.4 step 3 continues into the validation in the past (Table 7: only another chain changes it). DSS's X.509 validation does not check that CA's validity at the validation time at all, although its policy sets CACertificate NotExpired to FAIL; its OUT_OF_BOUNDS sub-indication comes from the signing certificate's own expiry (section 5.2.6.4 step 7), which it then recovers through clause 5.6. The chain of every timestamp authority ends at no anchor of the comparison, so xml-sec concludes NO_CERTIFICATE_CHAIN_FOUND for each token (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1). DSS's report concludes the same for each token; only the block compared here names CRYPTO_CONSTRAINTS_FAILURE_NO_POE, for the unknown key size of an issuer certificate the document does not carry."
     }
   ],
   "dss-xades/src/test/resources/validation/dss1788/XAdESPublicKeyInKeyInfo.xml": [
     {
       "overall": [
-        "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
-      ],
-      "observed": [
-        [
-          {
-            "FC": "PASSED/not-reached",
-            "ISC": "PASSED/not-reached",
-            "CV": "PASSED/not-reached",
-            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
-            "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/not-reached",
-            "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
-          }
-        ]
-      ],
-      "class": "normative-difference",
-      "reason": "A CRL the document carries marks its Issuing Distribution Point non-critical, while RFC 5280 section 5.2.5 defines it as a critical CRL extension, without which a processor that ignores it would take a partitioned CRL as complete. xml-sec takes that CRL, the root's list for the intermediate CA, as unusable, and no other source gives the CA's status, so that status is not established and path validation fails (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)); DSS uses the CRL and reports the expiry."
-    },
-    {
-      "overall": [
         "TOTAL_PASSED:-/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
       ],
       "observed": [
@@ -1578,31 +1558,31 @@
       ],
       "class": "normative-difference",
       "reason": "A CRL the document carries marks its Issuing Distribution Point non-critical, while RFC 5280 section 5.2.5 defines it as a critical CRL extension, without which a processor that ignores it would take a partitioned CRL as complete. xml-sec takes that CRL, the root's list for the intermediate CA, as unusable, and no other source gives the CA's status, so that status is not established and path validation fails at the claimed signing time too (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)); DSS uses the CRL and passes."
+    },
+    {
+      "overall": [
+        "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+      ],
+      "observed": [
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/not-reached",
+            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "SAV": "PASSED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+          }
+        ]
+      ],
+      "class": "normative-difference",
+      "reason": "A CRL the document carries marks its Issuing Distribution Point non-critical, while RFC 5280 section 5.2.5 defines it as a critical CRL extension, without which a processor that ignores it would take a partitioned CRL as complete. xml-sec takes that CRL, the root's list for the intermediate CA, as unusable, and no other source gives the CA's status, so that status is not established and path validation fails (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)); DSS uses the CRL and reports the expiry."
     }
   ],
   "dss-xades/src/test/resources/validation/dss1788/dss1788-original.xml": [
     {
       "overall": [
-        "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
-      ],
-      "observed": [
-        [
-          {
-            "FC": "PASSED/not-reached",
-            "ISC": "PASSED/not-reached",
-            "CV": "PASSED/not-reached",
-            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
-            "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/not-reached",
-            "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
-          }
-        ]
-      ],
-      "class": "normative-difference",
-      "reason": "A CRL the document carries marks its Issuing Distribution Point non-critical, while RFC 5280 section 5.2.5 defines it as a critical CRL extension, without which a processor that ignores it would take a partitioned CRL as complete. xml-sec takes that CRL, the root's list for the intermediate CA, as unusable, and no other source gives the CA's status, so that status is not established and path validation fails (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)); DSS uses the CRL and reports the expiry."
-    },
-    {
-      "overall": [
         "TOTAL_PASSED:-/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
       ],
       "observed": [
@@ -1620,9 +1600,7 @@
       ],
       "class": "normative-difference",
       "reason": "A CRL the document carries marks its Issuing Distribution Point non-critical, while RFC 5280 section 5.2.5 defines it as a critical CRL extension, without which a processor that ignores it would take a partitioned CRL as complete. xml-sec takes that CRL, the root's list for the intermediate CA, as unusable, and no other source gives the CA's status, so that status is not established and path validation fails at the claimed signing time too (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)); DSS uses the CRL and passes."
-    }
-  ],
-  "dss-xades/src/test/resources/validation/dss1788/dss1920-cert-in-certValues-without-publicKey.xml": [
+    },
     {
       "overall": [
         "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
@@ -1632,17 +1610,19 @@
           {
             "FC": "PASSED/not-reached",
             "ISC": "PASSED/not-reached",
-            "CV": "PASSED/fail",
+            "CV": "PASSED/not-reached",
             "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
       ],
       "class": "normative-difference",
-      "reason": "The signature's ds:KeyInfo carries no key or certificate, and its signing certificate is only in the unsigned CertificateValues. XMLDSig key resolution reads ds:KeyInfo and the caller's keys (XMLDSig 1.1 section 4.5), not XAdES validation data, so xml-sec's verification finds no key and CV fails; DSS takes the signing certificate from CertificateValues. The ETSI decision over the same facts stops at the X.509 block: a CRL the document carries marks its Issuing Distribution Point non-critical, while RFC 5280 section 5.2.5 defines it as a critical CRL extension, without which a processor that ignores it would take a partitioned CRL as complete. xml-sec takes that CRL, the root's list for the intermediate CA, as unusable, and no other source gives the CA's status, so that status is not established and path validation fails (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)); DSS uses the CRL and reports the expiry."
-    },
+      "reason": "A CRL the document carries marks its Issuing Distribution Point non-critical, while RFC 5280 section 5.2.5 defines it as a critical CRL extension, without which a processor that ignores it would take a partitioned CRL as complete. xml-sec takes that CRL, the root's list for the intermediate CA, as unusable, and no other source gives the CA's status, so that status is not established and path validation fails (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)); DSS uses the CRL and reports the expiry."
+    }
+  ],
+  "dss-xades/src/test/resources/validation/dss1788/dss1920-cert-in-certValues-without-publicKey.xml": [
     {
       "overall": [
         "TOTAL_PASSED:-/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
@@ -1662,9 +1642,7 @@
       ],
       "class": "normative-difference",
       "reason": "The signature's ds:KeyInfo carries no key or certificate, and its signing certificate is only in the unsigned CertificateValues. XMLDSig key resolution reads ds:KeyInfo and the caller's keys (XMLDSig 1.1 section 4.5), not XAdES validation data, so xml-sec's verification finds no key and CV fails; DSS takes the signing certificate from CertificateValues. The ETSI decision over the same facts stops at the X.509 block: a CRL the document carries marks its Issuing Distribution Point non-critical, while RFC 5280 section 5.2.5 defines it as critical, so xml-sec takes that CRL, the root's list for the intermediate CA, as unusable and the CA's status is not established (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)); DSS uses the CRL and passes."
-    }
-  ],
-  "dss-xades/src/test/resources/validation/dss1788/dss1920-cert-in-certValues.xml": [
+    },
     {
       "overall": [
         "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
@@ -1674,17 +1652,19 @@
           {
             "FC": "PASSED/not-reached",
             "ISC": "PASSED/not-reached",
-            "CV": "PASSED/not-reached",
+            "CV": "PASSED/fail",
             "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
       ],
       "class": "normative-difference",
-      "reason": "A CRL the document carries marks its Issuing Distribution Point non-critical, while RFC 5280 section 5.2.5 defines it as a critical CRL extension, without which a processor that ignores it would take a partitioned CRL as complete. xml-sec takes that CRL, the root's list for the intermediate CA, as unusable, and no other source gives the CA's status, so that status is not established and path validation fails (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)); DSS uses the CRL and reports the expiry."
-    },
+      "reason": "The signature's ds:KeyInfo carries no key or certificate, and its signing certificate is only in the unsigned CertificateValues. XMLDSig key resolution reads ds:KeyInfo and the caller's keys (XMLDSig 1.1 section 4.5), not XAdES validation data, so xml-sec's verification finds no key and CV fails; DSS takes the signing certificate from CertificateValues. The ETSI decision over the same facts stops at the X.509 block: a CRL the document carries marks its Issuing Distribution Point non-critical, while RFC 5280 section 5.2.5 defines it as a critical CRL extension, without which a processor that ignores it would take a partitioned CRL as complete. xml-sec takes that CRL, the root's list for the intermediate CA, as unusable, and no other source gives the CA's status, so that status is not established and path validation fails (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)); DSS uses the CRL and reports the expiry."
+    }
+  ],
+  "dss-xades/src/test/resources/validation/dss1788/dss1920-cert-in-certValues.xml": [
     {
       "overall": [
         "TOTAL_PASSED:-/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
@@ -1704,6 +1684,26 @@
       ],
       "class": "normative-difference",
       "reason": "A CRL the document carries marks its Issuing Distribution Point non-critical, while RFC 5280 section 5.2.5 defines it as a critical CRL extension, without which a processor that ignores it would take a partitioned CRL as complete. xml-sec takes that CRL, the root's list for the intermediate CA, as unusable, and no other source gives the CA's status, so that status is not established and path validation fails at the claimed signing time too (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)); DSS uses the CRL and passes."
+    },
+    {
+      "overall": [
+        "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+      ],
+      "observed": [
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/not-reached",
+            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "SAV": "PASSED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+          }
+        ]
+      ],
+      "class": "normative-difference",
+      "reason": "A CRL the document carries marks its Issuing Distribution Point non-critical, while RFC 5280 section 5.2.5 defines it as a critical CRL extension, without which a processor that ignores it would take a partitioned CRL as complete. xml-sec takes that CRL, the root's list for the intermediate CA, as unusable, and no other source gives the CA's status, so that status is not established and path validation fails (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)); DSS uses the CRL and reports the expiry."
     }
   ],
   "dss-xades/src/test/resources/validation/Signature-X-BE_ECON-3.xml": [
@@ -1803,13 +1803,13 @@
             "CV": "PASSED/not-reached",
             "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:OUT_OF_BOUNDS_NO_POE",
             "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/FAILED:FORMAT_FAILURE",
             "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:OUT_OF_BOUNDS_NO_POE"
           }
         ]
       ],
       "class": "dss-deviation",
-      "reason": "The signing certificate expired on 2015-09-11, and the only status the document carries for it is a CRL issued on 2014-11-12, before that expiry. A certificate is known not to have been revoked only from status the CA keeps providing after its expiration, or from the CA's assurance (EN 319 102-1 V1.4.1 section 5.2.6.4 step 7, NOTE 8), so step 7 returns OUT_OF_BOUNDS_NO_POE; DSS takes the earlier CRL as establishing non-revocation."
+      "reason": "The signing certificate expired on 2015-09-11, and the only status the document carries for it is a CRL issued on 2014-11-12, before that expiry. A certificate is known not to have been revoked only from status the CA keeps providing after its expiration, or from the CA's assurance (EN 319 102-1 V1.4.1 section 5.2.6.4 step 7, NOTE 8), so step 7 returns OUT_OF_BOUNDS_NO_POE; DSS takes the earlier CRL as establishing non-revocation. The token's SignedData carries a version 2 attribute certificate and states version 3, where RFC 5652 section 5.1 requires version 4; xml-sec rejects the token with FORMAT_FAILURE, and DSS does not check the version."
     },
     {
       "overall": [
@@ -1823,13 +1823,13 @@
             "CV": "PASSED/pass",
             "XCV": "PASSED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "PASSED/fail",
-            "TIMESTAMPS": "PASSED/not-reached",
+            "TIMESTAMPS": "PASSED/FAILED:FORMAT_FAILURE",
             "OVERALL": "TOTAL_PASSED:-/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
       ],
       "class": "normative-difference",
-      "reason": "The second pass validates at the claimed signing time, 2014-11-06, and the only status the document carries, a CRL, was issued on 2014-11-12. xml-sec's X.509 validation takes the statuses issued by the validation time (RFC 5280 section 6.3, EN 319 102-1 V1.4.1 section 5.2.6.4 step 4), finds none and returns INDETERMINATE CERTIFICATE_CHAIN_GENERAL_FAILURE; DSS takes the later CRL as the certificate's status at that time and passes. The signature also carries SigningCertificate, which the EN 319 132-1 V1.3.1 clause 6.3 baseline excludes in favour of SigningCertificateV2; xml-sec's B-B level refuses it as signature acceptance (EN 319 102-1 V1.4.1 clause 5.2.8), where DSS passes SAV."
+      "reason": "The second pass validates at the claimed signing time, 2014-11-06, and the only status the document carries, a CRL, was issued on 2014-11-12. xml-sec's X.509 validation takes the statuses issued by the validation time (RFC 5280 section 6.3, EN 319 102-1 V1.4.1 section 5.2.6.4 step 4), finds none and returns INDETERMINATE CERTIFICATE_CHAIN_GENERAL_FAILURE; DSS takes the later CRL as the certificate's status at that time and passes. The signature also carries SigningCertificate, which the EN 319 132-1 V1.3.1 clause 6.3 baseline excludes in favour of SigningCertificateV2; xml-sec's B-B level refuses it as signature acceptance (EN 319 102-1 V1.4.1 clause 5.2.8), where DSS passes SAV. The token's SignedData carries a version 2 attribute certificate and states version 3, where RFC 5652 section 5.1 requires version 4; xml-sec rejects the token with FORMAT_FAILURE, and DSS does not check the version."
     }
   ],
   "dss-xades/src/test/resources/validation/10963_signed.xml": [
@@ -1929,13 +1929,13 @@
             "CV": "PASSED/not-reached",
             "XCV": "PASSED/INDETERMINATE:OUT_OF_BOUNDS_NO_POE",
             "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/FAILED:FORMAT_FAILURE",
             "OVERALL": "TOTAL_PASSED:-/INDETERMINATE:OUT_OF_BOUNDS_NO_POE"
           }
         ]
       ],
       "class": "policy-refusal",
-      "reason": "The signing certificate is itself a trust anchor of the comparison and has expired at the validation time. This profile takes such a signer as the one-certificate path it forms rather than trusting it directly (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1 b) is the policy's to accept), so step 7 checks its validity and, with no revocation status issued after its expiry, returns OUT_OF_BOUNDS_NO_POE (NOTE 8). DSS trusts the anchor directly, as the xades-conformant profile does."
+      "reason": "The signing certificate is itself a trust anchor of the comparison and has expired at the validation time. This profile takes such a signer as the one-certificate path it forms rather than trusting it directly (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1 b) is the policy's to accept), so step 7 checks its validity and, with no revocation status issued after its expiry, returns OUT_OF_BOUNDS_NO_POE (NOTE 8). DSS trusts the anchor directly, as the xades-conformant profile does. The token's SignedData carries a version 2 attribute certificate and states version 3, where RFC 5652 section 5.1 requires version 4; xml-sec rejects the token with FORMAT_FAILURE, and DSS does not check the version."
     },
     {
       "overall": [
@@ -1949,13 +1949,13 @@
             "CV": "PASSED/pass",
             "XCV": "PASSED/pass",
             "SAV": "PASSED/fail",
-            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/FAILED:FORMAT_FAILURE",
             "OVERALL": "TOTAL_PASSED:-/TOTAL_PASSED:-"
           }
         ]
       ],
       "class": "normative-difference",
-      "reason": "The signature carries SigningCertificate, which the EN 319 132-1 V1.3.1 clause 6.3 baseline excludes in favour of SigningCertificateV2. xml-sec's B-B level refuses it as a baseline requirement, and a profile's requirements are signature acceptance (EN 319 102-1 V1.4.1 clause 5.2.2 NOTE, clause 5.2.8); DSS checks the XAdES format, whose schema admits SigningCertificate (TS 101 903 V1.4.2 clause 7.2.2), and passes SAV. The overall results are the same."
+      "reason": "The signature carries SigningCertificate, which the EN 319 132-1 V1.3.1 clause 6.3 baseline excludes in favour of SigningCertificateV2. xml-sec's B-B level refuses it as a baseline requirement, and a profile's requirements are signature acceptance (EN 319 102-1 V1.4.1 clause 5.2.2 NOTE, clause 5.2.8); DSS checks the XAdES format, whose schema admits SigningCertificate (TS 101 903 V1.4.2 clause 7.2.2), and passes SAV. The overall results are the same. The token's SignedData carries a version 2 attribute certificate and states version 3, where RFC 5652 section 5.1 requires version 4; xml-sec rejects the token with FORMAT_FAILURE, and DSS does not check the version."
     }
   ],
   "dss-xades/src/test/resources/validation/Signature-X-SK_DIT-1.xml": [
@@ -2025,26 +2025,6 @@
   "dss-xades/src/test/resources/validation/dss-4015.xml": [
     {
       "overall": [
-        "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
-      ],
-      "observed": [
-        [
-          {
-            "FC": "PASSED/not-reached",
-            "ISC": "PASSED/not-reached",
-            "CV": "PASSED/not-reached",
-            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
-            "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND/not-reached",
-            "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
-          }
-        ]
-      ],
-      "class": "normative-difference",
-      "reason": "Both validators conclude INDETERMINATE/CERTIFICATE_CHAIN_GENERAL_FAILURE. The document carries a revocation status for the signing certificate but none for its CA. EN 319 102-1 V1.4.1 section 5.2.6.4 establishes each chain member's status in step 4 before it checks the signing certificate's validity in step 7, so xml-sec's X.509 block ends at step 4 e) with CERTIFICATE_CHAIN_GENERAL_FAILURE. DSS's default policy takes a certificate without revocation data as a warning there, so its X.509 block goes on to the signing certificate's expiry at the fixed instant, OUT_OF_BOUNDS_NO_POE (step 7), and only its overall result reaches CERTIFICATE_CHAIN_GENERAL_FAILURE, as xml-sec's does."
-    },
-    {
-      "overall": [
         "INDETERMINATE:REVOCATION_OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
       ],
       "observed": [
@@ -2062,6 +2042,26 @@
       ],
       "class": "normative-difference",
       "reason": "The second pass validates at the claimed signing time. The document carries no revocation status for the CA, so xml-sec's X.509 validation cannot establish that member's status and returns CERTIFICATE_CHAIN_GENERAL_FAILURE (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)). DSS reports the signing certificate's status first: the certificate of that status's issuer is outside its validity at that time, and DSS concludes REVOCATION_OUT_OF_BOUNDS_NO_POE."
+    },
+    {
+      "overall": [
+        "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+      ],
+      "observed": [
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/not-reached",
+            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "SAV": "PASSED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
+            "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+          }
+        ]
+      ],
+      "class": "normative-difference",
+      "reason": "Both validators conclude INDETERMINATE/CERTIFICATE_CHAIN_GENERAL_FAILURE. The document carries a revocation status for the signing certificate but none for its CA. EN 319 102-1 V1.4.1 section 5.2.6.4 establishes each chain member's status in step 4 before it checks the signing certificate's validity in step 7, so xml-sec's X.509 block ends at step 4 e) with CERTIFICATE_CHAIN_GENERAL_FAILURE. DSS's default policy takes a certificate without revocation data as a warning there, so its X.509 block goes on to the signing certificate's expiry at the fixed instant, OUT_OF_BOUNDS_NO_POE (step 7), and only its overall result reaches CERTIFICATE_CHAIN_GENERAL_FAILURE, as xml-sec's does."
     }
   ],
   "dss-xades/src/test/resources/validation/dss-2293.xml": [
@@ -2749,33 +2749,13 @@
             "CV": "PASSED/not-reached",
             "XCV": "PASSED/INDETERMINATE:OUT_OF_BOUNDS_NO_POE",
             "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "FAILED:HASH_FAILURE/not-reached",
+            "TIMESTAMPS": "FAILED:HASH_FAILURE/FAILED:HASH_FAILURE",
             "OVERALL": "TOTAL_PASSED:-/INDETERMINATE:OUT_OF_BOUNDS_NO_POE"
           }
         ]
       ],
       "class": "policy-refusal",
       "reason": "The signing certificate is itself a trust anchor of the comparison and has expired at the validation time. This profile takes such a signer as the one-certificate path it forms rather than trusting it directly (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1 b) is the policy's to accept), so step 7 checks its validity and, with no revocation status issued after its expiry, returns OUT_OF_BOUNDS_NO_POE (NOTE 8). DSS trusts the anchor directly, as the xades-conformant profile does."
-    },
-    {
-      "overall": [
-        "TOTAL_PASSED:-/TOTAL_PASSED:-"
-      ],
-      "observed": [
-        [
-          {
-            "FC": "PASSED/not-reached",
-            "ISC": "PASSED/not-reached",
-            "CV": "PASSED/pass",
-            "XCV": "PASSED/pass",
-            "SAV": "PASSED/fail",
-            "TIMESTAMPS": "FAILED:HASH_FAILURE/not-reached",
-            "OVERALL": "TOTAL_PASSED:-/TOTAL_PASSED:-"
-          }
-        ]
-      ],
-      "class": "normative-difference",
-      "reason": "The signature carries the reference-only unsigned properties CompleteCertificateRefs and RefsOnlyTimeStamp, which the EN 319 132-1 V1.3.1 clause 6.3 baseline excludes (Table 2). xml-sec's B-B level refuses them as a baseline requirement, and a profile's requirements are signature acceptance (EN 319 102-1 V1.4.1 clause 5.2.2 NOTE, clause 5.2.8); DSS checks the XAdES format, whose schema admits both (TS 101 903 V1.4.2 clauses 7.4.1 and 7.5.2), and passes SAV. The overall results are the same."
     },
     {
       "overall": [
@@ -2789,13 +2769,33 @@
             "CV": "PASSED/not-reached",
             "XCV": "PASSED/not-reached",
             "SAV": "PASSED/INDETERMINATE:SIG_CONSTRAINTS_FAILURE",
-            "TIMESTAMPS": "FAILED:HASH_FAILURE/not-reached",
+            "TIMESTAMPS": "FAILED:HASH_FAILURE/FAILED:HASH_FAILURE",
             "OVERALL": "TOTAL_PASSED:-/INDETERMINATE:SIG_CONSTRAINTS_FAILURE"
           }
         ]
       ],
       "class": "policy-refusal",
       "reason": "At the claimed signing time the strict profile refuses the signature's XPath transform (http://www.w3.org/TR/1999/REC-xpath-19991116), which it does not admit (signature acceptance, EN 319 102-1 V1.4.1 section 5.2.8); DSS passes."
+    },
+    {
+      "overall": [
+        "TOTAL_PASSED:-/TOTAL_PASSED:-"
+      ],
+      "observed": [
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/pass",
+            "XCV": "PASSED/pass",
+            "SAV": "PASSED/fail",
+            "TIMESTAMPS": "FAILED:HASH_FAILURE/FAILED:HASH_FAILURE",
+            "OVERALL": "TOTAL_PASSED:-/TOTAL_PASSED:-"
+          }
+        ]
+      ],
+      "class": "normative-difference",
+      "reason": "The signature carries the reference-only unsigned properties CompleteCertificateRefs and RefsOnlyTimeStamp, which the EN 319 132-1 V1.3.1 clause 6.3 baseline excludes (Table 2). xml-sec's B-B level refuses them as a baseline requirement, and a profile's requirements are signature acceptance (EN 319 102-1 V1.4.1 clause 5.2.2 NOTE, clause 5.2.8); DSS checks the XAdES format, whose schema admits both (TS 101 903 V1.4.2 clauses 7.4.1 and 7.5.2), and passes SAV. The overall results are the same."
     }
   ],
   "dss-xades/src/test/resources/validation/xades-t-with-tsvd.xml": [
@@ -2967,13 +2967,53 @@
             "CV": "PASSED/not-reached",
             "XCV": "PASSED/INDETERMINATE:OUT_OF_BOUNDS_NO_POE",
             "SAV": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
             "OVERALL": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:OUT_OF_BOUNDS_NO_POE"
           }
         ]
       ],
       "class": "policy-refusal",
-      "reason": "The signing certificate is itself a trust anchor of the comparison and has expired at the validation time. This profile takes such a signer as the one-certificate path it forms rather than trusting it directly (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1 b) is the policy's to accept), so step 7 checks its validity and, with no revocation status issued after its expiry, returns OUT_OF_BOUNDS_NO_POE (NOTE 8). That X.509 finding is returned before signature acceptance (section 5.3.4 step 5 f)), where DSS, which trusts the anchor directly, applies the profile's cryptographic constraints."
+      "reason": "The signing certificate is itself a trust anchor of the comparison and has expired at the validation time. This profile takes such a signer as the one-certificate path it forms rather than trusting it directly (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1 b) is the policy's to accept), so step 7 checks its validity and, with no revocation status issued after its expiry, returns OUT_OF_BOUNDS_NO_POE (NOTE 8). That X.509 finding is returned before signature acceptance (section 5.3.4 step 5 f)), where DSS, which trusts the anchor directly, applies the profile's cryptographic constraints. The chain of every timestamp authority ends at no anchor of the comparison, so xml-sec concludes NO_CERTIFICATE_CHAIN_FOUND for each token (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1). DSS's report concludes the same for each token; only the block compared here names CRYPTO_CONSTRAINTS_FAILURE_NO_POE, for the unknown key size of an issuer certificate the document does not carry."
+    },
+    {
+      "overall": [
+        "TOTAL_PASSED:-/TOTAL_PASSED:-"
+      ],
+      "observed": [
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/not-reached",
+            "XCV": "PASSED/not-reached",
+            "SAV": "PASSED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
+            "OVERALL": "TOTAL_PASSED:-/TOTAL_PASSED:-"
+          }
+        ]
+      ],
+      "class": "normative-difference",
+      "reason": "The overall results are the same. The chain of every timestamp authority ends at no anchor of the comparison, so xml-sec concludes NO_CERTIFICATE_CHAIN_FOUND for each token (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1). DSS's report concludes the same for each token; only the block compared here names CRYPTO_CONSTRAINTS_FAILURE_NO_POE, for the unknown key size of an issuer certificate the document does not carry."
+    },
+    {
+      "overall": [
+        "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE"
+      ],
+      "observed": [
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/not-reached",
+            "XCV": "PASSED/not-reached",
+            "SAV": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
+            "OVERALL": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE"
+          }
+        ]
+      ],
+      "class": "normative-difference",
+      "reason": "The overall results are the same. The chain of every timestamp authority ends at no anchor of the comparison, so xml-sec concludes NO_CERTIFICATE_CHAIN_FOUND for each token (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1). DSS's report concludes the same for each token; only the block compared here names CRYPTO_CONSTRAINTS_FAILURE_NO_POE, for the unknown key size of an issuer certificate the document does not carry."
     }
   ],
   "dss-xades/src/test/resources/validation/dss1135/factura_ejemplo2_32v1.xml": [
@@ -3114,16 +3154,27 @@
           {
             "FC": "PASSED/not-reached",
             "ISC": "PASSED/not-reached",
-            "CV": "PASSED/pass",
-            "XCV": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
-            "SAV": "PASSED/fail",
-            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/not-reached",
+            "CV": "PASSED/not-reached",
+            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "SAV": "PASSED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
+            "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+          }
+        ],
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/not-reached",
+            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "SAV": "PASSED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
             "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
       ],
-      "class": "normative-difference",
-      "reason": "The signature carries SigningCertificate, which the EN 319 132-1 V1.3.1 clause 6.3 baseline excludes in favour of SigningCertificateV2. xml-sec's B-B level refuses it as a baseline requirement, and a profile's requirements are signature acceptance (EN 319 102-1 V1.4.1 clause 5.2.2 NOTE, clause 5.2.8); DSS checks the XAdES format, whose schema admits SigningCertificate (TS 101 903 V1.4.2 clause 7.2.2), and passes SAV. The overall results are the same."
+      "class": "dss-deviation",
+      "reason": "The document carries no revocation status for the intermediate CA. EN 319 102-1 V1.4.1 section 5.2.6.4 establishes each chain member's status in step 4 before it checks the signing certificate's validity in step 7, so xml-sec's X.509 block ends at step 4 e) with CERTIFICATE_CHAIN_GENERAL_FAILURE. DSS's default policy takes a CA without revocation data as a warning there and goes on to the signing certificate's expiry at the fixed instant (step 7); only its overall result reaches CERTIFICATE_CHAIN_GENERAL_FAILURE, as xml-sec's does. At step 7 DSS is not deterministic on this input: of the two OCSP responses the document carries for the signer, both issued on 2017-06-01, which one it takes as the latest acceptable varies between processes over the same bytes, so its X.509 block reports OUT_OF_BOUNDS_NO_POE in one run and OUT_OF_BOUNDS_NOT_REVOKED in another. NOT_REVOKED is wrong: NOTE 8 grants it only on a status issued after the certificate's expiry, and the certificate expires on 2019-06-09. The chain of every timestamp authority ends at no anchor of the comparison, so xml-sec concludes NO_CERTIFICATE_CHAIN_FOUND for each token (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1). DSS's report concludes the same for each token; only the block compared here names CRYPTO_CONSTRAINTS_FAILURE_NO_POE, for the unknown key size of an issuer certificate the document does not carry."
     },
     {
       "overall": [
@@ -3134,27 +3185,16 @@
           {
             "FC": "PASSED/not-reached",
             "ISC": "PASSED/not-reached",
-            "CV": "PASSED/not-reached",
-            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
-            "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/not-reached",
-            "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
-          }
-        ],
-        [
-          {
-            "FC": "PASSED/not-reached",
-            "ISC": "PASSED/not-reached",
-            "CV": "PASSED/not-reached",
-            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NOT_REVOKED/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
-            "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/not-reached",
+            "CV": "PASSED/pass",
+            "XCV": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "SAV": "PASSED/fail",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
             "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
       ],
-      "class": "dss-deviation",
-      "reason": "The document carries no revocation status for the intermediate CA. EN 319 102-1 V1.4.1 section 5.2.6.4 establishes each chain member's status in step 4 before it checks the signing certificate's validity in step 7, so xml-sec's X.509 block ends at step 4 e) with CERTIFICATE_CHAIN_GENERAL_FAILURE. DSS's default policy takes a CA without revocation data as a warning there and goes on to the signing certificate's expiry at the fixed instant (step 7); only its overall result reaches CERTIFICATE_CHAIN_GENERAL_FAILURE, as xml-sec's does. At step 7 DSS is not deterministic on this input: of the two OCSP responses the document carries for the signer, both issued on 2017-06-01, which one it takes as the latest acceptable varies between processes over the same bytes, so its X.509 block reports OUT_OF_BOUNDS_NO_POE in one run and OUT_OF_BOUNDS_NOT_REVOKED in another. NOT_REVOKED is wrong: NOTE 8 grants it only on a status issued after the certificate's expiry, and the certificate expires on 2019-06-09."
+      "class": "normative-difference",
+      "reason": "The signature carries SigningCertificate, which the EN 319 132-1 V1.3.1 clause 6.3 baseline excludes in favour of SigningCertificateV2. xml-sec's B-B level refuses it as a baseline requirement, and a profile's requirements are signature acceptance (EN 319 102-1 V1.4.1 clause 5.2.2 NOTE, clause 5.2.8); DSS checks the XAdES format, whose schema admits SigningCertificate (TS 101 903 V1.4.2 clause 7.2.2), and passes SAV. The overall results are the same. The chain of every timestamp authority ends at no anchor of the comparison, so xml-sec concludes NO_CERTIFICATE_CHAIN_FOUND for each token (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1). DSS's report concludes the same for each token; only the block compared here names CRYPTO_CONSTRAINTS_FAILURE_NO_POE, for the unknown key size of an issuer certificate the document does not carry."
     }
   ],
   "dss-xades/src/test/resources/validation/OJ_L_2016_294_FULL.xml": [
@@ -3190,7 +3230,7 @@
             "CV": "PASSED/not-reached",
             "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
             "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ],
@@ -3201,7 +3241,7 @@
             "CV": "PASSED/not-reached",
             "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
             "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
@@ -3243,13 +3283,13 @@
             "CV": "PASSED/not-reached",
             "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
             "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
       ],
       "class": "normative-difference",
-      "reason": "A CA of the signer's chain is outside its validity at the fixed instant. Under the shell model, which DSS's policy also selects (Model SHELL), path validation then fails (RFC 5280 section 6.1.3 (a)(2), EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)) with CERTIFICATE_CHAIN_GENERAL_FAILURE. DSS's X.509 block does not check that CA's validity at the validation time; it goes on to the signing certificate's own expiry, OUT_OF_BOUNDS_NO_POE (step 7), and only its overall result reaches CERTIFICATE_CHAIN_GENERAL_FAILURE, as xml-sec's does."
+      "reason": "A CA of the signer's chain is outside its validity at the fixed instant. Under the shell model, which DSS's policy also selects (Model SHELL), path validation then fails (RFC 5280 section 6.1.3 (a)(2), EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)) with CERTIFICATE_CHAIN_GENERAL_FAILURE. DSS's X.509 block does not check that CA's validity at the validation time; it goes on to the signing certificate's own expiry, OUT_OF_BOUNDS_NO_POE (step 7), and only its overall result reaches CERTIFICATE_CHAIN_GENERAL_FAILURE, as xml-sec's does. The chain of every timestamp authority ends at no anchor of the comparison, so xml-sec concludes NO_CERTIFICATE_CHAIN_FOUND for each token (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1). DSS's report concludes the same for each token; only the block compared here names CRYPTO_CONSTRAINTS_FAILURE_NO_POE, for the unknown key size of an issuer certificate the document does not carry."
     }
   ],
   "dss-xades/src/test/resources/validation/dss3758/xades-bes-issuer-linebreaks-end-cr.xml": [
@@ -3394,16 +3434,36 @@
           {
             "FC": "PASSED/not-reached",
             "ISC": "PASSED/not-reached",
-            "CV": "PASSED/pass",
+            "CV": "PASSED/not-reached",
             "XCV": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
-            "SAV": "PASSED/fail",
-            "TIMESTAMPS": "FAILED:HASH_FAILURE/not-reached",
+            "SAV": "PASSED/not-reached",
+            "TIMESTAMPS": "FAILED:HASH_FAILURE/FAILED:FORMAT_FAILURE",
             "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
       ],
       "class": "normative-difference",
-      "reason": "The signature carries the reference-only unsigned property SigAndRefsTimeStamp of TS 101 903 v1.3.2, which the EN 319 132-1 V1.3.1 clause 6.3 baseline excludes (Table 2). xml-sec's B-B level refuses it as a baseline requirement, and a profile's requirements are signature acceptance (EN 319 102-1 V1.4.1 clause 5.2.2 NOTE, clause 5.2.8); DSS checks the XAdES format, whose schema admits it (TS 101 903 V1.4.2 clause 7.5.1), and passes SAV. The overall results are the same."
+      "reason": "Both validators conclude INDETERMINATE/CERTIFICATE_CHAIN_GENERAL_FAILURE and their X.509 blocks agree. xml-sec rejects the timestamp with FORMAT_FAILURE: SigAndRefsTimeStamp covers CompleteCertificateRefs (TS 101 903 V1.4.2 clause 7.5.1), and the signature carries only CompleteCertificateRefsV2, so there is nothing to compare the token with. DSS computes a digest over what it finds and reports HASH_FAILURE."
+    },
+    {
+      "overall": [
+        "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+      ],
+      "observed": [
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/pass",
+            "XCV": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "SAV": "PASSED/fail",
+            "TIMESTAMPS": "FAILED:HASH_FAILURE/FAILED:FORMAT_FAILURE",
+            "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+          }
+        ]
+      ],
+      "class": "normative-difference",
+      "reason": "The signature carries the reference-only unsigned property SigAndRefsTimeStamp of TS 101 903 v1.3.2, which the EN 319 132-1 V1.3.1 clause 6.3 baseline excludes (Table 2). xml-sec's B-B level refuses it as a baseline requirement, and a profile's requirements are signature acceptance (EN 319 102-1 V1.4.1 clause 5.2.2 NOTE, clause 5.2.8); DSS checks the XAdES format, whose schema admits it (TS 101 903 V1.4.2 clause 7.5.1), and passes SAV. The overall results are the same. xml-sec rejects the timestamp with FORMAT_FAILURE: SigAndRefsTimeStamp covers CompleteCertificateRefs (TS 101 903 V1.4.2 clause 7.5.1), and the signature carries only CompleteCertificateRefsV2, so there is nothing to compare the token with. DSS computes a digest over what it finds and reports HASH_FAILURE."
     }
   ],
   "dss-xades/src/test/resources/validation/xades-level-x-double-sigAndRefsTst-refsOnlyTst.xml": [
@@ -3691,13 +3751,33 @@
             "CV": "PASSED/pass",
             "XCV": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/FAILED:FORMAT_FAILURE",
             "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
       ],
       "class": "unsupported",
-      "reason": "A DataObjectFormat qualifies a Reference inside the signed Manifest, whose URI (urn:lu.luxtrust.tspserviceprovider:files:pdf:fileName) names data the comparison supplies to neither validator. EN 319 132-1 V1.3.1 clause 5.2.4 lets a DataObjectFormat refer to a ds:Reference within a signed Manifest (clause 6.3 NOTE 8), and the binding is well formed. A Manifest's references are not part of core validation (XMLDSig 1.1 section 5.1), and xml-sec's B-B level binds a DataObjectFormat only to a data object whose reference it has checked; it refuses this one as unchecked, which the comparison reads as format checking. That is xml-sec's restriction, not a format violation; DSS does not validate the Manifest entries either and passes FC. The overall results are the same."
+      "reason": "A DataObjectFormat qualifies a Reference inside the signed Manifest, whose URI (urn:lu.luxtrust.tspserviceprovider:files:pdf:fileName) names data the comparison supplies to neither validator. EN 319 132-1 V1.3.1 clause 5.2.4 lets a DataObjectFormat refer to a ds:Reference within a signed Manifest (clause 6.3 NOTE 8), and the binding is well formed. A Manifest's references are not part of core validation (XMLDSig 1.1 section 5.1), and xml-sec's B-B level binds a DataObjectFormat only to a data object whose reference it has checked; it refuses this one as unchecked, which the comparison reads as format checking. That is xml-sec's restriction, not a format violation; DSS does not validate the Manifest entries either and passes FC. The overall results are the same. The token's TSTInfo encodes ordering FALSE, its DEFAULT value. RFC 3161 section 2.4.2 requires the DER encoding of TSTInfo, which omits a DEFAULT value (X.690 section 11.5), so xml-sec rejects the token with FORMAT_FAILURE; DSS reads it."
+    },
+    {
+      "overall": [
+        "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+      ],
+      "observed": [
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/not-reached",
+            "XCV": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "SAV": "PASSED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/FAILED:FORMAT_FAILURE",
+            "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+          }
+        ]
+      ],
+      "class": "normative-difference",
+      "reason": "Both validators conclude INDETERMINATE/CERTIFICATE_CHAIN_GENERAL_FAILURE and their X.509 blocks agree. The token's TSTInfo encodes ordering FALSE, its DEFAULT value. RFC 3161 section 2.4.2 requires the DER encoding of TSTInfo, which omits a DEFAULT value (X.690 section 11.5), so xml-sec rejects the token with FORMAT_FAILURE; DSS reads it."
     }
   ],
   "dss-xades/src/test/resources/validation/dss2517/xades-dataobject-format-refer-nothing.xml": [
@@ -3835,23 +3915,34 @@
   "dss-xades/src/test/resources/validation/xades-sign-cert-v2-wrong-digest.xml": [
     {
       "overall": [
-        "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+        "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:NO_SIGNING_CERTIFICATE_FOUND"
       ],
       "observed": [
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/INDETERMINATE:NO_SIGNING_CERTIFICATE_FOUND",
+            "CV": "PASSED/not-reached",
+            "XCV": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/not-reached",
+            "SAV": "PASSED/not-reached",
+            "TIMESTAMPS": "none/none",
+            "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:NO_SIGNING_CERTIFICATE_FOUND"
+          }
+        ],
         [
           {
             "FC": "PASSED/fail",
             "ISC": "PASSED/not-reached",
             "CV": "PASSED/pass",
-            "XCV": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "XCV": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/pass",
             "SAV": "PASSED/not-reached",
             "TIMESTAMPS": "none/none",
-            "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+            "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:NO_SIGNING_CERTIFICATE_FOUND"
           }
         ]
       ],
       "class": "normative-difference",
-      "reason": "The SigningCertificateV2 CertDigest's DigestValue is the text ..., which is not base64Binary, the type of ds:DigestValue (XMLDSig 1.1 section 4.4.3.3). xml-sec refuses the property as malformed, so format checking fails; DSS reads it as a digest that matches no certificate and passes FC. The overall results are the same."
+      "reason": "The SigningCertificateV2 CertDigest's DigestValue is the text ..., which is not base64Binary, the type of ds:DigestValue (XMLDSig 1.1 section 4.4.3.3). The property therefore identifies no certificate, and xml-sec concludes NO_SIGNING_CERTIFICATE_FOUND (EN 319 102-1 V1.4.1 section 5.2.3). DSS reads it as a digest that matches no certificate, goes on with the certificate of ds:KeyInfo and stops at its chain, CERTIFICATE_CHAIN_GENERAL_FAILURE."
     }
   ],
   "dss-xades/src/test/resources/validation/xades-sign-cert-v2-wrong-issuer-serial.xml": [
@@ -4419,13 +4510,13 @@
             "CV": "PASSED/not-reached",
             "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
             "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
       ],
       "class": "normative-difference",
-      "reason": "The document carries no revocation status for the signing certificate or its CA. EN 319 102-1 V1.4.1 section 5.2.6.4 establishes each chain member's status in step 4 before it checks the signing certificate's validity in step 7, so xml-sec's X.509 block ends at step 4 e) with CERTIFICATE_CHAIN_GENERAL_FAILURE. DSS's default policy takes a certificate without revocation data as a warning there, so its X.509 block goes on to the signing certificate's expiry at the fixed instant, OUT_OF_BOUNDS_NO_POE (step 7), and only its overall result reaches CERTIFICATE_CHAIN_GENERAL_FAILURE, as xml-sec's does."
+      "reason": "The document carries no revocation status for the signing certificate or its CA. EN 319 102-1 V1.4.1 section 5.2.6.4 establishes each chain member's status in step 4 before it checks the signing certificate's validity in step 7, so xml-sec's X.509 block ends at step 4 e) with CERTIFICATE_CHAIN_GENERAL_FAILURE. DSS's default policy takes a certificate without revocation data as a warning there, so its X.509 block goes on to the signing certificate's expiry at the fixed instant, OUT_OF_BOUNDS_NO_POE (step 7), and only its overall result reaches CERTIFICATE_CHAIN_GENERAL_FAILURE, as xml-sec's does. The chain of every timestamp authority ends at no anchor of the comparison, so xml-sec concludes NO_CERTIFICATE_CHAIN_FOUND for each token (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1). DSS's report concludes the same for each token; only the block compared here names CRYPTO_CONSTRAINTS_FAILURE_NO_POE, for the unknown key size of an issuer certificate the document does not carry."
     }
   ],
   "dss-xades/src/test/resources/validation/dss1987/data2sign-signed-xades-enveloped-baseline-lta.xml": [
@@ -4441,13 +4532,13 @@
             "CV": "PASSED/not-reached",
             "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "PASSED/not-reached",
-            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
             "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
       ],
       "class": "normative-difference",
-      "reason": "The document carries no revocation status for the signing certificate or its CA. EN 319 102-1 V1.4.1 section 5.2.6.4 establishes each chain member's status in step 4 before it checks the signing certificate's validity in step 7, so xml-sec's X.509 block ends at step 4 e) with CERTIFICATE_CHAIN_GENERAL_FAILURE. DSS's default policy takes a certificate without revocation data as a warning there, so its X.509 block goes on to the signing certificate's expiry at the fixed instant, OUT_OF_BOUNDS_NO_POE (step 7), and only its overall result reaches CERTIFICATE_CHAIN_GENERAL_FAILURE, as xml-sec's does."
+      "reason": "The document carries no revocation status for the signing certificate or its CA. EN 319 102-1 V1.4.1 section 5.2.6.4 establishes each chain member's status in step 4 before it checks the signing certificate's validity in step 7, so xml-sec's X.509 block ends at step 4 e) with CERTIFICATE_CHAIN_GENERAL_FAILURE. DSS's default policy takes a certificate without revocation data as a warning there, so its X.509 block goes on to the signing certificate's expiry at the fixed instant, OUT_OF_BOUNDS_NO_POE (step 7), and only its overall result reaches CERTIFICATE_CHAIN_GENERAL_FAILURE, as xml-sec's does. The chain of every timestamp authority ends at no anchor of the comparison, so xml-sec concludes NO_CERTIFICATE_CHAIN_FOUND for each token (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1). DSS's report concludes the same for each token; only the block compared here names CRYPTO_CONSTRAINTS_FAILURE_NO_POE, for the unknown key size of an issuer certificate the document does not carry."
     }
   ],
   "dss-xades/src/test/resources/validation/xades-ocsp-before-cert-validity.xml": [
@@ -4475,7 +4566,7 @@
   "dss-xades/src/test/resources/validation/xades-extended-xl.xml": [
     {
       "overall": [
-        "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:OUT_OF_BOUNDS_NO_POE"
+        "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
       ],
       "observed": [
         [
@@ -4483,15 +4574,15 @@
             "FC": "PASSED/not-reached",
             "ISC": "PASSED/not-reached",
             "CV": "PASSED/not-reached",
-            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:OUT_OF_BOUNDS_NO_POE",
+            "XCV": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
             "SAV": "PASSED/not-reached",
             "TIMESTAMPS": "INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND/none",
-            "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:OUT_OF_BOUNDS_NO_POE"
+            "OVERALL": "INDETERMINATE:OUT_OF_BOUNDS_NO_POE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
           }
         ]
       ],
       "class": "normative-difference",
-      "reason": "Both validators conclude INDETERMINATE/OUT_OF_BOUNDS_NO_POE and their X.509 blocks agree. The signature's QualifyingProperties targets \"#Signature\" while the ds:Signature's Id is \"signature\"; an ID matches exactly (XML 1.0 section 3.3.1), so the Target names no ds:Signature and xml-sec reads none of these properties, the timestamps included, as the signature's (EN 319 132-1 V1.3.1 section 4.3.1). DSS reads them and reports their timestamp's NO_CERTIFICATE_CHAIN_FOUND."
+      "reason": "The signature's QualifyingProperties targets \"#Signature\" while the ds:Signature's Id is \"signature\"; an ID matches exactly (XML 1.0 section 3.3.1), so the Target names no ds:Signature and xml-sec reads none of these properties as the signature's, neither the timestamps nor the revocation values (EN 319 132-1 V1.3.1 section 4.3.1). No status is then known for the chain, and the X.509 validation ends at CERTIFICATE_CHAIN_GENERAL_FAILURE (EN 319 102-1 V1.4.1 section 5.2.6.4 step 4 e)). DSS reads the properties, takes the statuses from them and goes on to the signing certificate's expiry, OUT_OF_BOUNDS_NO_POE (step 7), and reports their timestamp's NO_CERTIFICATE_CHAIN_FOUND."
     }
   ],
   "dss-xades/src/test/resources/validation/xsw/TSL-noID.xml": [
@@ -4640,6 +4731,61 @@
       ],
       "class": "normative-difference",
       "reason": "The input is a SAML assertion signed with plain XMLDSig: its ds:Signature carries no XAdES QualifyingProperties (EN 319 132-1 V1.3.1 clause 4.3), so DSS's XAdES validator reports no signature. xml-sec reads the ds:Signature and, with no anchor the document carries for its certificate, finds no signing certificate (EN 319 102-1 V1.4.1 clause 5.2.3). Neither validates an AdES signature."
+    }
+  ],
+  "dss-xades/src/test/resources/validation/Signature-X-UK_ELD-4.xml": [
+    {
+      "overall": [
+        "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+      ],
+      "observed": [
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/not-reached",
+            "XCV": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "SAV": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
+            "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+          }
+        ],
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/not-reached",
+            "XCV": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE",
+            "SAV": "PASSED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CRYPTO_CONSTRAINTS_FAILURE_NO_POE/INDETERMINATE:NO_CERTIFICATE_CHAIN_FOUND",
+            "OVERALL": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE"
+          }
+        ]
+      ],
+      "class": "normative-difference",
+      "reason": "The overall results and the X.509 blocks are the same. The chain of every timestamp authority ends at no anchor of the comparison, so xml-sec concludes NO_CERTIFICATE_CHAIN_FOUND for each token (EN 319 102-1 V1.4.1 section 5.2.6.4 step 1). DSS's report concludes the same for each token; only the block compared here names CRYPTO_CONSTRAINTS_FAILURE_NO_POE, for the unknown key size of an issuer certificate the document does not carry."
+    }
+  ],
+  "dss-xades/src/test/resources/validation/dss3732/xades-enveloped-arcTst132.xml": [
+    {
+      "overall": [
+        "TOTAL_PASSED:-/TOTAL_PASSED:-"
+      ],
+      "observed": [
+        [
+          {
+            "FC": "PASSED/not-reached",
+            "ISC": "PASSED/not-reached",
+            "CV": "PASSED/not-reached",
+            "XCV": "PASSED/not-reached",
+            "SAV": "PASSED/not-reached",
+            "TIMESTAMPS": "INDETERMINATE:CERTIFICATE_CHAIN_GENERAL_FAILURE/pass",
+            "OVERALL": "TOTAL_PASSED:-/TOTAL_PASSED:-"
+          }
+        ]
+      ],
+      "class": "normative-difference",
+      "reason": "Both validators conclude TOTAL_PASSED. The CRL that gives the status of the timestamp authority's certificate was issued before that certificate (2012-01-07 and 2013-05-07), is still current at the fixed instant and does not list it. The CRL processing of RFC 5280 section 6.3.3 compares a CRL's dates with the validation time and not with the certificate's notBefore, so xml-sec takes the certificate as not revoked and passes both tokens. DSS adds a check of its own that a status is issued after the certificate, refuses the CRL and concludes CERTIFICATE_CHAIN_GENERAL_FAILURE for them."
     }
   ]
 }
