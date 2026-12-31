@@ -923,6 +923,31 @@ fn a_countersignature_names_what_it_signs() {
 }
 
 #[test]
+fn a_countersignature_uses_the_validation_data_of_what_it_signs() {
+    // EN 319 132-1 V1.3.1 §5.4.3 item 5: the revocation values of a
+    // countersignature may be among those of the signature it signs. This one
+    // carries none of its own.
+    let anchors = [recognized(ROOT)];
+    let decide = |xml: &str, signature| {
+        Case {
+            signature,
+            ..Case::new(xml, &anchors)
+        }
+        .run(|found| (found.countersigns(), found.decision()))
+        .expect("the decision completes")
+    };
+    let position = (0..2)
+        .find(|position| decide(B_LT_COUNTERSIGNED, *position).0 == Some(true))
+        .expect("a countersignature");
+    assert_eq!(decide(B_LT_COUNTERSIGNED, position).1, Decision::Passed);
+    let emptied = B_LT_COUNTERSIGNED.replace("RevocationValues>", "OtherValues>");
+    assert_eq!(
+        decide(&emptied, position).1,
+        Decision::Finding(SubIndication::CertificateChainGeneralFailure)
+    );
+}
+
+#[test]
 fn a_token_without_a_stated_accuracy_is_not_placed_in_time() {
     // RFC 3161 §2.4.2: without the field the accuracy may be stated
     // elsewhere; nobody states it here.

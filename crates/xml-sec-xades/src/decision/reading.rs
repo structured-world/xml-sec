@@ -456,7 +456,7 @@ const VALUES: [&str; 4] = [
 /// The properties that hold those properties again (§5.4.6, §5.5.1).
 const CONTAINERS: [&str; 2] = ["TimeStampValidationData", "AnyValidationData"];
 
-type Sources<'a, 'v, 's, 'i, W> = OwnedVec<Material<Doc<'a, 'v, 's, 'i, W>>>;
+pub(super) type Sources<'a, 'v, 's, 'i, W> = OwnedVec<Material<Doc<'a, 'v, 's, 'i, W>>>;
 
 struct Embedded<'a, 'v, 's, 'i, W: Work> {
     sources: Sources<'a, 'v, 's, 'i, W>,

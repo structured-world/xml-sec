@@ -25,7 +25,7 @@ use catalogue::{Catalogue, Distinct, Placed, distinct};
 use chains::{Evidence, PathFacts, path_facts};
 use long_term::{LongTerm, past};
 use material::{reference_state, signature_materials, value_state};
-use reading::{Signed, Timestamps, Values, declares_signed_properties, leave_out};
+use reading::{Signed, Sources, Timestamps, Values, declares_signed_properties, leave_out};
 use signer::Candidates;
 use stamps::{Stamps, TokenScope};
 use structured_asn1::memory::{Memory, OwnedVec, Work};
@@ -380,6 +380,10 @@ pub fn decide<W: Work, R>(
             Err(error) => leave_out(&mut unread, error)?,
         }
     }
+    if let Some(enclosing) = &enclosing {
+        let from = enclosing.original().parent();
+        add_countersigned(&document, &access, &reader, from, &mut sources, &mut unread)?;
+    }
     let values = Values::parse(&sources, &reader, memory, &mut unread)?;
     let scope = Scope {
         session,
@@ -490,6 +494,42 @@ fn countersigned<'a, 'v, 's, 'i, W: Work>(
             Ok((Some(false), None))
         }
         Err(error) => Err(error),
+    }
+}
+
+/// Add to `sources` what `countersigned`, and every signature it countersigns
+/// in turn, embeds: the material for a countersignature may be in the
+/// containers of the signature it signs (EN 319 132-1 V1.3.1 §5.4.2 item 6
+/// and §5.4.3 item 5).
+fn add_countersigned<'a, 'v, 's, 'i, W: Work>(
+    document: &Document<'a, 'v, 's, 'i, W>,
+    access: &Access<'_, Document<'a, 'v, 's, 'i, W>, W>,
+    reader: &Reader<'_>,
+    mut countersigned: NodeIdentity,
+    sources: &mut Sources<'a, 'v, 's, 'i, W>,
+    unread: &mut Option<ValidationError>,
+) -> Result<(), ValidationError> {
+    let session = document.session();
+    let memory = session.execution().memory();
+    loop {
+        match Signed::read(session, access, countersigned) {
+            Ok(Some(signed)) => {
+                let (found, cause) = signed.embedded(document, access, reader, memory)?;
+                for material in found {
+                    sources.try_push(material).map_err(Error::from)?;
+                }
+                if let Some(cause) = cause {
+                    unread.get_or_insert(cause);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => leave_out(unread, error)?,
+        }
+        match enclosing_counter(document, access, countersigned) {
+            Ok(Some(next)) => countersigned = next.original().parent(),
+            Ok(None) => return Ok(()),
+            Err(error) => return leave_out(unread, error),
+        }
     }
 }
 
