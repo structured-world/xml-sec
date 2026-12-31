@@ -23,7 +23,7 @@ use xml_sec::xmldsig::VerifiedSession;
 /// check refuses a token generated after its reference and cannot place one
 /// with no reference at all; a token's own checks bound no generation time,
 /// which the level's requirements judge.
-const END_OF_TIME: Instant = match Instant::new(253_402_300_799, 0) {
+pub(crate) const END_OF_TIME: Instant = match Instant::new(253_402_300_799, 0) {
     Some(instant) => instant,
     None => panic!("9999-12-31T23:59:59Z is an instant"),
 };

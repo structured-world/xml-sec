@@ -820,7 +820,7 @@ struct Chain<'c, 'a, 'v, 's, 'i, 't, W: Work> {
 }
 
 /// The status sources the caller supplied, parsed once.
-struct External<'s> {
+pub(crate) struct External<'s> {
     crls: OwnedVec<CertificateList<'s>>,
     responses: OwnedVec<BasicResponse<'s>>,
     /// The whole `OCSPResponse` of each of `responses`, at the same position.
@@ -829,7 +829,15 @@ struct External<'s> {
 }
 
 impl<'s> External<'s> {
-    fn read(
+    pub(crate) fn crls(&self) -> &[CertificateList<'s>] {
+        &self.crls
+    }
+
+    pub(crate) fn responses(&self) -> &[BasicResponse<'s>] {
+        &self.responses
+    }
+
+    pub(crate) fn read(
         parser: &'s Parser,
         inputs: &Inputs<'s>,
         query: &Reader<'s>,
@@ -1498,11 +1506,11 @@ pub(crate) fn signature_span<'s, W: Work>(
 /// Parse caller DER under the operation's certificate parser.
 pub(crate) fn read_certificates<'s>(
     parser: &'s Parser,
-    sources: &'s [&'s [u8]],
+    sources: &[&'s [u8]],
 ) -> Result<OwnedVec<Certificate<'s>>, Error> {
     let mut parsed = parser.memory().vector();
     parsed.try_reserve_exact(sources.len())?;
-    for bytes in sources {
+    for &bytes in sources {
         parsed
             .try_push(Certificate::read(parser, bytes, 0).map_err(X509ChainError::Processing)?)?;
     }

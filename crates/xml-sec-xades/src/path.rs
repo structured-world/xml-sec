@@ -92,18 +92,19 @@ pub(crate) fn signers<'e, W: Work, Q: Work>(
     Ok(signers.into_owned())
 }
 
-/// Decode the `X509Certificate` values in each signer's direct `KeyInfo`.
+/// Decode the `X509Certificate` values in the direct `KeyInfo` of each of
+/// `signatures`, with the elements that carry them.
 pub(crate) fn key_info_certificates<W: Work, Q: Work>(
     session: &VerifiedSession<'_, '_, '_, W>,
-    signers: &[(NodeIdentity, &X509TrustEvidence)],
+    signatures: impl IntoIterator<Item = NodeIdentity>,
     storage: &Q,
-) -> Result<OwnedVec<OwnedVec<u8>>, Error> {
+) -> Result<OwnedVec<(NodeIdentity, OwnedVec<u8>)>, Error> {
     // Navigation and base64 decoding are XML queries on the request's own
     // execution; only the retained certificate bytes belong to `storage`.
     let (view, work) = (session.view(), session.execution());
     let mut decoded = storage.vector();
-    for (signature, _) in signers {
-        for key_info in &children(session, *signature, "KeyInfo", work)? {
+    for signature in signatures {
+        for key_info in &children(session, signature, "KeyInfo", work)? {
             for data in &children(session, *key_info, "X509Data", work)? {
                 for value in &children(session, *data, "X509Certificate", work)? {
                     let bytes = extension::with_base64(view, *value, work, |bytes| {
@@ -111,7 +112,7 @@ pub(crate) fn key_info_certificates<W: Work, Q: Work>(
                         copy.try_extend_from_slice(bytes)
                             .map(|()| copy.into_owned())
                     })??;
-                    decoded.try_push(bytes)?;
+                    decoded.try_push((*value, bytes))?;
                 }
             }
         }
@@ -132,13 +133,13 @@ pub(crate) fn verification_time(
 
 /// The decoded `KeyInfo` certificates followed by each of the caller's lists.
 pub(crate) fn candidates<'c, Q: Work>(
-    decoded: &'c [OwnedVec<u8>],
+    decoded: &'c [(NodeIdentity, OwnedVec<u8>)],
     [first, second]: [&[&'c [u8]]; 2],
     work: &Q,
 ) -> Result<OwnedVec<&'c [u8], Q>, Error> {
     let mut candidates = work.vector();
     candidates.try_reserve_exact(decoded.len() + first.len() + second.len())?;
-    for bytes in decoded {
+    for (_, bytes) in decoded {
         candidates.try_push(&bytes[..])?;
     }
     candidates.try_extend_from_slice(first)?;

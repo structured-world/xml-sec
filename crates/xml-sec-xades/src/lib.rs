@@ -9,6 +9,10 @@
 //! to B-LTA over the document's own timestamps and validation material.
 //! [`check_tokens`] reports each timestamp token's own checks, every token
 //! answered, where [`validate`] stops at the first that fails.
+//! [`decide`] concludes one signature by the validation processes of ETSI
+//! EN 319 102-1 under the caller's explicit [`Conditions`]: every chain of the
+//! signer and of each timestamp authority, their statuses and what each
+//! timestamp proves to have existed.
 //! Under a policy that admits ETSI TS 101 903 V1.2.2, [`validate_ts101903`]
 //! validates the BES form of a signature in that syntax, to which the
 //! EN 319 132-1 levels do not apply. [`Document`] also implements the
@@ -95,6 +99,7 @@ mod binary;
 mod content;
 #[cfg(feature = "produce")]
 mod create;
+mod decision;
 #[cfg(feature = "produce")]
 mod draft;
 mod evidence;
@@ -136,6 +141,10 @@ pub use content::{
 pub use create::{
     Assessment, Countersignature, CreateError, DataObject, Envelope, ManifestEntry, Placement,
     Prefixes, Request, Signer, SuppliedEntry, countersign, create, request_content_timestamps,
+};
+pub use decision::{
+    ChainDecision, ChainRejection, Conditions, SignatureDecision, TokenDecision, TrustedAnchor,
+    decide, hash_of, suite_of,
 };
 #[cfg(feature = "produce")]
 pub use draft::{Draft, DraftError};
