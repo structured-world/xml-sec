@@ -463,7 +463,8 @@ fn the_policy_limits_stored_content() {
 fn a_release_that_starts_has_the_work_it_needs() {
     let key = SymmetricKeyDecryptor::new(KEY);
     let content = content();
-    let xml = document(&content).replace("after", &"after".repeat(LONG / 5));
+    // With its tag, for the base64 of a ciphertext can contain the word alone.
+    let xml = document(&content).replace("<c>after", &format!("<c>{}", "after".repeat(LONG / 5)));
     let utf16 = std::iter::once(0xfeff)
         .chain(xml.encode_utf16())
         .flat_map(u16::to_le_bytes)
