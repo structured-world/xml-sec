@@ -103,8 +103,14 @@ publishes nothing: a release tagged `xml-sec-xslt-v<version>` does, with
 `publish-crate xml-sec-xslt`, which uploads a package staged the same way.
 
 The release of `xml-sec` waits until crates.io has its engine version, and the
-release of `xml-sec-xades` until it has first the engine and then the core. After the core is published,
-the release job builds and runs the two applications from crates.io alone:
+release of `xml-sec-xades` until it has first the engine and then the core.
+`structured-signature` has its own version, is released by a
+`structured-signature-v<version>` tag and waits for all three. crates.io accepts
+the workflow's identity only for a package that already exists, so its owner
+uploads the first version of a new package from the release tag, registers the
+workflow as its trusted publisher and runs the release job again, which then finds
+the version published. After the core is published, the release job builds and runs
+the two applications from crates.io alone:
 
 ```sh
 cargo run -p xml-sec-tools -- xslt-consumer /new/directory/outside/the/repository

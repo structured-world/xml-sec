@@ -1,4 +1,4 @@
-use super::{ATTEMPTS, execute, prepare, version};
+use super::{ATTEMPTS, execute, prepare, title, version};
 use crate::repo::{Run, Step};
 use serde_json::json;
 use std::os::unix::process::ExitStatusExt as _;
@@ -51,6 +51,7 @@ impl Run for Registry {
 
     fn stdout(&mut self, _: &Step) -> Result<(ExitStatus, String), String> {
         let metadata = json!({ "packages": [
+            { "name": "structured-signature", "version": "0.4.0" },
             { "name": "xml-sec", "version": "0.3.0" },
             { "name": "xml-sec-xades", "version": "0.1.1" },
             { "name": "xml-sec-xslt", "version": "0.2.0" }
@@ -62,7 +63,8 @@ impl Run for Registry {
         // The lookup names the registry, so the workspace copy cannot answer it.
         assert_eq!(step.args[..3], ["info", "--registry", "crates-io"]);
         assert!(
-            ["xml-sec@0.3.0", "xml-sec-xslt@0.2.0"].contains(&step.args[3].as_str()),
+            ["xml-sec@0.3.0", "xml-sec-xades@0.1.1", "xml-sec-xslt@0.2.0"]
+                .contains(&step.args[3].as_str()),
             "{:?}",
             step.args
         );
@@ -85,6 +87,7 @@ fn release_tags_select_only_the_matching_manifest() {
         "v0.1.1",
         "xml-sec-xades-v0.3.0",
         "xml-sec-xslt-v0.3.0",
+        "structured-signature-v0.3.0",
         "v0.3.0-rc.1",
         "other",
     ] {
@@ -118,6 +121,52 @@ fn the_adapter_waits_for_the_engine_before_it_counts_the_wait_for_the_core() {
     assert!(engine.iter().all(|query| query == "xml-sec-xslt@0.2.0"));
     assert_eq!(core, ["xml-sec@0.3.0"]);
     assert_eq!((waits, registry.publishes), (slow - 1, 0));
+}
+
+#[test]
+fn the_sdk_waits_for_every_package_below_it() {
+    // It depends on the core and the adapter, and both on the engine.
+    let mut registry = Registry::new(Some(1), true);
+    let name = prepare(&mut registry, "structured-signature-v0.4.0", || {}).unwrap();
+    assert_eq!(name, "structured-signature");
+    assert_eq!(
+        registry.queried,
+        ["xml-sec-xslt@0.2.0", "xml-sec@0.3.0", "xml-sec-xades@0.1.1"]
+    );
+}
+
+#[test]
+fn a_release_title_names_every_version_once() {
+    // The SDK has its own version, so the core's alone would hide it.
+    let titled = |releases: &[(&str, &str)]| {
+        let releases: Vec<_> = releases
+            .iter()
+            .map(|(package, version)| json!({ "package_name": package, "version": version }))
+            .collect();
+        title(&json!({ "number": 7, "releases": releases }).to_string())
+    };
+    let core = [
+        ("xml-sec-xslt", "0.3.0"),
+        ("xml-sec", "0.3.0"),
+        ("xml-sec-xades", "0.3.0"),
+    ];
+    assert_eq!(titled(&core).unwrap(), "chore(release): v0.3.0");
+    let sdk = ("structured-signature", "0.1.0");
+    assert_eq!(
+        titled(&[&core[..], &[sdk]].concat()).unwrap(),
+        "chore(release): v0.3.0, structured-signature v0.1.0"
+    );
+    assert_eq!(
+        titled(&[sdk]).unwrap(),
+        "chore(release): structured-signature v0.1.0"
+    );
+    // Equal numbers of separate lines are still two releases.
+    assert_eq!(
+        titled(&[core[1], ("structured-signature", "0.3.0")]).unwrap(),
+        "chore(release): v0.3.0, structured-signature v0.3.0"
+    );
+    assert!(titled(&[]).is_err());
+    assert!(title("not a description").is_err());
 }
 
 #[test]

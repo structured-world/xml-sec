@@ -18,11 +18,9 @@ This version reads XML documents: `XAdES` in every baseline level, the older
 
 ## Use
 
-The package is not on crates.io yet, so take it from its repository:
-
 ```toml
 [dependencies]
-structured-signature = { git = "https://github.com/structured-world/xml-sec" }
+structured-signature = "0.1"
 ```
 
 ```rust,no_run
