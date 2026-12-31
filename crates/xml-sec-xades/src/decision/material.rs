@@ -13,7 +13,8 @@ use structured_pkix::oid;
 use structured_pkix::path::EffectiveKey;
 use structured_pkix::{Certificate, Error as PkixError};
 use xml_sec::xmldsig::{
-    DigestAlgorithm, DsigStatus, FailureReason, SignatureAlgorithm, VerifyResult, X509ChainError,
+    DigestAlgorithm, DsigStatus, FailureReason, ReferenceResult, SignatureAlgorithm, VerifyResult,
+    X509ChainError,
 };
 
 #[cfg(test)]
@@ -126,11 +127,7 @@ pub(super) fn token_materials(
     authority: &Certificate<'_>,
     memory: &Memory,
 ) -> Result<[Material; 2], Error> {
-    let family = if signer.signature_algorithm().algorithm() == oid::RSASSA_PSS {
-        Family::RsaPss
-    } else {
-        Family::RsaPkcs1
-    };
+    let family = rsa_family(signer.signature_algorithm().algorithm());
     Ok([
         Material {
             hash: Some(named_hash(signer.digest_algorithm().algorithm())),
@@ -141,6 +138,31 @@ pub(super) fn token_materials(
             scheme: Some(scheme_of(authority, family, memory)?),
         },
     ])
+}
+
+/// What the signature of `certificate` rests on (EN 319 102-1 V1.4.1 §5.2.6.4
+/// step 6): the key of `issuer`, which made it. The hash is not known to the
+/// constraints here: the policy admitted the certificate's method when its
+/// signature was checked.
+pub(super) fn certificate_material(
+    certificate: &Certificate<'_>,
+    issuer: &Certificate<'_>,
+    memory: &Memory,
+) -> Result<Material, Error> {
+    let family = rsa_family(certificate.signature_algorithm().algorithm());
+    Ok(Material {
+        hash: None,
+        scheme: Some(scheme_of(issuer, family, memory)?),
+    })
+}
+
+/// The family an RSA key serves in a signature made by `method`.
+fn rsa_family(method: Oid<'_>) -> Family {
+    if method == oid::RSASSA_PSS {
+        Family::RsaPss
+    } else {
+        Family::RsaPkcs1
+    }
 }
 
 /// `result`, or `None` for a key that is malformed. An exhausted budget says
@@ -235,8 +257,20 @@ fn reference_hash(digest: DigestAlgorithm, admitted: &[Hash]) -> Hash {
     }
 }
 
+/// The reference to each signed data object: those of `SignedInfo`, and those
+/// of the signed `Manifest`s where the policy has them processed. EN 319 132-1
+/// V1.3.1 §5.2.3 and §5.2.8.2 name the objects of a signed `Manifest` beside
+/// those of `SignedInfo`; XML Signature Core §5.1 leaves it to the application
+/// whether they are checked.
+pub(super) fn signed_objects(result: &VerifyResult) -> impl Iterator<Item = &ReferenceResult> {
+    result
+        .signed_info_references
+        .iter()
+        .chain(&result.manifest_references)
+}
+
 /// The signature value's suite with the signer's key, then the digest of each
-/// signed reference (EN 319 102-1 V1.4.1 §5.2.7, §5.2.8.4.1).
+/// signed reference(EN 319 102-1 V1.4.1 §5.2.7, §5.2.8.4.1).
 pub(super) fn signature_materials(
     method: Option<SignatureAlgorithm>,
     result: &VerifyResult,
@@ -254,7 +288,7 @@ pub(super) fn signature_materials(
             ..scheme_of(signer, family, memory)?
         }),
     })?;
-    for reference in &result.signed_info_references {
+    for reference in signed_objects(result) {
         materials.try_push(Material {
             hash: Some(reference_hash(reference.digest_algorithm, admitted)),
             scheme: None,

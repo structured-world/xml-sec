@@ -330,6 +330,10 @@ impl SignatureReport {
     /// Every object it refers to and what became of it. An application checks
     /// here that what it relies on is signed.
     ///
+    /// Those of a signed XML `Manifest` are checked, and count for the
+    /// decision, where the policy has Manifests processed. Otherwise they are
+    /// [`ObjectState::Unchecked`] and the decision says nothing about them.
+    ///
     /// Empty when the signature value does not verify: what such a signature
     /// names, no signer is shown to have named.
     #[must_use]
@@ -374,7 +378,8 @@ impl SignatureReport {
         self.0.baseline
     }
 
-    /// Its timestamps in the order the format reads them.
+    /// Its timestamps in the order the format reads them, those that do not
+    /// read or are not supported last.
     #[must_use]
     pub fn timestamps(&self) -> &[Timestamp] {
         &self.0.timestamps

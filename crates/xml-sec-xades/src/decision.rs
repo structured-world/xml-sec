@@ -20,11 +20,13 @@ use crate::basic::{ValidationError, enclosing_counter};
 use crate::fault::{is_unbound_counter, is_undecodable};
 use crate::level::{ConfiguredResponder, External, Inputs, OwnCheck, read_certificates};
 use crate::tokens::END_OF_TIME;
-use crate::{AuthorityAccuracy, Document, Error, Requirements as Level, accuracy, path};
+use crate::{
+    AuthorityAccuracy, Document, Error, Requirements as Level, TimestampRole, accuracy, path,
+};
 use catalogue::{Catalogue, Distinct, Placed, distinct};
 use chains::{Evidence, PathFacts, path_facts};
-use long_term::{LongTerm, past};
-use material::{reference_state, signature_materials, value_state};
+use long_term::{LongTerm, deciding_chain, past};
+use material::{reference_state, signature_materials, signed_objects, value_state};
 use reading::{Signed, Sources, Timestamps, Values, declares_signed_properties, leave_out};
 use signer::Candidates;
 use stamps::{Stamps, TokenScope};
@@ -176,6 +178,7 @@ pub struct SignatureDecision<'a> {
     tokens: &'a [TokenDecision],
     token_faults: &'a [TokenFault],
     unsupported_timestamps: &'a [NodeIdentity],
+    unread_timestamps: &'a [TimestampRole],
     truncated: bool,
     unread: Option<&'a ValidationError>,
 }
@@ -263,6 +266,15 @@ impl<'a> SignatureDecision<'a> {
         self.unsupported_timestamps
     }
 
+    /// What each timestamp token that is not among [`Self::tokens`] because it
+    /// does not read stamps, in the order of the format; [`Self::unread`] has
+    /// the first cause. Before ETSI TS 101 903 V1.3.2 a readable token over
+    /// the property of such a one is here too: its input is not known.
+    #[must_use]
+    pub fn unread_timestamps(&self) -> &'a [TimestampRole] {
+        self.unread_timestamps
+    }
+
     /// Whether a bound of the policy stopped a path search. A conclusion other
     /// than a passed one is then not final: another chain may exist.
     #[must_use]
@@ -294,7 +306,7 @@ impl PathFacts<'_> {
                 authorities: &chain.statuses,
                 materials: &chain.materials,
                 revocation_issuers: &chain.issuers,
-                revocation_retry: chain.retry.map(|(retry, _)| retry),
+                revocation_retry: chain.retry.map(|retry| retry.when),
             })?;
         }
         Ok(views.into_owned())
@@ -324,13 +336,16 @@ impl PathFacts<'_> {
 /// key need not have been established by a path, since every path of the
 /// signer and of each timestamp authority is judged here, at
 /// [`Conditions::now`]. A failed value or reference is part of the decision,
-/// not an error. The properties are read in whichever vocabulary they use
-/// among those the session's `XadesSyntax` admits. A signature without
-/// `XAdES` properties is decided on its `KeyInfo` certificates and
-/// `conditions` alone. One whose signed properties are not read, because they
-/// are malformed or in a vocabulary the policy does not admit, is looked at
-/// the same way but never passes: what it signs about its certificate is
-/// unknown, and `KeyInfo` is not signed.
+/// not an error. The objects of a signed `Manifest` count as signed objects
+/// where the session's policy has Manifests processed.
+///
+/// The properties are read in whichever vocabulary they use among those the
+/// session's `XadesSyntax` admits. A signature without `XAdES` properties is
+/// decided on its `KeyInfo` certificates and `conditions` alone. One whose
+/// signed properties are not read, because they are malformed or in a
+/// vocabulary the policy does not admit, is looked at the same way but never
+/// passes: what it signs about its certificate is unknown, and `KeyInfo` is
+/// not signed.
 ///
 /// Nothing is fetched: only the document and `conditions` are read.
 ///
@@ -408,7 +423,11 @@ pub fn decide<W: Work, R>(
             TimestampTokenEncoding::Declared => TokenProfile::Etsi,
             TimestampTokenEncoding::Ber => TokenProfile::Cms,
         };
-        match scope.decide_over(timestamps, profile, unread.as_ref(), &mut visitor) {
+        let all = Unread {
+            cause: unread.as_ref(),
+            timestamps: &[],
+        };
+        match scope.decide_over(timestamps, profile, all, &mut visitor) {
             Ok(decided) => return decided,
             Err(error) => leave_out(&mut unread, error)?,
         }
@@ -416,19 +435,36 @@ pub fn decide<W: Work, R>(
         // read again without it.
         let namespace = signed.namespace();
         let withheld = timestamps.unreadable(&document, namespace, &reader, profile, memory)?;
-        let readable = Document::without(session, withheld);
+        let readable = Document::without(session, withheld.elements);
         let access = Access::new(&readable, readable.snapshot(), work);
         if let Some(signed) = Signed::read(session, &access, signature)? {
             let mut already_known = memory.vector().into_owned();
             let timestamps = signed.timestamps(session, &access, &mut already_known)?;
-            return scope.decide_over(&timestamps, profile, unread.as_ref(), &mut visitor)?;
+            let rest = Unread {
+                cause: unread.as_ref(),
+                timestamps: &withheld.roles,
+            };
+            return scope.decide_over(&timestamps, profile, rest, &mut visitor)?;
         }
     }
+    let none = Unread {
+        cause: unread.as_ref(),
+        timestamps: &[],
+    };
     match visitor {
-        Some(visitor) => scope.decide(None, unread.as_ref(), visitor),
+        Some(visitor) => scope.decide(None, none, visitor),
         // A fault raised after the decision was handed out.
         None => Err(unread.unwrap_or_else(|| Error::Changed.into())),
     }
+}
+
+/// What of the unsigned and signed properties the decision goes without.
+#[derive(Clone, Copy)]
+struct Unread<'u> {
+    /// The first cause.
+    cause: Option<&'u ValidationError>,
+    /// What each timestamp token passed over stamps.
+    timestamps: &'u [TimestampRole],
 }
 
 /// Those of a signature's `materials` whose use can be proven to precede the
@@ -635,7 +671,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         &self,
         timestamps: &Timestamps<'_, 'a, 'v, 's, 'i, W>,
         profile: TokenProfile,
-        unread: Option<&ValidationError>,
+        unread: Unread<'_>,
         visitor: &mut Option<V>,
     ) -> Result<Result<R, ValidationError>, ValidationError> {
         let decided =
@@ -690,7 +726,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     fn decide<R>(
         &self,
         pools: Option<&Pools<'_, '_, 'a, 'v, 's, 'i, W>>,
-        unread: Option<&ValidationError>,
+        unread: Unread<'_>,
         visitor: impl for<'d> FnOnce(&SignatureDecision<'d>) -> R,
     ) -> Result<R, ValidationError> {
         let memory = self.parser.memory();
@@ -919,7 +955,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         mut stamps: Stamps,
         evidence: &Evidence<'d>,
         catalogue: &Catalogue<'_>,
-        unread: Option<&ValidationError>,
+        unread: Unread<'_>,
         visitor: impl for<'r> FnOnce(&SignatureDecision<'r>) -> R,
     ) -> Result<R, ValidationError> {
         let memory = evidence.memory;
@@ -941,8 +977,9 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             tokens: &[],
             token_faults: &stamps.faults,
             unsupported_timestamps: self.unsupported,
+            unread_timestamps: unread.timestamps,
             truncated: stamps.truncated,
-            unread,
+            unread: unread.cause,
         };
         // A reference the policy refuses was never digested: the constraints
         // on the signature fail before any building block runs.
@@ -984,10 +1021,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             paths: &views,
             truncated: paths.truncated,
             order: Order::Coherent,
-            signature_timestamp: stamps
-                .decisions
-                .iter()
-                .any(|token| token.role == crate::TimestampRole::Signature),
+            signature_timestamp: stamps.has_signature_timestamp(),
             signature_timestamps: &stamps.signature,
             claimed_signing_time: claimed_time,
             utc: Some(conditions.utc),
@@ -995,7 +1029,9 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             now: conditions.now,
         };
         let proven = provable(&materials, &conditions.requirements, conditions.now);
-        let own = past(Catalogue::VALUE, proven, signer, &paths, catalogue, memory)?;
+        let value = Catalogue::VALUE;
+        let chain = deciding_chain(&facts, &conditions.requirements, memory)?;
+        let own = past(value, proven, signer, &paths, chain, catalogue, memory)?;
         let report = LongTerm {
             requirements: &conditions.requirements,
             anchors: conditions.anchors,
@@ -1044,7 +1080,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     }
 
     fn policy_refuses_reference(&self) -> bool {
-        self.result.signed_info_references.iter().any(|reference| {
+        signed_objects(self.result).any(|reference| {
             matches!(
                 reference.status,
                 DsigStatus::Invalid(FailureReason::ReferencePolicyViolation { .. })
@@ -1057,7 +1093,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     /// not fails that data item's hash.
     fn references(&self, memory: &Memory) -> Result<OwnedVec<Reference>, Error> {
         let mut references = memory.vector();
-        for reference in &self.result.signed_info_references {
+        for reference in signed_objects(self.result) {
             references.try_push(reference_state(&reference.status, &reference.uri))?;
         }
         if self.countersigns == Some(false) {

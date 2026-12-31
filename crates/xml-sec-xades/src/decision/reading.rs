@@ -672,6 +672,15 @@ fn is_token_readable<W: Work>(
     }
 }
 
+/// What is passed over so that the other timestamps can be read.
+pub(super) struct Withheld {
+    /// The tokens that do not read, and each property left without a token or
+    /// without a known input, sorted.
+    pub(super) elements: OwnedVec<NodeIdentity>,
+    /// What each token passed over stamps, in the order of the format.
+    pub(super) roles: OwnedVec<Role>,
+}
+
 /// The timestamp properties of one signature, in the vocabulary of its signed
 /// ones.
 pub(super) enum Timestamps<'p, 'a, 'v, 's, 'i, W: Work> {
@@ -691,9 +700,8 @@ impl<'a, 'v, 's, 'i, W: Work> Timestamps<'_, 'a, 'v, 's, 'i, W> {
         }
     }
 
-    /// The tokens that do not read, and their property where it has no other,
-    /// sorted: one of them keeps the shared pool from opening for all. The
-    /// properties are of the vocabulary `namespace`.
+    /// The tokens that do not read: one of them keeps the shared pool from
+    /// opening for all. The properties are of the vocabulary `namespace`.
     pub(super) fn unreadable(
         &self,
         document: &Doc<'a, 'v, 's, 'i, W>,
@@ -701,23 +709,31 @@ impl<'a, 'v, 's, 'i, W: Work> Timestamps<'_, 'a, 'v, 's, 'i, W> {
         reader: &Reader<'_>,
         profile: TokenProfile,
         memory: &Memory,
-    ) -> Result<OwnedVec<NodeIdentity>, ValidationError> {
+    ) -> Result<Withheld, ValidationError> {
         let execution = document.session().execution();
         let access = Access::new(document, document.snapshot(), execution);
         let local = "XMLTimeStamp";
         let mut found = memory.vector().into_owned();
-        let mut read = |property, tokens: &[NodeIdentity]| {
+        let mut roles = memory.vector().into_owned();
+        // Whether no token of `property` is left. A `lost` property is passed
+        // over whole, whichever of its tokens read.
+        let mut read = |property, tokens: &[NodeIdentity], role, lost| {
             let mut left = tokens.len();
             for token in tokens {
                 // The pool holds the encapsulated tokens only.
-                if !named(&access, *token, Name { namespace, local })?
-                    && !is_token_readable(document, *token, reader, profile)?
-                {
+                if named(&access, *token, Name { namespace, local })? {
+                    continue;
+                }
+                let readable = is_token_readable(document, *token, reader, profile)?;
+                if !readable {
                     found.try_push(*token).map_err(Error::from)?;
                     left -= 1;
                 }
+                if lost || !readable {
+                    roles.try_push(role).map_err(Error::from)?;
+                }
             }
-            if left == 0 {
+            if left == 0 || lost {
                 found.try_push(property).map_err(Error::from)?;
             }
             Ok::<_, ValidationError>(left == 0)
@@ -725,7 +741,7 @@ impl<'a, 'v, 's, 'i, W: Work> Timestamps<'_, 'a, 'v, 's, 'i, W> {
         match self {
             Self::Current { properties, .. } => {
                 for stamp in properties.timestamps() {
-                    read(stamp.node(), stamp.tokens())?;
+                    read(stamp.node(), stamp.tokens(), stamp.role(), false)?;
                 }
             }
             Self::Historical(inventory) => {
@@ -735,7 +751,6 @@ impl<'a, 'v, 's, 'i, W: Work> Timestamps<'_, 'a, 'v, 's, 'i, W> {
                 // and is passed over with it.
                 let collected = namespace != Profile::PreEn.namespace();
                 let (mut lost_signature, mut lost_later) = (false, false);
-                let mut dependent = memory.vector();
                 for stamp in inventory.entries() {
                     let role = stamp.role();
                     let depends = collected
@@ -744,10 +759,7 @@ impl<'a, 'v, 's, 'i, W: Work> Timestamps<'_, 'a, 'v, 's, 'i, W> {
                             Role::Archive => lost_signature || lost_later,
                             _ => false,
                         };
-                    if depends {
-                        dependent.try_push(stamp.node()).map_err(Error::from)?;
-                    }
-                    if !read(stamp.node(), stamp.tokens())? && !depends {
+                    if !read(stamp.node(), stamp.tokens(), role, depends)? && !depends {
                         continue;
                     }
                     match role {
@@ -758,16 +770,16 @@ impl<'a, 'v, 's, 'i, W: Work> Timestamps<'_, 'a, 'v, 's, 'i, W> {
                         }
                     }
                 }
-                for node in &dependent {
-                    found.try_push(*node).map_err(Error::from)?;
-                }
             }
         }
         sort(&mut found, |one, other| {
             memory.charge_work(1)?;
             Ok(one.cmp(other))
         })?;
-        Ok(found)
+        Ok(Withheld {
+            elements: found,
+            roles,
+        })
     }
 
     /// Run `visitor` over every token, decoded once.

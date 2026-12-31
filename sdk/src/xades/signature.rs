@@ -88,10 +88,15 @@ pub(crate) fn decided(
     for token in found.tokens() {
         timestamps.try_push(timestamp(token))?;
     }
-    for _ in found.unsupported_timestamps() {
+    // After the tokens, whose positions the diagnostics name.
+    let unread = found.unread_timestamps().iter();
+    let unread = unread.map(|role| (stamped(*role), TimestampState::Broken));
+    let unsupported = found.unsupported_timestamps().iter();
+    let unsupported = unsupported.map(|_| (Stamped::References, TimestampState::Unsupported));
+    for (stamped, state) in unread.chain(unsupported) {
         timestamps.try_push(Timestamp {
-            stamped: Stamped::References,
-            state: TimestampState::Unsupported,
+            stamped,
+            state,
             made: None,
             current: None,
             past: None,

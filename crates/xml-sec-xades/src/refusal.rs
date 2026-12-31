@@ -97,9 +97,13 @@ fn provider(error: &ProviderError) -> Option<SubIndication> {
 
 fn key(error: &KeyResolutionError) -> Option<SubIndication> {
     match error {
-        KeyResolutionError::SystemTime | KeyResolutionError::Chain(X509ChainError::Provider(_)) => {
-            None
-        }
+        KeyResolutionError::SystemTime => None,
+        KeyResolutionError::Chain(X509ChainError::Provider(error)) => provider(error),
+        KeyResolutionError::UnsupportedDigestAlgorithm(_)
+        | KeyResolutionError::Chain(
+            X509ChainError::UnsupportedSignature(_)
+            | X509ChainError::UnsupportedSignatureAlgorithm { .. },
+        ) => Some(UNSUPPORTED),
         KeyResolutionError::Chain(
             X509ChainError::Policy(violation)
             | X509ChainError::KeyPolicy {

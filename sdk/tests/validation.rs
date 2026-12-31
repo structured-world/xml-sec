@@ -273,6 +273,11 @@ fn what_is_covered_is_stated_without_the_signature_s_own_properties() {
 /// reference is to `#part` and has the attributes `kind`. `key_info` is its
 /// `X509Data`.
 fn plain(content: &str, kind: &str, key_info: &str) -> String {
+    plain_with_object(content, kind, key_info, "")
+}
+
+/// [`plain`] with `object` after the `KeyInfo` of the signature.
+fn plain_with_object(content: &str, kind: &str, key_info: &str, object: &str) -> String {
     let mut policy = SigningPolicy::default();
     policy.uris.references = UriTypeSet::ALL;
     let template = format!(
@@ -283,7 +288,7 @@ fn plain(content: &str, kind: &str, key_info: &str) -> String {
          <ds:Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/></ds:Transforms>\
          <ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\
          <ds:DigestValue/></ds:Reference></ds:SignedInfo><ds:SignatureValue/>\
-         <ds:KeyInfo><ds:X509Data>{key_info}</ds:X509Data></ds:KeyInfo></ds:Signature></doc>"
+         <ds:KeyInfo><ds:X509Data>{key_info}</ds:X509Data></ds:KeyInfo>{object}</ds:Signature></doc>"
     );
     let key = RsaSigningKey::from_pkcs8_pem(CONTENT_KEY).expect("the fixture key");
     let signed = SignContext::new(&key)
@@ -315,6 +320,73 @@ fn an_object_that_only_claims_to_be_the_properties_is_stated() {
         };
         assert!(matches!(&covered.object, Object::Part(name) if &**name == "part"));
     }
+}
+
+#[test]
+fn application_data_inside_the_signature_is_not_its_properties() {
+    // Named and placed as deep as the properties of the signature are. Only
+    // `Object/QualifyingProperties` of one vocabulary holds properties.
+    let kind = " Type=\"http://uri.etsi.org/01903#SignedProperties\"";
+    for (parent, hidden) in [
+        ("x:QualifyingProperties", true),
+        ("payload", false),
+        ("x:payload", false),
+        ("o:QualifyingProperties", false),
+    ] {
+        let object = format!(
+            "<ds:Object><{parent} xmlns:x=\"http://uri.etsi.org/01903/v1.3.2#\" \
+             xmlns:o=\"http://uri.etsi.org/01903/v1.2.2#\">\
+             <x:SignedProperties Id=\"part\">data</x:SignedProperties></{parent}></ds:Object>"
+        );
+        let document = plain_with_object("", kind, &carried_certificate(), &object);
+        let report = report(document.as_bytes());
+        let signature = only(&report);
+        assert_eq!(signature.integrity(), Some(Integrity::Intact));
+        assert_eq!(signature.covered().is_empty(), hidden, "{parent}");
+    }
+}
+
+#[test]
+fn a_timestamp_that_does_not_read_is_reported_as_one() {
+    let archive = "<xadesv141:ArchiveTimeStamp";
+    let open = "<xades:EncapsulatedTimeStamp>";
+    let text = str::from_utf8(B_LTA).expect("the fixtures are UTF-8");
+    let broken = |from: usize| {
+        let at = from + text[from..].find(open).expect("a token") + open.len();
+        format!("{}****{}", &text[..at], &text[at + 4..])
+    };
+    let states = |document: &str| {
+        let report = report(document.as_bytes());
+        let signature = only(&report);
+        let states: Vec<_> = signature
+            .timestamps()
+            .iter()
+            .map(|stamp| (stamp.stamped, stamp.state))
+            .collect();
+        (states, signature.archive_intact())
+    };
+    let at = text.find(archive).expect("an archive timestamp");
+    assert_eq!(
+        states(&broken(at)),
+        (
+            vec![
+                (Stamped::Signature, TimestampState::Intact),
+                (Stamped::Archive, TimestampState::Broken),
+            ],
+            Some(false)
+        )
+    );
+    // The archive timestamp covers the signature timestamp as it was.
+    assert_eq!(
+        states(&broken(0)),
+        (
+            vec![
+                (Stamped::Archive, TimestampState::Broken),
+                (Stamped::Signature, TimestampState::Broken),
+            ],
+            Some(false)
+        )
+    );
 }
 
 #[test]

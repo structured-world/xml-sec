@@ -64,11 +64,20 @@ fn is_own_properties<W: Work>(
             ) else {
                 return false;
             };
-            let name = node.tag_name();
-            let versioned = |uri: &str| uri.starts_with(XADES_NAMESPACES);
-            name.name() == "SignedProperties"
-                && name.namespace().is_some_and(versioned)
-                && node.ancestors().nth(3) == Some(owner)
+            // Named by the element alone, application data of the same name
+            // and depth would be left out as the signature's properties.
+            let namespace = node.tag_name().namespace();
+            let mut path = node.ancestors();
+            let mut held = |name, namespace| {
+                path.next().is_some_and(|element| {
+                    element.tag_name().name() == name && element.tag_name().namespace() == namespace
+                })
+            };
+            namespace.is_some_and(|uri| uri.starts_with(XADES_NAMESPACES))
+                && held("SignedProperties", namespace)
+                && held("QualifyingProperties", namespace)
+                && held("Object", owner.tag_name().namespace())
+                && path.next() == Some(owner)
         }
         ReferenceLocation::Detached(_) => false,
         ReferenceLocation::Unchecked => true,

@@ -1,7 +1,9 @@
-use super::{Catalogue, LongTerm, Record, Token, data, past};
+use super::{Catalogue, LongTerm, Record, Token, data, deciding_chain, past};
 use crate::decision::TrustedAnchor;
 use crate::decision::catalogue::{Distinct, Placed, distinct};
-use crate::decision::chains::{ChainFacts, History, MemberRecords, PathFacts, Route, validity};
+use crate::decision::chains::{
+    ChainFacts, History, MemberRecords, PathFacts, Retry, Route, validity,
+};
 use alloc::sync::Arc;
 use structured_asn1::Parser;
 use structured_asn1::memory::{Memory, MemoryAccount, OwnedVec};
@@ -9,8 +11,8 @@ use structured_ltv::pki::status::{ExpiryEvidence, Status};
 use structured_ltv::validation::long_term::{Covered, Decision, Object, ValidityModel};
 use structured_ltv::validation::{
     Anchor, Chain, Changes, Constraints, Context, Elements, Facts, Family, Format, Hash, HashRule,
-    Material, Order, Recognition, Requirements, Scheme, SchemeRule, Signer, SubIndication, Time,
-    Value,
+    Material, Order, Recognition, Requirements, RevocationRetry, Scheme, SchemeRule, Signer,
+    SubIndication, Time, Value,
 };
 use structured_pkix::Certificate;
 use structured_pkix::temporal::Instant;
@@ -94,30 +96,26 @@ const RSA_2048: Scheme = Scheme {
 };
 
 /// One accepted chain of `target` below the first anchor, with a clear status
-/// signed by `root`.
+/// `root` signed: the position of its source and the end of its freshness.
 fn one_chain<'d>(
     memory: &Memory,
     target: &'d Certificate<'d>,
     root: &'d Certificate<'d>,
-) -> PathFacts<'d> {
-    let own = validity(target);
-    let clear = Status::NotRevoked {
-        basis: 0,
-        later: None,
-    };
+    (source, fresh_before): (usize, Option<Instant>),
+) -> ChainFacts<'d> {
     let record = Record {
-        source: 0,
+        source,
         signer: root,
         base: None,
         issued: at(1_789_000_000),
-        fresh_before: None,
+        fresh_before,
         revoked: None,
     };
     let member = MemberRecords {
         certificate: target,
         records: owned(memory, [record]),
     };
-    let chain = ChainFacts {
+    ChainFacts {
         chain: Chain::Valid,
         rejection: None,
         route: Route {
@@ -136,34 +134,54 @@ fn one_chain<'d>(
         issuers: owned(memory, []),
         retry: None,
         history: Some(History {
-            validity: own,
+            validity: validity(target),
             members: owned(memory, [member]),
         }),
-    };
+    }
+}
+
+/// The paths of `target` over `chains`, on which its status is `revocation`.
+fn paths<'d>(
+    chains: OwnedVec<ChainFacts<'d>>,
+    target: &Certificate<'_>,
+    revocation: Status,
+) -> PathFacts<'d> {
+    let own = validity(target);
     PathFacts {
-        chains: owned(memory, [chain]),
+        chains,
         signer: Signer {
             not_before: own.not_before,
             not_after: own.not_after,
-            revocation: clear,
+            revocation,
             expiry_evidence: ExpiryEvidence::Unestablished,
         },
         truncated: false,
     }
 }
 
-#[test]
-fn an_algorithm_that_ended_after_the_signature_was_proven_does_not_refuse_it() {
-    // §5.6.2.4.4 step 4: RSA of this size ended after the timestamp and
-    // before the validation. It is used in the value and in the certificate,
-    // so the timestamp has to cover both, and both have to be named.
-    let (stamped, ended, now) = (at(1_790_000_000), at(1_795_000_000), at(1_800_000_000));
+/// The value of every signature here.
+const VALUE: [Material; 1] = [Material {
+    hash: None,
+    scheme: Some(RSA_2048),
+}];
+
+/// The decision now and the final one on a signature by `target` with one
+/// timestamp of an earlier time over the first `covered` objects. RSA is
+/// admitted up to `until`, and `named` is what of its use can be proven.
+fn decide(
+    memory: &Memory,
+    catalogue: &Catalogue<'_>,
+    target: &Certificate<'_>,
+    paths: &PathFacts<'_>,
+    until: Option<Instant>,
+    (named, covered): (&[Material], usize),
+) -> (Decision, Decision) {
     let hashes = [Hash::Sha256, Hash::Sha384].map(|hash| HashRule { hash, until: None });
     let schemes = [SchemeRule {
         family: Family::RsaPkcs1,
         min_bits: 2048,
         min_subgroup_bits: 0,
-        until: Some(ended),
+        until,
     }];
     let requirements = Requirements {
         crypto: Constraints {
@@ -175,10 +193,6 @@ fn an_algorithm_that_ended_after_the_signature_was_proven_does_not_refuse_it() {
         elements: Elements::NONE,
         timestamp_delay: None,
     };
-    let value = [Material {
-        hash: None,
-        scheme: Some(RSA_2048),
-    }];
     let anchors = [TrustedAnchor {
         certificate: ROOT,
         recognition: Anchor {
@@ -188,62 +202,137 @@ fn an_algorithm_that_ended_after_the_signature_was_proven_does_not_refuse_it() {
         recognized_in_past: true,
         sunset: None,
     }];
+    let views = paths.views(&anchors, memory).unwrap();
+    let facts = Facts {
+        format: Format::Conformant,
+        context: Context::Ready,
+        signer: Some(paths.signer),
+        references: &[],
+        value: Value::Verified,
+        materials: &VALUE,
+        signed_attribute_materials: &[],
+        elements: Elements::NONE,
+        time: Time {
+            after: None,
+            before: None,
+        },
+        content_timestamp: None,
+        paths: &views,
+        truncated: false,
+        order: Order::Coherent,
+        signature_timestamp: false,
+        signature_timestamps: &[],
+        claimed_signing_time: None,
+        utc: None,
+        changes: Changes::NotApplicable,
+        now: at(1_800_000_000),
+    };
+    let chain = deciding_chain(&facts, &requirements, memory).unwrap();
+    let value = Catalogue::VALUE;
+    let own = past(value, named, target, paths, chain, catalogue, memory).unwrap();
+    let token = Token {
+        ordinal: 0,
+        generated: at(1_790_000_000),
+        not_before: None,
+        imprint: Hash::Sha384,
+        current: Decision::Passed,
+        covered: owned(memory, (0..covered).map(|n| Covered::Direct(Object(n)))),
+        past: None,
+    };
+    let report = LongTerm {
+        requirements: &requirements,
+        anchors: &anchors,
+        model: ValidityModel::Shell,
+        catalogue,
+        memory,
+    }
+    .validate(&facts, &own, &mut owned(memory, [token]))
+    .unwrap();
+    (Decision::from(report.current), report.decision)
+}
+
+#[test]
+fn an_algorithm_that_ended_after_the_signature_was_proven_does_not_refuse_it() {
+    // §5.6.2.4.4 step 4: RSA of this size ended after the timestamp and
+    // before the validation. It is used in the value and in the certificate,
+    // so the timestamp has to cover both, and both have to be named.
     let refused = Decision::Finding(SubIndication::CryptoConstraintsFailureNoPoe);
     with_catalogue(|memory, [issuer, root, _], catalogue| {
         let every = catalogue.count();
-        let decide = |named: &[Material], covered: usize| {
-            let paths = one_chain(memory, issuer, root);
-            let views = paths.views(&anchors, memory).unwrap();
-            let facts = Facts {
-                format: Format::Conformant,
-                context: Context::Ready,
-                signer: Some(paths.signer),
-                references: &[],
-                value: Value::Verified,
-                materials: &value,
-                signed_attribute_materials: &[],
-                elements: Elements::NONE,
-                time: Time {
-                    after: None,
-                    before: None,
-                },
-                content_timestamp: None,
-                paths: &views,
-                truncated: false,
-                order: Order::Coherent,
-                signature_timestamp: false,
-                signature_timestamps: &[],
-                claimed_signing_time: None,
-                utc: None,
-                changes: Changes::NotApplicable,
-                now,
+        let decided = |named: &[Material], covered: usize| {
+            let clear = Status::NotRevoked {
+                basis: 0,
+                later: None,
             };
-            let own = past(Catalogue::VALUE, named, issuer, &paths, catalogue, memory).unwrap();
-            let token = Token {
-                ordinal: 0,
-                generated: stamped,
-                not_before: None,
-                imprint: Hash::Sha384,
-                current: Decision::Passed,
-                covered: owned(memory, (0..covered).map(|n| Covered::Direct(Object(n)))),
-                past: None,
-            };
-            let report = LongTerm {
-                requirements: &requirements,
-                anchors: &anchors,
-                model: ValidityModel::Shell,
-                catalogue,
-                memory,
-            }
-            .validate(&facts, &own, &mut owned(memory, [token]))
-            .unwrap();
-            assert_eq!(Decision::from(report.current), refused);
-            report.decision
+            let chains = owned(memory, [one_chain(memory, issuer, root, (0, None))]);
+            let paths = paths(chains, issuer, clear);
+            let ended = Some(at(1_795_000_000));
+            let (now, last) = decide(memory, catalogue, issuer, &paths, ended, (named, covered));
+            assert_eq!(now, refused);
+            last
         };
-        assert_eq!(decide(&value, every), Decision::Passed);
+        assert_eq!(decided(&VALUE, every), Decision::Passed);
         // The timestamp covers the value alone.
-        assert_eq!(decide(&value, 1), refused);
+        assert_eq!(decided(&VALUE, 1), refused);
         // The failure may be in a digest, which has no object.
-        assert_eq!(decide(&[], every), refused);
+        assert_eq!(decided(&[], every), refused);
+    });
+}
+
+#[test]
+fn a_decision_on_no_past_chain_keeps_the_status_data_of_the_signer() {
+    // §5.6.2.4.4 step 1 asks for it whatever the current process ended on:
+    // no chain at all, or one that was never valid and has no past.
+    with_catalogue(|memory, [issuer, root, _], catalogue| {
+        let lost = ChainFacts {
+            chain: Chain::GeneralFailure,
+            history: None,
+            ..one_chain(memory, issuer, root, (1, None))
+        };
+        let chains = owned(memory, [lost, one_chain(memory, issuer, root, (0, None))]);
+        let paths = paths(chains, issuer, Status::NoEvidence);
+        for deciding in [None, Some(0), Some(1)] {
+            let value = Catalogue::VALUE;
+            let own = past(value, &VALUE, issuer, &paths, deciding, catalogue, memory).unwrap();
+            assert_eq!(own.own().len(), 1, "{deciding:?}");
+        }
+    });
+}
+
+#[test]
+fn a_stale_status_is_checked_again_on_the_chain_that_was_decided_on() {
+    // §5.6.2.4.4 step 5: the status went stale between the timestamp and the
+    // validation. An earlier chain that does not hold now reads the signer's
+    // status from another source, which says nothing of the stale one.
+    let stale = Some(at(1_795_000_000));
+    let later = Decision::Finding(SubIndication::TryLater);
+    with_catalogue(|memory, [issuer, root, _], catalogue| {
+        let decided = |of_signer| {
+            let refused = ChainFacts {
+                chain: Chain::GeneralFailure,
+                ..one_chain(memory, issuer, root, (1, None))
+            };
+            let chain = ChainFacts {
+                retry: Some(Retry {
+                    when: RevocationRetry::Freshness {
+                        fresh_before: stale,
+                        retry_at: None,
+                    },
+                    source: 0,
+                    of_signer,
+                }),
+                ..one_chain(memory, issuer, root, (0, stale))
+            };
+            let chains = owned(memory, [refused, chain]);
+            let paths = paths(chains, issuer, Status::NotFresh { basis: 0 });
+            let every = (&VALUE[..], catalogue.count());
+            let (now, last) = decide(memory, catalogue, issuer, &paths, None, every);
+            assert_eq!(now, later);
+            last
+        };
+        assert_eq!(decided(true), Decision::Passed);
+        // That step is about the signer's own status: where an authority's is
+        // stale, a source both are read from recovers nothing.
+        assert_eq!(decided(false), later);
     });
 }

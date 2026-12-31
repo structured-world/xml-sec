@@ -4,7 +4,7 @@
 use super::Conditions;
 use super::catalogue::Catalogue;
 use super::chains::{Evidence, PathFacts, path_facts};
-use super::long_term::{Past, Token, past};
+use super::long_term::Token;
 use super::material::{imprint_hash, token_finding, token_materials};
 use super::reading::Timestamps;
 use crate::basic::{TimestampCheckError, ValidationError};
@@ -118,6 +118,15 @@ pub(super) struct Stamps {
 }
 
 impl Stamps {
+    /// Whether the signature has a timestamp over its value, valid or not.
+    pub(super) fn has_signature_timestamp(&self) -> bool {
+        self.decisions
+            .iter()
+            .any(|token| token.role == TimestampRole::Signature)
+    }
+}
+
+impl Stamps {
     /// The stamps of a signature none of whose tokens could be read.
     pub(super) fn none(memory: &Memory) -> Self {
         Self {
@@ -210,7 +219,15 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
                         let materials = token_materials(signer, sound.signer, memory)?;
                         let outcome = self.authority(&materials, &paths)?;
                         decision.current = Some(Decision::from(outcome));
-                        past = Some(self.past(ordinal, &materials, sound.signer, &paths)?);
+                        past = Some(super::long_term::past(
+                            Catalogue::token(ordinal),
+                            &materials,
+                            sound.signer,
+                            &paths,
+                            outcome.path,
+                            self.catalogue,
+                            memory,
+                        )?);
                     }
                 }
             }
@@ -276,23 +293,6 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
             Err(TemporalError::Uncertain(_)) => Ok(Checked::Unplaced),
             Err(error @ TemporalError::Resource(_)) => Err(ValidationError::Time(error)),
         }
-    }
-
-    fn past(
-        &self,
-        ordinal: usize,
-        materials: &[Material],
-        signer: &Certificate<'_>,
-        paths: &PathFacts<'_>,
-    ) -> Result<Past, Error> {
-        past(
-            Catalogue::token(ordinal),
-            materials,
-            signer,
-            paths,
-            self.catalogue,
-            self.evidence.memory,
-        )
     }
 
     /// The basic validation of a sound token (§5.4 over §5.3.4): the X.509

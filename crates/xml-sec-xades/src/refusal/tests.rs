@@ -1,6 +1,8 @@
 //! Each cause keeps its kind at every depth it can arrive from: a finding
 //! about the signature, a mechanism this build lacks, or neither.
 
+use alloc::string::String;
+
 use structured_asn1::memory::MemoryError;
 use xml_sec::xmldsig::caller::CallerTransformError;
 
@@ -98,6 +100,7 @@ fn a_limit_a_provider_or_an_account_says_nothing_about_the_signature() {
 #[test]
 fn a_mechanism_this_build_lacks_is_not_a_failed_signature() {
     let uri = || String::from("urn:unknown");
+    let chain = |error| DsigError::KeyResolution(KeyResolutionError::Chain(error));
     for error in [
         DsigError::ParseSignedInfo(ParseError::UnsupportedAlgorithm { uri: uri() }),
         DsigError::ParseSignedInfo(ParseError::Transform(unsupported())),
@@ -108,6 +111,16 @@ fn a_mechanism_this_build_lacks_is_not_a_failed_signature() {
             operation: xml_sec::provider::ProviderOperation::Digest,
             algorithm: None,
         }),
+        // The digest of an `X509Digest`: no certificate supplied would help.
+        DsigError::KeyResolution(KeyResolutionError::UnsupportedDigestAlgorithm(uri())),
+        // Nor another certificate, where a signature of the path is not one
+        // this build checks.
+        chain(X509ChainError::UnsupportedSignature(1)),
+        chain(X509ChainError::UnsupportedSignatureAlgorithm { oid: uri() }),
+        chain(X509ChainError::Provider(ProviderError::Unsupported {
+            operation: xml_sec::provider::ProviderOperation::Verify,
+            algorithm: None,
+        })),
     ] {
         assert_eq!(refusal_finding(&error), Some(UNSUPPORTED), "{error:?}");
     }

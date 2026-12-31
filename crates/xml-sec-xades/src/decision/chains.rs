@@ -1,7 +1,7 @@
 //! Every prospective chain of one signer and what the available status
 //! evidence says about its members (EN 319 102-1 V1.4.1 §5.2.6.4).
 
-use super::material::{readable, scheme_of};
+use super::material::{certificate_material, readable};
 use crate::Error;
 use crate::fault::is_status_unusable;
 use crate::level::ConfiguredResponder;
@@ -13,9 +13,7 @@ use structured_ltv::pki::status::{
 };
 use structured_ltv::pki::{CheckedPath, CrlAuthority};
 use structured_ltv::validation::long_term::{Validity, ValidityModel};
-use structured_ltv::validation::{
-    Chain, Family, Material, RevocationIssuer, RevocationRetry, Signer,
-};
+use structured_ltv::validation::{Chain, Material, RevocationIssuer, RevocationRetry, Signer};
 use structured_pkix::crl::{CertificateList, Reason};
 use structured_pkix::ocsp::BasicResponse;
 use structured_pkix::path::{
@@ -120,6 +118,16 @@ impl<'d> Route<'d> {
     }
 }
 
+/// When a stale or suspended status is worth asking again.
+#[derive(Clone, Copy)]
+pub(super) struct Retry {
+    pub(super) when: RevocationRetry,
+    /// Position of the source that states the status, as in [`Record`].
+    pub(super) source: usize,
+    /// Whether the status is the signer's own and not that of an authority.
+    pub(super) of_signer: bool,
+}
+
 /// One prospective chain.
 pub(super) struct ChainFacts<'d> {
     pub(super) chain: Chain,
@@ -128,9 +136,7 @@ pub(super) struct ChainFacts<'d> {
     pub(super) statuses: OwnedVec<Status>,
     pub(super) materials: OwnedVec<Material>,
     pub(super) issuers: OwnedVec<RevocationIssuer>,
-    /// When a stale or suspended status is worth asking again, and the
-    /// position of the source that says so.
-    pub(super) retry: Option<(RevocationRetry, usize)>,
+    pub(super) retry: Option<Retry>,
     pub(super) history: Option<History<'d>>,
 }
 
@@ -383,22 +389,16 @@ fn chain_facts<'d, W: Work>(
         } else {
             statuses.try_push(assessed.status).map_err(Error::from)?;
         }
-        // The issuer's key signed this member, so its scheme is the
-        // certificate's material (§5.2.6.4 step 6). The hash is not known to
-        // the constraints here: a certificate's method was admitted by the
-        // policy when its signature was checked.
+        let certificate = path.members()[member].certificate();
         let issuer = member
             .checked_sub(1)
             .map_or(anchor, |issuer| path.members()[issuer].certificate());
         materials
-            .try_push(Material {
-                hash: None,
-                scheme: Some(scheme_of(issuer, Family::RsaPkcs1, memory)?),
-            })
+            .try_push(certificate_material(certificate, issuer, memory)?)
             .map_err(Error::from)?;
         members
             .try_push(MemberRecords {
-                certificate: path.members()[member].certificate(),
+                certificate,
                 records: assessed.records,
             })
             .map_err(Error::from)?;
@@ -501,7 +501,7 @@ struct MemberStatus<'d> {
     expiry: ExpiryEvidence,
     issuers: OwnedVec<RevocationIssuer>,
     records: OwnedVec<Record<'d>>,
-    retry: Option<(RevocationRetry, usize)>,
+    retry: Option<Retry>,
 }
 
 fn status_error(
@@ -623,7 +623,11 @@ fn member_status<'d, W: Work>(
         expiry: assessment.expiry_evidence(),
         issuers,
         records,
-        retry: retry.map(|(retry, source)| (retry, position(source))),
+        retry: retry.map(|(when, source)| Retry {
+            when,
+            source: position(source),
+            of_signer: signer,
+        }),
     })
 }
 

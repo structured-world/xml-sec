@@ -12,7 +12,9 @@ use structured_ltv::validation::long_term::{
     RetryCause, Revocation, RevocationCheck, RevocationData, Signature, Timestamp, Validity,
     ValidityModel,
 };
-use structured_ltv::validation::{Chain, Facts, Hash, Material, Requirements, RevocationRetry};
+use structured_ltv::validation::{
+    Chain, Facts, Hash, Material, Requirements, RevocationRetry, validate,
+};
 use structured_pkix::Certificate;
 use structured_pkix::temporal::Instant;
 
@@ -39,20 +41,26 @@ pub(super) struct Past {
     value: Object,
     validity: Validity,
     chains: OwnedVec<PastChain>,
-    /// When a CA of a chain was revoked, where the current process found one.
+    /// The position among `chains` of the one that says what the signer's
+    /// status is: the chain the current process decided on, or the first
+    /// where that one has no past.
+    status_chain: usize,
+    /// When a CA of the chain decided on was revoked.
     revoked_authority: Option<Instant>,
     /// Each object an algorithm the constraints judge was used in: they all
     /// have to be proven while it was reliable (§5.6.2.4.4 step 4). None where
     /// the failure may be in what has no object.
     affected: OwnedVec<CryptoObject>,
+    /// When the signer's own status is worth asking again, and the source
+    /// that says so.
     retry: Option<(RevocationRetry, Object)>,
 }
 
 impl Past {
-    /// The signer's own status data, as its first chain reads it.
+    /// The signer's own status data.
     fn own(&self) -> &[RevocationData<'static>] {
         self.chains
-            .first()
+            .get(self.status_chain)
             .and_then(|chain| chain.members.last())
             .map_or(&[], |member| &member.data)
     }
@@ -132,23 +140,44 @@ fn revoked_authority(chain: &ChainFacts<'_>) -> Option<Instant> {
     })
 }
 
+/// The position among the paths of `facts` of the chain the process decides on
+/// at the current time. Its past validation inputs are needed before the
+/// long-term process, which takes that decision itself, can say so.
+pub(super) fn deciding_chain(
+    facts: &Facts<'_>,
+    requirements: &Requirements<'_>,
+    memory: &Memory,
+) -> Result<Option<usize>, Error> {
+    if facts.paths.len() < 2 {
+        return Ok(Some(0));
+    }
+    Ok(validate(facts, requirements, memory)?.path)
+}
+
 /// The past validation inputs of the object `value`, which rests on
-/// `materials`, signed by `target`. Without materials no proof recovers a
-/// failure of the constraints on algorithms.
+/// `materials`, signed by `target`, where the chain at `deciding` of `paths`
+/// is what the current process decided on. Without materials no proof recovers
+/// a failure of the constraints on algorithms.
 pub(super) fn past(
     value: Object,
     materials: &[Material],
     target: &Certificate<'_>,
     paths: &PathFacts<'_>,
+    deciding: Option<usize>,
     catalogue: &Catalogue<'_>,
     memory: &Memory,
 ) -> Result<Past, Error> {
     let own = validity(target);
+    let current = deciding.and_then(|position| paths.chains.get(position));
     let mut chains = memory.vector();
-    for chain in &paths.chains {
+    let mut status_chain = 0;
+    for (position, chain) in paths.chains.iter().enumerate() {
         let Some(history) = &chain.history else {
             continue;
         };
+        if deciding == Some(position) {
+            status_chain = chains.len();
+        }
         chains.try_push(PastChain {
             // A chain that held while its members were valid is a candidate
             // whatever the validation time says of it (§5.6.2.1).
@@ -177,12 +206,14 @@ pub(super) fn past(
         value,
         validity: own,
         chains: chains.into_owned(),
-        revoked_authority: paths.chains.iter().find_map(revoked_authority),
-        retry: paths
-            .chains
-            .iter()
-            .find_map(|chain| chain.retry)
-            .map(|(retry, source)| (retry, catalogue.source(source))),
+        status_chain,
+        revoked_authority: current.and_then(revoked_authority),
+        // §5.6.2.4.4 steps 3 and 5 recover a suspension or staleness of the
+        // target certificate only, not of an authority.
+        retry: current
+            .and_then(|chain| chain.retry)
+            .filter(|retry| retry.of_signer)
+            .map(|retry| (retry.when, catalogue.source(retry.source))),
     })
 }
 

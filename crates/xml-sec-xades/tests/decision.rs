@@ -10,17 +10,19 @@ use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
 use structured_ltv::pki::status::Status;
 use structured_ltv::validation::long_term::{Decision, Stage};
 use structured_ltv::validation::{
-    Anchor, Bits, Chain, Constraints, Element, Elements, Family, Hash, HashRule, Recognition,
-    Requirements, SchemeRule, SubIndication, SuiteRule,
+    Anchor, Bits, Chain, Constraints, Element, Elements, Family, Hash, HashRule, Integrity,
+    Recognition, Requirements, SchemeRule, SubIndication, SuiteRule,
 };
 use structured_pkix::temporal::{Instant, LeapTable};
 use xml_sec::XmlDocument;
 use xml_sec::error::account_refusal;
-use xml_sec::policy::{Instant as PolicyInstant, VerificationPolicy, XadesSyntax};
+use xml_sec::policy::{
+    Instant as PolicyInstant, ManifestProcessing, VerificationPolicy, XadesSyntax,
+};
 use xml_sec::xmldsig::{
     DefaultKeyResolver, DigestAlgorithm, DsigError, KeyInfo, KeyResolver, KeyResolverConfig,
-    SignatureAlgorithm, UriTypeSet, VerificationRequest, VerifyContext, VerifyingKey,
-    with_verified_request,
+    RsaSigningKey, SignContext, SignatureAlgorithm, UriTypeSet, VerificationRequest, VerifyContext,
+    VerifyingKey, with_verified_request,
 };
 use xml_sec_xades::{
     AlgorithmConstraints, ChainDecision, ChainRejection, Conditions, SignatureDecision,
@@ -41,7 +43,12 @@ const B_LT_REVOKED: &str = include_str!("fixtures/levels/b-lt-tsa-revoked.xml");
 const B_LT_CONFLICTING: &str = include_str!("fixtures/levels/b-lt-conflicting-status.xml");
 const B_LT_COUNTERSIGNED: &str = include_str!("fixtures/levels/b-lt-countersigned.xml");
 const B_LT_DETACHED: &str = include_str!("fixtures/levels/b-lt-detached.xml");
+const B_LT_MANIFEST: &str = include_str!("fixtures/levels/b-lt-manifest.xml");
 const B_LTA: &str = include_str!("fixtures/levels/b-lta.xml");
+const CONTENT_ROOT: &[u8] = include_bytes!("fixtures/content/root.der");
+const CONTENT_INTERMEDIATE: &[u8] = include_bytes!("fixtures/content/intermediate.der");
+const CONTENT_SIGNER: &[u8] = include_bytes!("fixtures/content/signer.der");
+const CONTENT_KEY: &str = include_str!("fixtures/content/signer.key");
 
 /// Unix time `1_800_000_000`, inside every fixture certificate and CRL window.
 const AT: i64 = 1_800_000_000;
@@ -115,6 +122,9 @@ struct Case<'a> {
     detached: Option<&'a [u8]>,
     budget: (usize, usize),
     syntax: XadesSyntax,
+    manifests: ManifestProcessing,
+    /// The kinds of URI a reference may have.
+    references: UriTypeSet,
     /// The root the session itself validates chains to.
     root: &'a [u8],
     /// Whether the session's resolver makes a key of what `KeyInfo` carries.
@@ -149,6 +159,8 @@ impl<'a> Case<'a> {
             detached: None,
             budget: AMPLE,
             syntax: XadesSyntax::En319132,
+            manifests: ManifestProcessing::Ignore,
+            references: UriTypeSet::ALL,
             root: ROOT,
             resolves_key: true,
             held: [&[]; 3],
@@ -176,8 +188,9 @@ impl<'a> Case<'a> {
         let mut policy = VerificationPolicy::default();
         policy.key_trust.verify_x509_chains = true;
         policy.key_trust.verification_time = PolicyInstant::new(AT, 0);
-        policy.uris.references = UriTypeSet::ALL;
+        policy.uris.references = self.references;
         policy.xades_syntax = self.syntax;
+        policy.manifest_processing = self.manifests;
         let resources: Option<BTreeMap<String, Vec<u8>>> = self
             .detached
             .map(|bytes| [("detached.txt".to_owned(), bytes.to_vec())].into());
@@ -886,6 +899,109 @@ fn a_detached_object_that_is_not_supplied_is_missing_not_changed() {
     assert_eq!(decided(None), missing);
     assert_eq!(decided(Some(b"another text")), changed);
     assert_eq!(decided(Some(DETACHED)), Decision::Passed);
+}
+
+#[test]
+fn an_object_of_a_processed_manifest_is_a_signed_object() {
+    // EN 319 132-1 V1.3.1 §5.2.8.2 counts what a signed Manifest refers to
+    // among the signed data objects, and EN 319 102-1 V1.4.1 §5.2.7.4 has each
+    // of them obtained and compared.
+    let anchors = [recognized(ROOT)];
+    let decided = |detached, manifests, references| {
+        Case {
+            detached,
+            manifests,
+            references,
+            ..Case::new(B_LT_MANIFEST, &anchors)
+        }
+        .decision()
+    };
+    let processed = |detached| decided(detached, ManifestProcessing::Process, UriTypeSet::ALL);
+    let finding = Decision::Finding;
+    assert_eq!(processed(Some(DETACHED)), Decision::Passed);
+    assert_eq!(
+        processed(Some(b"another text")),
+        finding(SubIndication::HashFailure)
+    );
+    assert_eq!(processed(None), finding(SubIndication::SignedDataNotFound));
+    // The policy refuses how the Manifest names the object.
+    assert_eq!(
+        decided(
+            Some(DETACHED),
+            ManifestProcessing::Process,
+            UriTypeSet::SAME_DOCUMENT
+        ),
+        finding(SubIndication::SigConstraintsFailure)
+    );
+    // A policy that leaves Manifests alone decides on `SignedInfo` alone.
+    assert_eq!(
+        decided(
+            Some(b"another text"),
+            ManifestProcessing::Ignore,
+            UriTypeSet::ALL
+        ),
+        Decision::Passed
+    );
+}
+
+/// A signature over a `Manifest` that names `detached.txt` by its SHA-512
+/// digest. Everything else in it uses SHA-256.
+fn over_a_sha512_manifest() -> String {
+    let certificate = |der: &[u8]| {
+        let text = structured_base64::STANDARD.encode(der);
+        let text = text.expect("a short certificate");
+        format!("<ds:X509Certificate>{text}</ds:X509Certificate>")
+    };
+    let template = format!(
+        "<doc xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:Signature><ds:SignedInfo>\
+         <ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\
+         <ds:SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\"/>\
+         <ds:Reference URI=\"#manifest\" Type=\"http://www.w3.org/2000/09/xmldsig#Manifest\">\
+         <ds:Transforms><ds:Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\
+         </ds:Transforms><ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\
+         <ds:DigestValue/></ds:Reference></ds:SignedInfo><ds:SignatureValue/>\
+         <ds:KeyInfo><ds:X509Data>{}{}</ds:X509Data></ds:KeyInfo>\
+         <ds:Object><ds:Manifest Id=\"manifest\"><ds:Reference URI=\"detached.txt\">\
+         <ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha512\"/>\
+         <ds:DigestValue>ihMagMmK8hAzA+28fMYKxTyNDPKqnQINKF39EuClVKR+BQQOTRF5SQ9KKu4wml22\
+         Lttwu29G4hYY2bMA/B3Cdw==</ds:DigestValue></ds:Reference></ds:Manifest></ds:Object>\
+         </ds:Signature></doc>",
+        certificate(CONTENT_SIGNER),
+        certificate(CONTENT_INTERMEDIATE),
+    );
+    let key = RsaSigningKey::from_pkcs8_pem(CONTENT_KEY).expect("the fixture key");
+    let signed = SignContext::new(&key).sign_template(&template);
+    signed.expect("the template signs").output
+}
+
+#[test]
+fn the_digest_of_a_manifest_object_answers_to_the_constraints() {
+    let xml = over_a_sha512_manifest();
+    let anchors = [recognized(CONTENT_ROOT)];
+    let unmet = |reference_hashes, hashes| {
+        let mut case = Case {
+            detached: Some(DETACHED),
+            manifests: ManifestProcessing::Process,
+            root: CONTENT_ROOT,
+            reference_hashes,
+            ..Case::new(&xml, &anchors)
+        };
+        case.requirements.crypto.hashes = hashes;
+        let axes = case.run(|found| found.current().map(|outcome| outcome.axes));
+        let axes = axes.expect("the decision completes").expect("it began");
+        assert_eq!(axes.integrity, Integrity::Intact);
+        axes.crypto.is_some()
+    };
+    let both = [
+        HASHES[0],
+        HashRule {
+            hash: Hash::Sha512,
+            until: None,
+        },
+    ];
+    assert!(!unmet(&[Hash::Sha256, Hash::Sha512], &both));
+    assert!(unmet(&[Hash::Sha256, Hash::Sha512], HASHES));
+    assert!(unmet(&[Hash::Sha256], &both));
 }
 
 #[test]
