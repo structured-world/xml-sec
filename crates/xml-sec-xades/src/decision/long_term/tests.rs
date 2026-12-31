@@ -1,4 +1,4 @@
-use super::{Catalogue, LongTerm, Record, Token, data, deciding_chain, past};
+use super::{Catalogue, LongTerm, Record, Token, data, past};
 use crate::decision::TrustedAnchor;
 use crate::decision::catalogue::{Distinct, Placed, distinct};
 use crate::decision::chains::{
@@ -10,8 +10,8 @@ use structured_asn1::memory::{Memory, MemoryAccount, OwnedVec};
 use structured_ltv::pki::status::{ExpiryEvidence, Status};
 use structured_ltv::validation::long_term::{Covered, Decision, Object, ValidityModel};
 use structured_ltv::validation::{
-    Anchor, Chain, Changes, Constraints, Context, Elements, Facts, Family, Format, Hash, HashRule,
-    Material, Order, Recognition, Requirements, RevocationRetry, Scheme, SchemeRule, Signer,
+    Anchor, Chain, Changes, Constraints, Context, Custom, Elements, Facts, Family, Format, Hash,
+    HashRule, Material, Order, Recognition, Requirements, RevocationRetry, Scheme, SchemeRule,
     SubIndication, Time, Value,
 };
 use structured_pkix::Certificate;
@@ -123,6 +123,11 @@ fn one_chain<'d>(
             certificates: owned(memory, []),
             checked_at: None,
         },
+        signer_status: Status::NotRevoked {
+            basis: 0,
+            later: None,
+        },
+        expiry_evidence: ExpiryEvidence::Unestablished,
         statuses: owned(memory, []),
         materials: owned(
             memory,
@@ -140,21 +145,11 @@ fn one_chain<'d>(
     }
 }
 
-/// The paths of `target` over `chains`, on which its status is `revocation`.
-fn paths<'d>(
-    chains: OwnedVec<ChainFacts<'d>>,
-    target: &Certificate<'_>,
-    revocation: Status,
-) -> PathFacts<'d> {
-    let own = validity(target);
+/// The paths of `target` over `chains`.
+fn paths<'d>(chains: OwnedVec<ChainFacts<'d>>, target: &Certificate<'_>) -> PathFacts<'d> {
     PathFacts {
         chains,
-        signer: Signer {
-            not_before: own.not_before,
-            not_after: own.not_after,
-            revocation,
-            expiry_evidence: ExpiryEvidence::Unestablished,
-        },
+        validity: validity(target),
         truncated: false,
     }
 }
@@ -167,7 +162,8 @@ const VALUE: [Material; 1] = [Material {
 
 /// The decision now and the final one on a signature by `target` with one
 /// timestamp of an earlier time over the first `covered` objects. RSA is
-/// admitted up to `until`, and `named` is what of its use can be proven.
+/// admitted up to `until`, and `named` is what of its use can be proven. Of
+/// the two anchors the second is not recognized.
 fn decide(
     memory: &Memory,
     catalogue: &Catalogue<'_>,
@@ -193,20 +189,28 @@ fn decide(
         elements: Elements::NONE,
         timestamp_delay: None,
     };
-    let anchors = [TrustedAnchor {
+    let anchors = [
+        (Recognition::Recognized, true),
+        (Recognition::NotRecognized, false),
+    ]
+    .map(|(recognition, recognized_in_past)| TrustedAnchor {
         certificate: ROOT,
         recognition: Anchor {
-            current: Recognition::Recognized,
-            over_interval: Recognition::Recognized,
+            current: recognition,
+            over_interval: recognition,
         },
-        recognized_in_past: true,
+        recognized_in_past,
         sunset: None,
-    }];
+    });
+    let now = at(1_800_000_000);
     let views = paths.views(&anchors, memory).unwrap();
+    let deciding = paths
+        .deciding(&views, requirements.crypto, now, memory)
+        .unwrap();
     let facts = Facts {
         format: Format::Conformant,
         context: Context::Ready,
-        signer: Some(paths.signer),
+        signer: Some(deciding.signer),
         references: &[],
         value: Value::Verified,
         materials: &VALUE,
@@ -217,7 +221,7 @@ fn decide(
             before: None,
         },
         content_timestamp: None,
-        paths: &views,
+        paths: deciding.paths,
         truncated: false,
         order: Order::Coherent,
         signature_timestamp: false,
@@ -225,9 +229,9 @@ fn decide(
         claimed_signing_time: None,
         utc: None,
         changes: Changes::NotApplicable,
-        now: at(1_800_000_000),
+        now,
     };
-    let chain = deciding_chain(&facts, &requirements, memory).unwrap();
+    let chain = deciding.position;
     let value = Catalogue::VALUE;
     let own = past(value, named, target, paths, chain, catalogue, memory).unwrap();
     let token = Token {
@@ -260,12 +264,8 @@ fn an_algorithm_that_ended_after_the_signature_was_proven_does_not_refuse_it() {
     with_catalogue(|memory, [issuer, root, _], catalogue| {
         let every = catalogue.count();
         let decided = |named: &[Material], covered: usize| {
-            let clear = Status::NotRevoked {
-                basis: 0,
-                later: None,
-            };
             let chains = owned(memory, [one_chain(memory, issuer, root, (0, None))]);
-            let paths = paths(chains, issuer, clear);
+            let paths = paths(chains, issuer);
             let ended = Some(at(1_795_000_000));
             let (now, last) = decide(memory, catalogue, issuer, &paths, ended, (named, covered));
             assert_eq!(now, refused);
@@ -290,12 +290,54 @@ fn a_decision_on_no_past_chain_keeps_the_status_data_of_the_signer() {
             ..one_chain(memory, issuer, root, (1, None))
         };
         let chains = owned(memory, [lost, one_chain(memory, issuer, root, (0, None))]);
-        let paths = paths(chains, issuer, Status::NoEvidence);
+        let paths = paths(chains, issuer);
         for deciding in [None, Some(0), Some(1)] {
             let value = Catalogue::VALUE;
             let own = past(value, &VALUE, issuer, &paths, deciding, catalogue, memory).unwrap();
             assert_eq!(own.own().len(), 1, "{deciding:?}");
         }
+    });
+}
+
+#[test]
+fn the_signer_has_the_status_of_the_chain_that_was_decided_on() {
+    // §5.2.6.4 step 4 checks the signer's revocation within one prospective
+    // chain, so what a chain establishes says nothing on another, whichever
+    // was found first.
+    use Status::{HeldOrRevoked, NoEvidence, Unknown};
+    let clear = Status::NotRevoked {
+        basis: 0,
+        later: None,
+    };
+    let failed = SubIndication::CertificateChainGeneralFailure;
+    let untrusted = SubIndication::NoCertificateChainFoundNoPoe;
+    let held = SubIndication::Custom(Custom::RevocationHeldOrRevoked);
+    with_catalogue(|memory, [issuer, root, _], catalogue| {
+        let decided = |chains: [(usize, Status); 2]| {
+            let chains = chains.map(|(anchor, signer_status)| {
+                let mut chain = one_chain(memory, issuer, root, (0, None));
+                chain.route.anchor = anchor;
+                chain.signer_status = signer_status;
+                chain
+            });
+            let paths = paths(owned(memory, chains), issuer);
+            let every = (&VALUE[..], catalogue.count());
+            decide(memory, catalogue, issuer, &paths, None, every).0
+        };
+        // One chain has no usable status, and another has a good one.
+        for silent in [NoEvidence, Unknown { basis: 0 }] {
+            assert_eq!(decided([(0, silent), (0, clear)]), Decision::Passed);
+            assert_eq!(decided([(0, clear), (0, silent)]), Decision::Passed);
+        }
+        // The good status is that of a chain to an anchor not recognized. The
+        // finding is that of the last chain tried.
+        let finding = Decision::Finding;
+        assert_eq!(decided([(1, clear), (0, NoEvidence)]), finding(failed));
+        assert_eq!(decided([(0, NoEvidence), (1, clear)]), finding(untrusted));
+        // A signer that is not good on a chain that holds is not looked for on
+        // another.
+        let negative = HeldOrRevoked { basis: 0 };
+        assert_eq!(decided([(0, negative), (0, clear)]), finding(held));
     });
 }
 
@@ -321,10 +363,11 @@ fn a_stale_status_is_checked_again_on_the_chain_that_was_decided_on() {
                     source: 0,
                     of_signer,
                 }),
+                signer_status: Status::NotFresh { basis: 0 },
                 ..one_chain(memory, issuer, root, (0, stale))
             };
             let chains = owned(memory, [refused, chain]);
-            let paths = paths(chains, issuer, Status::NotFresh { basis: 0 });
+            let paths = paths(chains, issuer);
             let every = (&VALUE[..], catalogue.count());
             let (now, last) = decide(memory, catalogue, issuer, &paths, None, every);
             assert_eq!(now, later);

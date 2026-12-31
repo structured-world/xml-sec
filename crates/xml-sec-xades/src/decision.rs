@@ -8,6 +8,7 @@
 mod algorithms;
 mod catalogue;
 mod chains;
+mod deciding;
 mod long_term;
 mod material;
 mod reading;
@@ -25,7 +26,7 @@ use crate::{
 };
 use catalogue::{Catalogue, Distinct, Placed, distinct};
 use chains::{Evidence, PathFacts, path_facts};
-use long_term::{LongTerm, deciding_chain, past};
+use long_term::{LongTerm, past};
 use material::{reference_state, signature_materials, signed_objects, value_state};
 use reading::{Signed, Sources, Timestamps, Values, declares_signed_properties, leave_out};
 use signer::Candidates;
@@ -224,7 +225,8 @@ impl<'a> SignatureDecision<'a> {
         self.signer.map(Certificate::as_bytes)
     }
 
-    /// The signing certificate's own revocation status.
+    /// The signing certificate's own revocation status, by the sources the
+    /// chain decided on authorizes: another chain may read it differently.
     #[must_use]
     pub fn signer_status(&self) -> Option<Status> {
         self.signer_status
@@ -438,11 +440,17 @@ pub fn decide<W: Work, R>(
         let readable = Document::without(session, withheld.elements);
         let access = Access::new(&readable, readable.snapshot(), work);
         if let Some(signed) = Signed::read(session, &access, signature)? {
-            let mut already_known = memory.vector().into_owned();
-            let timestamps = signed.timestamps(session, &access, &mut already_known)?;
+            // Which names are read depends on what is left, so what is not
+            // read is found anew too.
+            let mut unsupported = memory.vector().into_owned();
+            let timestamps = signed.timestamps(session, &access, &mut unsupported)?;
             let rest = Unread {
                 cause: unread.as_ref(),
                 timestamps: &withheld.roles,
+            };
+            let scope = Scope {
+                unsupported: &unsupported,
+                ..scope
             };
             return scope.decide_over(&timestamps, profile, rest, &mut visitor)?;
         }
@@ -960,10 +968,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     ) -> Result<R, ValidationError> {
         let memory = evidence.memory;
         let conditions = self.conditions;
-        let claimed_time = match self.signed {
-            Some(own) => signer::claimed_time(self.document, own, self.access)?,
-            None => None,
-        };
+        let claimed_time = self.claimed_time()?;
         let mut found = SignatureDecision {
             decision: Decision::Finding(SubIndication::NoSigningCertificateFound),
             stage: None,
@@ -994,6 +999,10 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         let paths = path_facts(self.session, signer, evidence)
             .map_err(|error| ValidationError::Status(Box::new(error)))?;
         let views = paths.views(conditions.anchors, memory)?;
+        let crypto = conditions.requirements.crypto;
+        let deciding = paths
+            .deciding(&views, crypto, conditions.now, memory)
+            .map_err(Error::from)?;
         let method = self.signature_method()?;
         let materials = signature_materials(
             method,
@@ -1007,7 +1016,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         let facts = Facts {
             format: Format::Conformant,
             context: Context::Ready,
-            signer: Some(paths.signer),
+            signer: Some(deciding.signer),
             references: &references,
             value: value_state(&self.result.status),
             materials: &materials,
@@ -1018,10 +1027,10 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
                 before: None,
             },
             content_timestamp: stamps.content,
-            paths: &views,
+            paths: deciding.paths,
             truncated: paths.truncated,
             order: Order::Coherent,
-            signature_timestamp: stamps.has_signature_timestamp(),
+            signature_timestamp: stamps.has_signature_timestamp(unread.timestamps),
             signature_timestamps: &stamps.signature,
             claimed_signing_time: claimed_time,
             utc: Some(conditions.utc),
@@ -1030,8 +1039,8 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         };
         let proven = provable(&materials, &conditions.requirements, conditions.now);
         let value = Catalogue::VALUE;
-        let chain = deciding_chain(&facts, &conditions.requirements, memory)?;
-        let own = past(value, proven, signer, &paths, chain, catalogue, memory)?;
+        let position = deciding.position;
+        let own = past(value, proven, signer, &paths, position, catalogue, memory)?;
         let report = LongTerm {
             requirements: &conditions.requirements,
             anchors: conditions.anchors,
@@ -1054,13 +1063,21 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         let chains = paths.decisions(memory)?;
         found.decision = report.decision;
         found.stage = Some(report.stage);
-        found.current = Some(report.current);
+        found.current = Some(deciding.placed(report.current));
         found.best_signature_time = Some(report.best_signature_time);
-        found.signer_status = Some(paths.signer.revocation);
+        found.signer_status = Some(deciding.signer.revocation);
         found.chains = &chains;
         found.tokens = &stamps.decisions;
         found.truncated |= paths.truncated;
         Ok(visitor(&found))
+    }
+
+    /// The signing time the signed properties claim.
+    fn claimed_time(&self) -> Result<Option<Instant>, ValidationError> {
+        match self.signed {
+            Some(own) => signer::claimed_time(self.document, own, self.access),
+            None => Ok(None),
+        }
     }
 
     /// The elements the signature carries, beside what was found of its

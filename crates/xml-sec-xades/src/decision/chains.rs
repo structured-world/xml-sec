@@ -13,7 +13,7 @@ use structured_ltv::pki::status::{
 };
 use structured_ltv::pki::{CheckedPath, CrlAuthority};
 use structured_ltv::validation::long_term::{Validity, ValidityModel};
-use structured_ltv::validation::{Chain, Material, RevocationIssuer, RevocationRetry, Signer};
+use structured_ltv::validation::{Chain, Material, RevocationIssuer, RevocationRetry};
 use structured_pkix::crl::{CertificateList, Reason};
 use structured_pkix::ocsp::BasicResponse;
 use structured_pkix::path::{
@@ -133,6 +133,11 @@ pub(super) struct ChainFacts<'d> {
     pub(super) chain: Chain,
     pub(super) rejection: Option<ChainRejection>,
     pub(super) route: Route<'d>,
+    /// The signer's own status by the sources this chain authorizes.
+    pub(super) signer_status: Status,
+    /// Support for the signer's non-revocation once it expired.
+    pub(super) expiry_evidence: ExpiryEvidence,
+    /// The status of each CA member.
     pub(super) statuses: OwnedVec<Status>,
     pub(super) materials: OwnedVec<Material>,
     pub(super) issuers: OwnedVec<RevocationIssuer>,
@@ -151,6 +156,8 @@ impl<'d> ChainFacts<'d> {
             chain,
             rejection,
             route,
+            signer_status: Status::NoEvidence,
+            expiry_evidence: ExpiryEvidence::Unestablished,
             statuses: memory.vector().into_owned(),
             materials: memory.vector().into_owned(),
             issuers: memory.vector().into_owned(),
@@ -163,9 +170,8 @@ impl<'d> ChainFacts<'d> {
 /// Every prospective chain of one signer, in the order they were found.
 pub(super) struct PathFacts<'d> {
     pub(super) chains: OwnedVec<ChainFacts<'d>>,
-    /// The signer's validity, with its status as the first accepted chain
-    /// reads it.
-    pub(super) signer: Signer,
+    /// The signer's validity period.
+    pub(super) validity: Validity,
     /// A bound of the policy stopped the search or a chain's check, so the
     /// chains are not all there could be.
     pub(super) truncated: bool,
@@ -238,19 +244,12 @@ pub(super) fn path_facts<'d, W: Work>(
     evidence: &Evidence<'d>,
 ) -> Result<PathFacts<'d>, StatusError> {
     let memory = evidence.memory;
-    let own = validity(signer);
     let mut facts = PathFacts {
         chains: memory.vector().into_owned(),
-        signer: Signer {
-            not_before: own.not_before,
-            not_after: own.not_after,
-            revocation: Status::NoEvidence,
-            expiry_evidence: ExpiryEvidence::Unestablished,
-        },
+        validity: validity(signer),
         truncated: false,
     };
     let mut chains = memory.vector();
-    let mut accepted = false;
     if let Some(anchor) = anchor_position(evidence, signer) {
         // RFC 5280 §6.1.1(d): an anchor is an input, not a path member, so it
         // has no revocation status. A policy that trusts it directly ends
@@ -265,17 +264,18 @@ pub(super) fn path_facts<'d, W: Work>(
         let mut route = Route::new(&[], anchor, evidence).map_err(Error::from)?;
         route.checked_at = Some(evidence.now);
         chains
-            .try_push(ChainFacts::without_members(chain, None, route, memory))
+            .try_push(ChainFacts {
+                signer_status: Status::NotRevoked {
+                    basis: 0,
+                    later: None,
+                },
+                ..ChainFacts::without_members(chain, None, route, memory)
+            })
             .map_err(Error::from)?;
-        facts.signer.revocation = Status::NotRevoked {
-            basis: 0,
-            later: None,
-        };
         if direct {
             facts.chains = chains.into_owned();
             return Ok(facts);
         }
-        accepted = true;
     }
     let bounds = session.certificate_path_bounds();
     let bounds = Bounds {
@@ -304,18 +304,11 @@ pub(super) fn path_facts<'d, W: Work>(
             continue;
         };
         let chain = candidate.certificates();
-        let outcome = chain_facts(session, signer, chain, anchor, evidence)?;
-        if let Some(ChainRejection::Path(PathFailure::Incomplete(_))) = outcome.facts.rejection {
+        let found = chain_facts(session, signer, chain, anchor, evidence)?;
+        if let Some(ChainRejection::Path(PathFailure::Incomplete(_))) = found.rejection {
             facts.truncated = true;
         }
-        // The signer's status is the one the first accepted chain gives; a
-        // rejected chain neither supplies it nor hides a later one.
-        if !accepted && outcome.facts.chain == Chain::Valid {
-            facts.signer.revocation = outcome.signer;
-            facts.signer.expiry_evidence = outcome.expiry;
-            accepted = true;
-        }
-        chains.try_push(outcome.facts).map_err(Error::from)?;
+        chains.try_push(found).map_err(Error::from)?;
     }
     facts.chains = chains.into_owned();
     Ok(facts)
@@ -328,27 +321,18 @@ fn anchor_position(evidence: &Evidence<'_>, certificate: &Certificate<'_>) -> Op
         .position(|anchor| anchor.as_bytes() == certificate.as_bytes())
 }
 
-/// One chain, and the signer's status as it reads it.
-struct ChainOutcome<'d> {
-    facts: ChainFacts<'d>,
-    signer: Status,
-    expiry: ExpiryEvidence,
-}
-
 fn chain_facts<'d, W: Work>(
     session: &VerifiedSession<'_, '_, '_, W>,
     signer: &'d Certificate<'d>,
     chain: &[&'d Certificate<'d>],
     position: usize,
     evidence: &Evidence<'d>,
-) -> Result<ChainOutcome<'d>, StatusError> {
+) -> Result<ChainFacts<'d>, StatusError> {
     let (now, memory) = (evidence.now, evidence.memory);
     let anchor = &evidence.anchors[position];
     let mut route = Route::new(chain, position, evidence).map_err(Error::from)?;
-    let rejected = |reason, route| ChainOutcome {
-        facts: ChainFacts::without_members(Chain::GeneralFailure, Some(reason), route, memory),
-        signer: Status::NoEvidence,
-        expiry: ExpiryEvidence::Unestablished,
+    let rejected = |reason, route| {
+        ChainFacts::without_members(Chain::GeneralFailure, Some(reason), route, memory)
     };
     // Checked where the chain is valid, as close to `now` as that allows:
     // §5.2.6.4 step 4 leaves the signer's own validity to step 7, the CA
@@ -403,26 +387,24 @@ fn chain_facts<'d, W: Work>(
             })
             .map_err(Error::from)?;
     }
-    Ok(ChainOutcome {
-        facts: ChainFacts {
-            chain: if authorities_valid {
-                Chain::Valid
-            } else {
-                Chain::GeneralFailure
-            },
-            rejection: (!authorities_valid).then_some(ChainRejection::AuthorityOutsideValidity),
-            route,
-            statuses: statuses.into_owned(),
-            materials: materials.into_owned(),
-            issuers: issuers.into_owned(),
-            retry,
-            history: Some(History {
-                validity: valid,
-                members: members.into_owned(),
-            }),
+    Ok(ChainFacts {
+        chain: if authorities_valid {
+            Chain::Valid
+        } else {
+            Chain::GeneralFailure
         },
-        signer: own,
-        expiry,
+        rejection: (!authorities_valid).then_some(ChainRejection::AuthorityOutsideValidity),
+        route,
+        signer_status: own,
+        expiry_evidence: expiry,
+        statuses: statuses.into_owned(),
+        materials: materials.into_owned(),
+        issuers: issuers.into_owned(),
+        retry,
+        history: Some(History {
+            validity: valid,
+            members: members.into_owned(),
+        }),
     })
 }
 

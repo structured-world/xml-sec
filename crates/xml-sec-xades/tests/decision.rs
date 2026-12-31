@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
 use structured_ltv::pki::status::Status;
@@ -544,6 +545,31 @@ fn an_unreadable_token_is_reported_beside_the_decision() {
 }
 
 #[test]
+fn an_unreadable_signature_timestamp_is_still_held_to_the_delay() {
+    // §5.5.4 step 5 applies to a signature that has a signature timestamp. One
+    // that does not read proves no time, and its absence cannot be claimed.
+    let anchors = [recognized(ROOT)];
+    let open = "<xades:EncapsulatedTimeStamp>";
+    let start = B_LT.find(open).expect("a token") + open.len();
+    let xml = format!("{}AAAA{}", &B_LT[..start], &B_LT[start + 4..]);
+    let under = |timestamp_delay| {
+        Case {
+            requirements: Requirements {
+                timestamp_delay,
+                ..REQUIREMENTS
+            },
+            ..Case::new(&xml, &anchors)
+        }
+        .run(|found| (found.decision(), found.best_signature_time()))
+        .expect("the decision completes")
+    };
+    let late = Decision::Finding(SubIndication::SigConstraintsFailure);
+    let now = Some(instant(AT));
+    assert_eq!(under(None), (Decision::Passed, now));
+    assert_eq!(under(Some(Duration::ZERO)), (late, now));
+}
+
+#[test]
 fn an_embedded_value_that_does_not_read_costs_only_itself() {
     // One CRL or OCSP answer is no longer DER: the others keep their places,
     // and what the lost one alone answered is open.
@@ -759,6 +785,48 @@ fn extended_with(names: &[&str]) -> String {
         })
         .collect();
     [&B_T[..end], &added, &B_T[end..]].concat()
+}
+
+#[test]
+fn a_timestamp_read_without_an_unreadable_one_has_one_state() {
+    // Without the V2 property, whose token is no DER, only the original name
+    // is left. Its token is then checked, so it is not unsupported as well.
+    let xml = extended_with(&[
+        "xades:SigAndRefsTimeStamp",
+        "v141:SigAndRefsTimeStampV2 xmlns:v141=\"http://uri.etsi.org/01903/v1.4.1#\"",
+    ]);
+    let open = "<xades:EncapsulatedTimeStamp>";
+    let start = xml.rfind(open).expect("the V2 token") + open.len();
+    let xml = format!("{}AAAA{}", &xml[..start], &xml[start + 4..]);
+    let anchors = [recognized(ROOT)];
+    let found = |syntax| {
+        Case {
+            syntax,
+            ..Case::new(&xml, &anchors)
+        }
+        .run(|found| {
+            let tokens = found.tokens().iter().map(TokenDecision::role);
+            (
+                tokens.collect::<Vec<_>>(),
+                found.unread_timestamps().to_vec(),
+                found.unsupported_timestamps().len(),
+            )
+        })
+        .expect("the decision completes")
+    };
+    let (signature, references) = (
+        TimestampRole::Signature,
+        TimestampRole::SignatureAndReferences,
+    );
+    assert_eq!(
+        found(XadesSyntax::WithHistoricalVocabularies),
+        (vec![signature, references], vec![references], 0)
+    );
+    // Where the policy does not admit the original name it stays unsupported.
+    assert_eq!(
+        found(XadesSyntax::En319132),
+        (vec![signature], vec![references], 1)
+    );
 }
 
 #[test]

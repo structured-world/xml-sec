@@ -14,8 +14,13 @@ use crate::{Coverage, Covered, Error, Object, ObjectState};
 /// 319 132-1 V1.3.1 §4.4.2).
 const SIGNED_PROPERTIES: &str = "http://uri.etsi.org/01903#SignedProperties";
 
-/// How the namespace of every `XAdES` version begins.
-const XADES_NAMESPACES: &str = "http://uri.etsi.org/01903/v";
+/// The vocabularies that define signed properties: those of ETSI TS 101 903
+/// V1.1.1 and V1.2.2, and the one EN 319 132-1 V1.3.1 §4.2 keeps.
+const XADES_NAMESPACES: [&str; 3] = [
+    "http://uri.etsi.org/01903/v1.1.1#",
+    "http://uri.etsi.org/01903/v1.2.2#",
+    "http://uri.etsi.org/01903/v1.3.2#",
+];
 
 /// Every object `signature` refers to but its own properties, in the order of
 /// its references and those of the manifests the policy processes.
@@ -73,7 +78,7 @@ fn is_own_properties<W: Work>(
                     element.tag_name().name() == name && element.tag_name().namespace() == namespace
                 })
             };
-            namespace.is_some_and(|uri| uri.starts_with(XADES_NAMESPACES))
+            namespace.is_some_and(|uri| XADES_NAMESPACES.contains(&uri))
                 && held("SignedProperties", namespace)
                 && held("QualifyingProperties", namespace)
                 && held("Object", owner.tag_name().namespace())

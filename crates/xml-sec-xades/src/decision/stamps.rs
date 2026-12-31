@@ -118,11 +118,11 @@ pub(super) struct Stamps {
 }
 
 impl Stamps {
-    /// Whether the signature has a timestamp over its value, valid or not.
-    pub(super) fn has_signature_timestamp(&self) -> bool {
-        self.decisions
-            .iter()
-            .any(|token| token.role == TimestampRole::Signature)
+    /// Whether the signature has a timestamp over its value, valid or not,
+    /// among these or those of `unread`, whose tokens do not read.
+    pub(super) fn has_signature_timestamp(&self, unread: &[TimestampRole]) -> bool {
+        let mut roles = self.decisions.iter().map(|token| &token.role).chain(unread);
+        roles.any(|role| *role == TimestampRole::Signature)
     }
 }
 
@@ -217,14 +217,14 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
                         truncated |= paths.truncated;
                         let signer = self.check.tokens.readings()[ordinal].token().signer();
                         let materials = token_materials(signer, sound.signer, memory)?;
-                        let outcome = self.authority(&materials, &paths)?;
+                        let (outcome, deciding) = self.authority(&materials, &paths)?;
                         decision.current = Some(Decision::from(outcome));
                         past = Some(super::long_term::past(
                             Catalogue::token(ordinal),
                             &materials,
                             sound.signer,
                             &paths,
-                            outcome.path,
+                            deciding,
                             self.catalogue,
                             memory,
                         )?);
@@ -297,18 +297,22 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
 
     /// The basic validation of a sound token (§5.4 over §5.3.4): the X.509
     /// building block and the constraints on what its signature rests on
-    /// decide it.
+    /// decide it. Beside the outcome, the position of the chain it is of.
     fn authority(
         &self,
         materials: &[Material],
         paths: &PathFacts<'_>,
-    ) -> Result<Outcome, ValidationError> {
+    ) -> Result<(Outcome, Option<usize>), ValidationError> {
         let memory = self.evidence.memory;
         let views = paths.views(self.conditions.anchors, memory)?;
+        let crypto = self.conditions.requirements.crypto;
+        let deciding = paths
+            .deciding(&views, crypto, self.evidence.now, memory)
+            .map_err(Error::from)?;
         let facts = Facts {
             format: Format::Conformant,
             context: Context::Ready,
-            signer: Some(paths.signer),
+            signer: Some(deciding.signer),
             references: &[],
             value: Value::Verified,
             materials,
@@ -319,7 +323,7 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
                 before: None,
             },
             content_timestamp: None,
-            paths: &views,
+            paths: deciding.paths,
             truncated: paths.truncated,
             order: Order::Coherent,
             signature_timestamp: false,
@@ -334,8 +338,9 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
             elements: Elements::NONE,
             ..self.conditions.requirements
         };
-        structured_ltv::validation::validate(&facts, &requirements, memory)
-            .map_err(|cause| Error::from(cause).into())
+        let outcome = structured_ltv::validation::validate(&facts, &requirements, memory)
+            .map_err(Error::from)?;
+        Ok((outcome, deciding.position))
     }
 
     fn imprint(&self, ordinal: usize) -> Result<Hash, ValidationError> {

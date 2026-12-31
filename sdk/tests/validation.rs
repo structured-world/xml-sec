@@ -327,14 +327,20 @@ fn application_data_inside_the_signature_is_not_its_properties() {
     // Named and placed as deep as the properties of the signature are. Only
     // `Object/QualifyingProperties` of one vocabulary holds properties.
     let kind = " Type=\"http://uri.etsi.org/01903#SignedProperties\"";
-    for (parent, hidden) in [
-        ("x:QualifyingProperties", true),
-        ("payload", false),
-        ("x:payload", false),
-        ("o:QualifyingProperties", false),
+    for (parent, version, hidden) in [
+        ("x:QualifyingProperties", "v1.3.2#", true),
+        ("x:QualifyingProperties", "v1.2.2#", true),
+        ("x:QualifyingProperties", "v1.1.1#", true),
+        // No such vocabulary, however its name begins, and one that has no
+        // signed properties.
+        ("x:QualifyingProperties", "vbogus", false),
+        ("x:QualifyingProperties", "v1.4.1#", false),
+        ("payload", "v1.3.2#", false),
+        ("x:payload", "v1.3.2#", false),
+        ("o:QualifyingProperties", "v1.3.2#", false),
     ] {
         let object = format!(
-            "<ds:Object><{parent} xmlns:x=\"http://uri.etsi.org/01903/v1.3.2#\" \
+            "<ds:Object><{parent} xmlns:x=\"http://uri.etsi.org/01903/{version}\" \
              xmlns:o=\"http://uri.etsi.org/01903/v1.2.2#\">\
              <x:SignedProperties Id=\"part\">data</x:SignedProperties></{parent}></ds:Object>"
         );
@@ -342,7 +348,8 @@ fn application_data_inside_the_signature_is_not_its_properties() {
         let report = report(document.as_bytes());
         let signature = only(&report);
         assert_eq!(signature.integrity(), Some(Integrity::Intact));
-        assert_eq!(signature.covered().is_empty(), hidden, "{parent}");
+        let case = format!("{parent} {version}");
+        assert_eq!(signature.covered().is_empty(), hidden, "{case}");
     }
 }
 

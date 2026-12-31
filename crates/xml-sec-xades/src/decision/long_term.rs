@@ -12,9 +12,7 @@ use structured_ltv::validation::long_term::{
     RetryCause, Revocation, RevocationCheck, RevocationData, Signature, Timestamp, Validity,
     ValidityModel,
 };
-use structured_ltv::validation::{
-    Chain, Facts, Hash, Material, Requirements, RevocationRetry, validate,
-};
+use structured_ltv::validation::{Chain, Facts, Hash, Material, Requirements, RevocationRetry};
 use structured_pkix::Certificate;
 use structured_pkix::temporal::Instant;
 
@@ -138,20 +136,6 @@ fn revoked_authority(chain: &ChainFacts<'_>) -> Option<Instant> {
         Status::Revoked { revoked, .. } => Some(revoked.at.instant()),
         _ => None,
     })
-}
-
-/// The position among the paths of `facts` of the chain the process decides on
-/// at the current time. Its past validation inputs are needed before the
-/// long-term process, which takes that decision itself, can say so.
-pub(super) fn deciding_chain(
-    facts: &Facts<'_>,
-    requirements: &Requirements<'_>,
-    memory: &Memory,
-) -> Result<Option<usize>, Error> {
-    if facts.paths.len() < 2 {
-        return Ok(Some(0));
-    }
-    Ok(validate(facts, requirements, memory)?.path)
 }
 
 /// The past validation inputs of the object `value`, which rests on
