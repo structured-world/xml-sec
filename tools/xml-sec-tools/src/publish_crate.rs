@@ -75,25 +75,32 @@ fn wait_for(
     Err(format!("{package} {version} is not visible on crates.io").into())
 }
 
+/// The published packages, each after the ones it depends on, with the text
+/// before the version in its release tag.
+const PUBLICATION_ORDER: [(&str, &str); 3] = [
+    (xslt_package::PACKAGE, "xml-sec-xslt-v"),
+    ("xml-sec", "v"),
+    ("xml-sec-xades", "xml-sec-xades-v"),
+];
+
 /// GitHub dispatches one event per tag, in no guaranteed order. Wait before
-/// obtaining the short-lived publishing token, never publish a sibling here:
-/// the core waits for the XSLT engine it depends on, the adapter for the core.
-fn prepare(run: &mut impl Run, tag: &str, wait: impl FnMut()) -> Result<&'static str, Failure> {
+/// obtaining the short-lived publishing token, never publish a sibling here.
+/// A package waits for every earlier one in turn: the release of the last
+/// dependency starts only once its own dependencies are visible, so the time
+/// allowed for it is counted from there.
+fn prepare(run: &mut impl Run, tag: &str, mut wait: impl FnMut()) -> Result<&'static str, Failure> {
     let metadata = workspace(run)?;
-    let engine =
-        version(&metadata, xslt_package::PACKAGE).ok_or("missing xml-sec-xslt manifest")?;
-    if tag.strip_prefix("xml-sec-xslt-v") == Some(engine.as_str()) {
-        return Ok(xslt_package::PACKAGE);
-    }
-    let core = version(&metadata, "xml-sec").ok_or("missing xml-sec manifest")?;
-    if tag.strip_prefix('v') == Some(core.as_str()) {
-        wait_for(run, xslt_package::PACKAGE, &engine, wait)?;
-        return Ok("xml-sec");
-    }
-    let adapter = version(&metadata, "xml-sec-xades").ok_or("missing xml-sec-xades manifest")?;
-    if tag.strip_prefix("xml-sec-xades-v") == Some(adapter.as_str()) {
-        wait_for(run, "xml-sec", &core, wait)?;
-        return Ok("xml-sec-xades");
+    let mut dependencies: Vec<(&str, String)> = Vec::with_capacity(PUBLICATION_ORDER.len());
+    for (package, prefix) in PUBLICATION_ORDER {
+        let version =
+            version(&metadata, package).ok_or_else(|| format!("missing {package} manifest"))?;
+        if tag.strip_prefix(prefix) == Some(version.as_str()) {
+            for (dependency, version) in &dependencies {
+                wait_for(run, dependency, version, &mut wait)?;
+            }
+            return Ok(package);
+        }
+        dependencies.push((package, version));
     }
     Err(format!("release tag {tag} does not match a package version").into())
 }

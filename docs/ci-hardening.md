@@ -103,7 +103,7 @@ publishes nothing: a release tagged `xml-sec-xslt-v<version>` does, with
 `publish-crate xml-sec-xslt`, which uploads a package staged the same way.
 
 The release of `xml-sec` waits until crates.io has its engine version, and the
-release of `xml-sec-xades` until it has the core's. After the core is published,
+release of `xml-sec-xades` until it has first the engine and then the core. After the core is published,
 the release job builds and runs the two applications from crates.io alone:
 
 ```sh
