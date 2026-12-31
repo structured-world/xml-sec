@@ -9,10 +9,11 @@ use std::sync::Arc;
 
 use structured_signature::xades::{Xades, XadesPolicy};
 use structured_signature::{
-    Baseline, Cancellation, Constraints, Coverage, Decision, Detached, Diagnostic, Error, Evidence,
-    Indication, Integrity, Level, Memory, MemoryAccount, MemoryError, Missing, Object, ObjectState,
-    PolicyProfile, Qualification, Report, RustCryptoProvider, SignatureReport, Stamped,
-    SubIndication, TimestampState, Trust, TrustAnchor, Utc, Validator,
+    AnchorRecognition, Baseline, Cancellation, Constraints, Coverage, Decision, Detached,
+    Diagnostic, Error, Evidence, Indication, Integrity, Level, Memory, MemoryAccount, MemoryError,
+    Missing, Object, ObjectState, PolicyProfile, Qualification, Report, RustCryptoProvider,
+    SignatureReport, Stamped, SubIndication, TimestampState, Trust, TrustAnchor, TrustRecognition,
+    Utc, Validator,
 };
 
 use xml_sec::policy::SigningPolicy;
@@ -326,19 +327,30 @@ fn an_object_that_only_claims_to_be_the_properties_is_stated() {
 fn application_data_inside_the_signature_is_not_its_properties() {
     // Named and placed as deep as the properties of the signature are. Only
     // `Object/QualifyingProperties` of one vocabulary holds properties.
-    let kind = " Type=\"http://uri.etsi.org/01903#SignedProperties\"";
-    for (parent, version, hidden) in [
-        ("x:QualifyingProperties", "v1.3.2#", true),
-        ("x:QualifyingProperties", "v1.2.2#", true),
-        ("x:QualifyingProperties", "v1.1.1#", true),
+    // The older vocabularies have a reference type of their own.
+    let any = "http://uri.etsi.org/01903#SignedProperties";
+    let v122 = "http://uri.etsi.org/01903/v1.2.2#SignedProperties";
+    let v111 = "http://uri.etsi.org/01903/v1.1.1#SignedProperties";
+    for (kind, parent, version, hidden) in [
+        (any, "x:QualifyingProperties", "v1.3.2#", true),
+        (v122, "x:QualifyingProperties", "v1.2.2#", true),
+        (v111, "x:QualifyingProperties", "v1.1.1#", true),
         // No such vocabulary, however its name begins, and one that has no
         // signed properties.
-        ("x:QualifyingProperties", "vbogus", false),
-        ("x:QualifyingProperties", "v1.4.1#", false),
-        ("payload", "v1.3.2#", false),
-        ("x:payload", "v1.3.2#", false),
-        ("o:QualifyingProperties", "v1.3.2#", false),
+        (any, "x:QualifyingProperties", "vbogus", false),
+        (any, "x:QualifyingProperties", "v1.4.1#", false),
+        (any, "payload", "v1.3.2#", false),
+        (any, "x:payload", "v1.3.2#", false),
+        (any, "o:QualifyingProperties", "v1.3.2#", false),
+        // No type of any vocabulary.
+        (
+            "urn:example:other",
+            "x:QualifyingProperties",
+            "v1.3.2#",
+            false,
+        ),
     ] {
+        let kind = &format!(" Type=\"{kind}\"");
         let object = format!(
             "<ds:Object><{parent} xmlns:x=\"http://uri.etsi.org/01903/{version}\" \
              xmlns:o=\"http://uri.etsi.org/01903/v1.2.2#\">\
@@ -351,6 +363,64 @@ fn application_data_inside_the_signature_is_not_its_properties() {
         let case = format!("{parent} {version}");
         assert_eq!(signature.covered().is_empty(), hidden, "{case}");
     }
+}
+
+#[test]
+fn an_unprocessed_manifest_entry_is_stated_whatever_it_claims() {
+    // The policy does not process the Manifest, so nothing is known of the
+    // target. The type is the document's own claim.
+    let kind = " Type=\"http://www.w3.org/2000/09/xmldsig#Manifest\"";
+    let entry = "<ds:Object><ds:Manifest Id=\"part\"><ds:Reference URI=\"#other\" \
+         Type=\"http://uri.etsi.org/01903#SignedProperties\">\
+         <ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\
+         <ds:DigestValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</ds:DigestValue>\
+         </ds:Reference></ds:Manifest></ds:Object>";
+    let document = plain_with_object("", kind, &carried_certificate(), entry);
+    let report = report(document.as_bytes());
+    let signature = only(&report);
+    assert_eq!(signature.integrity(), Some(Integrity::Intact));
+    let unchecked = signature
+        .covered()
+        .iter()
+        .find(|covered| covered.state == ObjectState::Unchecked)
+        .expect("the entry is stated");
+    assert!(matches!(&unchecked.object, Object::Part(name) if &**name == "other"));
+}
+
+#[test]
+fn the_level_is_that_of_the_chain_that_was_decided_on() {
+    // The signer's own certificate is an anchor too, and one that is not
+    // recognized: the path it makes alone is valid and comes first, and the
+    // signature is decided on the one to the root.
+    let text = str::from_utf8(B_LT).expect("the fixtures are UTF-8");
+    let (_, rest) = text.split_once("<ds:X509Certificate>").expect("a signer");
+    let (signer, _) = rest.split_once('<').expect("its end");
+    let root = TrustAnchor::always(ROOT.to_vec());
+    let refused = TrustAnchor {
+        recognition: AnchorRecognition {
+            current: TrustRecognition::NotRecognized,
+            over_interval: TrustRecognition::NotRecognized,
+        },
+        ..TrustAnchor::always(decoded(signer))
+    };
+    let level = |anchors: &[&TrustAnchor]| {
+        let utc = Utc::new(-2_208_988_800, 4_102_444_800, Vec::new()).expect("a period");
+        let anchors = anchors.iter().map(|anchor| (*anchor).clone());
+        let trust = Trust::new(anchors.collect(), utc);
+        let report = Validator::new(RustCryptoProvider, PolicyProfile::Xades, trust)
+            .expect("the profile")
+            .validate(B_LT)
+            .at(AT)
+            .execute(&ample())
+            .expect("the validation completes");
+        let signature = only(&report);
+        let chains = signature.chains();
+        assert!(chains.iter().all(|chain| chain.accepted));
+        (signature.decision(), chains.len(), signature.baseline())
+    };
+    let complete = Baseline::Achieved(Level::Lt);
+    assert_eq!(level(&[&root]), (Decision::Passed, 1, complete));
+    assert_eq!(level(&[&root, &refused]), (Decision::Passed, 2, complete));
 }
 
 #[test]

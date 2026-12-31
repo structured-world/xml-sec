@@ -186,18 +186,24 @@ fn a_timestamp_over_an_unreadable_one_is_left_out_with_it() {
         assert_eq!(archived.0, TimestampRole::Archive, "{profile:?}");
         assert_ne!(archived.1, TokenIntegrity::Intact, "{profile:?}");
 
-        let found = read(&broken);
-        assert!(found.unread, "{profile:?}");
-        assert_eq!(found.decision, Decision::Passed, "{profile:?}: {found:?}");
-        assert_eq!(
-            found.tokens,
-            [(
-                TimestampRole::Signature,
-                TokenIntegrity::Intact,
-                Some(Decision::Passed)
-            )],
-            "{profile:?}"
-        );
+        // Neither its token, nor any field of the property.
+        let tag = &stamp[..=stamp.find('>').expect("its tag ends")];
+        let close = &stamp[stamp.rfind("</").expect("its end tag")..];
+        let empty = [tag, close].concat();
+        for unreadable in [broken, empty] {
+            let found = read(&unreadable);
+            assert!(found.unread, "{profile:?}");
+            assert_eq!(found.decision, Decision::Passed, "{profile:?}: {found:?}");
+            assert_eq!(
+                found.tokens,
+                [(
+                    TimestampRole::Signature,
+                    TokenIntegrity::Intact,
+                    Some(Decision::Passed)
+                )],
+                "{profile:?}"
+            );
+        }
     }
 }
 

@@ -280,6 +280,36 @@ fn an_algorithm_that_ended_after_the_signature_was_proven_does_not_refuse_it() {
 }
 
 #[test]
+fn a_chain_that_is_no_candidate_in_the_past_leaves_the_others_provable() {
+    // §5.6.2.1 takes no chain to an anchor not recognized for the past, so
+    // that one of its keys was never long enough refuses nothing: only what
+    // a candidate rests on has to be proven (§5.6.2.4.4 step 4).
+    let short = Material {
+        hash: None,
+        scheme: Some(Scheme {
+            bits: 1024,
+            ..RSA_2048
+        }),
+    };
+    with_catalogue(|memory, [issuer, root, _], catalogue| {
+        let decided = |anchor| {
+            let mut other = one_chain(memory, issuer, root, (0, None));
+            other.route.anchor = anchor;
+            other.materials = owned(memory, [short]);
+            let chains = [other, one_chain(memory, issuer, root, (0, None))];
+            let paths = paths(owned(memory, chains), issuer);
+            let ended = Some(at(1_795_000_000));
+            let every = (&VALUE[..], catalogue.count());
+            decide(memory, catalogue, issuer, &paths, ended, every)
+        };
+        let refused = Decision::Finding(SubIndication::CryptoConstraintsFailureNoPoe);
+        assert_eq!(decided(1), (refused, Decision::Passed));
+        // One to a recognized anchor may be what the constraints refused.
+        assert_eq!(decided(0), (refused, refused));
+    });
+}
+
+#[test]
 fn a_decision_on_no_past_chain_keeps_the_status_data_of_the_signer() {
     // §5.6.2.4.4 step 1 asks for it whatever the current process ended on:
     // no chain at all, or one that was never valid and has no past.

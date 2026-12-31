@@ -551,22 +551,85 @@ fn an_unreadable_signature_timestamp_is_still_held_to_the_delay() {
     let anchors = [recognized(ROOT)];
     let open = "<xades:EncapsulatedTimeStamp>";
     let start = B_LT.find(open).expect("a token") + open.len();
-    let xml = format!("{}AAAA{}", &B_LT[..start], &B_LT[start + 4..]);
-    let under = |timestamp_delay| {
-        Case {
-            requirements: Requirements {
-                timestamp_delay,
-                ..REQUIREMENTS
-            },
-            ..Case::new(&xml, &anchors)
-        }
-        .run(|found| (found.decision(), found.best_signature_time()))
-        .expect("the decision completes")
+    // A token that is no DER, and a property without its fields.
+    let undecodable = format!("{}AAAA{}", &B_LT[..start], &B_LT[start + 4..]);
+    for xml in [undecodable, with_empty_timestamp(B_LT)] {
+        let under = |timestamp_delay| {
+            Case {
+                requirements: Requirements {
+                    timestamp_delay,
+                    ..REQUIREMENTS
+                },
+                ..Case::new(&xml, &anchors)
+            }
+            .run(|found| (found.decision(), found.best_signature_time()))
+            .expect("the decision completes")
+        };
+        let late = Decision::Finding(SubIndication::SigConstraintsFailure);
+        let now = Some(instant(AT));
+        assert_eq!(under(None), (Decision::Passed, now));
+        assert_eq!(under(Some(Duration::ZERO)), (late, now));
+    }
+}
+
+/// `xml` with an empty property in place of its signature timestamp.
+fn with_empty_timestamp(xml: &str) -> String {
+    let close = "</xades:SignatureTimeStamp>";
+    let start = xml.find("<xades:SignatureTimeStamp").expect("a timestamp");
+    let end = xml.find(close).expect("its end") + close.len();
+    let empty = "<xades:SignatureTimeStamp Id=\"ts\"/>";
+    [&xml[..start], empty, &xml[end..]].concat()
+}
+
+#[test]
+fn a_malformed_property_leaves_the_timestamps_beside_it() {
+    let anchors = [recognized(ROOT)];
+    let found = |xml: &str| {
+        Case::new(xml, &anchors)
+            .run(|found| {
+                let tokens = found.tokens().iter();
+                (
+                    tokens
+                        .map(|token| (token.role(), token.integrity()))
+                        .collect::<Vec<_>>(),
+                    found.unread_timestamps().to_vec(),
+                    found.unread().is_some(),
+                )
+            })
+            .expect("the decision completes")
     };
-    let late = Decision::Finding(SubIndication::SigConstraintsFailure);
-    let now = Some(instant(AT));
-    assert_eq!(under(None), (Decision::Passed, now));
-    assert_eq!(under(Some(Duration::ZERO)), (late, now));
+    let (signature, archive) = (TimestampRole::Signature, TimestampRole::Archive);
+    // The archive timestamp covers the signature timestamp as it was.
+    let changed = (archive, TokenIntegrity::ImprintMismatch);
+    let one = with_empty_timestamp(B_LTA);
+    assert_eq!(found(&one), (vec![changed], vec![signature], true));
+    // Several, each with a fault of its own.
+    let open = "<xades:UnsignedSignatureProperties>";
+    let added = "<xades:SignatureTimeStamp>text</xades:SignatureTimeStamp>\
+         <xades:SignatureTimeStamp><xades:Other/></xades:SignatureTimeStamp>";
+    let several = one.replacen(open, &format!("{open}{added}"), 1);
+    assert_eq!(found(&several), (vec![changed], vec![signature; 3], true));
+    // Neither is a timestamp lost to a property that is none.
+    let open = "<xades:CertificateValues>";
+    let values = B_LT.replacen(open, &format!("{open}<xades:Other/>"), 1);
+    let intact = (signature, TokenIntegrity::Intact);
+    assert_eq!(found(&values), (vec![intact], vec![], true));
+}
+
+#[test]
+fn timestamps_that_cannot_be_told_apart_are_still_there() {
+    // Two groups of unsigned properties: which one holds is not known, so no
+    // timestamp is read, and the signature is not one without any.
+    let anchors = [recognized(ROOT)];
+    let close = "</xades:UnsignedSignatureProperties>";
+    let group = "<xades:UnsignedSignatureProperties><xades:SignatureTimeStamp/>\
+         </xades:UnsignedSignatureProperties>";
+    let xml = B_LT.replacen(close, &format!("{close}{group}"), 1);
+    let (tokens, unread) = Case::new(&xml, &anchors)
+        .run(|found| (found.tokens().len(), found.unread_timestamps().to_vec()))
+        .expect("the decision completes");
+    assert_eq!(tokens, 0);
+    assert_eq!(unread, [TimestampRole::Signature; 2]);
 }
 
 #[test]

@@ -12,7 +12,7 @@ use crate::basic::ValidationError;
 use crate::fault::{is_reference_unusable, is_unreadable};
 use crate::level::Stamped;
 use crate::ts101903::{Ts101903Error, admits, ts101903_signature};
-use crate::{Document, Error};
+use crate::{Document, Error, Single};
 use alloc::boxed::Box;
 use core::convert::Infallible;
 use structured_asn1::memory::{Memory, OwnedVec, Work};
@@ -31,7 +31,7 @@ use structured_xades::certificate::{self, Agreement};
 use structured_xades::container::{self, ContainerError};
 use structured_xades::counter::Binding;
 use structured_xades::extended;
-use structured_xades::legacy::timestamp::HashDataUri;
+use structured_xades::legacy::timestamp::{HashDataStamp, HashDataUri};
 use structured_xades::legacy::{self, CertificateMatch, Profile, SignerCertificate, SignerError};
 use structured_xades::material::{self, Material, Value};
 use structured_xades::prepare;
@@ -40,7 +40,7 @@ use structured_xades::timestamp::{
     self, CoverageFor, Input, ReferenceSyntax, RequirementError, Role, TokenPipelineError,
     TokenProfile, TokenView, XADES_141,
 };
-use structured_xades::xml::{Access, Name, Xml as _};
+use structured_xades::xml::{Access, Name, Node, Xml as _};
 use structured_xades::{commitment, format, role};
 use xml_sec::document::{DocumentIdentity, NodeIdentity};
 use xml_sec::xmldsig::VerifiedSession;
@@ -296,11 +296,6 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
         Ok(elements)
     }
 
-    /// The namespace its properties are in.
-    pub(super) fn namespace(&self) -> &'static str {
-        self.bound().containers().syntax().namespace()
-    }
-
     /// The timestamp properties of the signature. Those over references whose
     /// names are not read are added to `unsupported`.
     pub(super) fn timestamps(
@@ -315,12 +310,7 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
                 let syntax = reference_syntax(access, bound, original, unsupported)?;
                 extended::prepare(access, bound, syntax)
                     .map(|properties| Timestamps::Current { bound, properties })
-                    .map_err(|error| {
-                        unprepared(match error {
-                            extended::Error::Property(error) => prepare::Error::Property(error),
-                            extended::Error::Timestamp(error) => prepare::Error::Timestamp(error),
-                        })
-                    })
+                    .map_err(unextended)
             }
             Self::Historical(prepared) => {
                 legacy::inventory(access, prepared, HashDataUri::Standard)
@@ -328,6 +318,121 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
                     .map_err(|error| historical(Ts101903Error::Inventory(error)))
             }
         }
+    }
+
+    /// The properties that keep [`Self::timestamps`] from reading any: the
+    /// shared readers stop at the first one, so each is looked at alone. A
+    /// fault of the containers themselves is found in none.
+    pub(super) fn malformed(
+        &self,
+        document: &Doc<'a, 'v, 's, 'i, W>,
+        memory: &Memory,
+    ) -> Result<Withheld, ValidationError> {
+        let session = document.session();
+        let (snapshot, work) = (document.snapshot(), session.execution());
+        let mut found = Withheld::nothing(memory);
+        match self {
+            Self::Current { bound, .. } => {
+                let groups = Groups::read(document, bound, memory)?;
+                if groups.repeated {
+                    return Ok(found);
+                }
+                let mut texts = memory.vector();
+                for (_, node, entry) in &groups.entries {
+                    if matches!(entry, Entry::Text) {
+                        texts.try_push(*node).map_err(Error::from)?;
+                    }
+                }
+                found
+                    .elements
+                    .try_extend_from_slice(&texts)
+                    .map_err(Error::from)?;
+                let mut texts = texts.into_owned();
+                sort_nodes(&mut texts, memory)?;
+                let elements = Document::without(session, texts);
+                let access = Access::new(&elements, snapshot, work);
+                let original = admits(session.xades_syntax(), Profile::PreEn);
+                let mut unsupported = memory.vector().into_owned();
+                let syntax = match reference_syntax(&access, bound, original, &mut unsupported) {
+                    Err(error) if is_unreadable(&error) => return Ok(found),
+                    syntax => syntax?,
+                };
+                let mut seen = [false; SINGLETONS.len()];
+                let mut alone = Document::new(session);
+                for (group, node, entry) in &groups.entries {
+                    let role = match entry {
+                        Entry::Text => continue,
+                        Entry::Singleton(name) if core::mem::replace(&mut seen[*name], true) => {
+                            found.add(*node, None)?;
+                            continue;
+                        }
+                        Entry::Singleton(_) | Entry::Other => None,
+                        Entry::Stamp(role) | Entry::Original(role) => Some(*role),
+                    };
+                    alone.single = Some(Single {
+                        groups: groups.nodes,
+                        group: *group,
+                        node: *node,
+                    });
+                    let access = Access::new(&alone, snapshot, work);
+                    let read = extended::prepare(&access, bound, syntax);
+                    found.unless_read(read.map_err(unextended), *node, role)?;
+                }
+            }
+            Self::Historical(prepared) => {
+                let access = Access::new(document, snapshot, work);
+                for (node, role) in stamps(prepared) {
+                    let read = match prepared.profile() {
+                        Profile::V111 => {
+                            HashDataStamp::read(&access, prepared, node, HashDataUri::Standard)
+                                .map(|_| ())
+                        }
+                        Profile::V122 => {
+                            legacy::timestamp::read(&access, prepared, node).map(|_| ())
+                        }
+                        Profile::PreEn => {
+                            legacy::timestamp::read_pre_en(&access, prepared, node).map(|_| ())
+                        }
+                    };
+                    let read = read.map_err(|error| {
+                        let error = legacy::ValidationError::Input(error);
+                        historical(Ts101903Error::Inventory(error))
+                    });
+                    found.unless_read(read, node, Some(role))?;
+                }
+            }
+        }
+        sort_nodes(&mut found.elements, memory)?;
+        Ok(found)
+    }
+
+    /// What each timestamp property stamps, whether it reads or not. Those in
+    /// names that are not read count where there are none `unsupported`.
+    pub(super) fn stamped(
+        &self,
+        document: &Doc<'a, 'v, 's, 'i, W>,
+        unsupported: &[NodeIdentity],
+        memory: &Memory,
+    ) -> Result<OwnedVec<Role>, ValidationError> {
+        let mut roles = memory.vector();
+        match self {
+            Self::Current { bound, .. } => {
+                for (.., entry) in &Groups::read(document, bound, memory)?.entries {
+                    match entry {
+                        Entry::Stamp(role) => roles.try_push(*role),
+                        Entry::Original(role) if unsupported.is_empty() => roles.try_push(*role),
+                        _ => Ok(()),
+                    }
+                    .map_err(Error::from)?;
+                }
+            }
+            Self::Historical(prepared) => {
+                for (_, role) in stamps(prepared) {
+                    roles.try_push(role).map_err(Error::from)?;
+                }
+            }
+        }
+        Ok(roles.into_owned())
     }
 
     /// The certificates and revocation data the signature's own unsigned
@@ -387,6 +492,161 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
         }
         Ok((found.sources, found.unread))
     }
+}
+
+/// What a timestamp property named `local` stamps.
+fn stamp_role(local: &str) -> Option<Role> {
+    Some(match local {
+        "AllDataObjectsTimeStamp" => Role::AllDataObjects,
+        "IndividualDataObjectsTimeStamp" => Role::IndividualDataObjects,
+        "SignatureTimeStamp" => Role::Signature,
+        "SigAndRefsTimeStamp" | "SigAndRefsTimeStampV2" => Role::SignatureAndReferences,
+        "RefsOnlyTimeStamp" | "RefsOnlyTimeStampV2" => Role::ReferencesOnly,
+        "ArchiveTimeStamp" => Role::Archive,
+        _ => return None,
+    })
+}
+
+/// The timestamp properties of a historical signature, in the order its
+/// inventory has them.
+fn stamps<X: structured_xades::xml::Xml>(
+    prepared: &legacy::Prepared<X>,
+) -> impl Iterator<Item = (X::Id, Role)> {
+    let properties = prepared.signed_objects().iter().chain(prepared.unsigned());
+    properties.filter_map(|property| Some((property.node, stamp_role(property.name)?)))
+}
+
+/// The unsigned properties a signature has at most one of (EN 319 132-1
+/// V1.3.1 annex C and ETSI TS 101 903 V1.4.2 §7.4).
+const SINGLETONS: [&str; 10] = [
+    "CompleteCertificateRefs",
+    "CompleteCertificateRefsV2",
+    "CompleteRevocationRefs",
+    "AttributeCertificateRefs",
+    "AttributeCertificateRefsV2",
+    "AttributeRevocationRefs",
+    "CertificateValues",
+    "RevocationValues",
+    "AttrAuthoritiesCertValues",
+    "AttributeRevocationValues",
+];
+
+/// What one child of a group of properties is, by its name alone.
+#[derive(Clone, Copy)]
+enum Entry {
+    Stamp(Role),
+    /// A timestamp over references in the names of ETSI TS 101 903 V1.4.2.
+    Original(Role),
+    /// The position of its name among [`SINGLETONS`].
+    Singleton(usize),
+    /// Character data, which a group does not have.
+    Text,
+    Other,
+}
+
+impl Entry {
+    /// None for what stands between properties.
+    fn of(node: Node<'_>, namespace: &str) -> Option<Self> {
+        let Name {
+            namespace: found,
+            local,
+        } = match node {
+            Node::Element(name) => name,
+            Node::Text(text) if text.bytes().all(|byte| b" \t\r\n".contains(&byte)) => return None,
+            Node::Text(_) => return Some(Self::Text),
+            Node::Other => return None,
+        };
+        let current = found == XADES_141;
+        if !current && found != namespace {
+            return Some(Self::Other);
+        }
+        if let Some(position) = SINGLETONS.iter().position(|name| *name == local) {
+            return Some(Self::Singleton(position));
+        }
+        Some(match stamp_role(local) {
+            Some(role @ (Role::SignatureAndReferences | Role::ReferencesOnly)) if !current => {
+                Self::Original(role)
+            }
+            Some(role) => Self::Stamp(role),
+            None => Self::Other,
+        })
+    }
+}
+
+/// The groups a signature's timestamp properties are in, with their children
+/// as the document has them.
+struct Groups {
+    /// The unsigned and the signed one.
+    nodes: [Option<NodeIdentity>; 2],
+    /// Whether there are two of one kind, so that which one holds is unknown.
+    repeated: bool,
+    /// Each child, after its group.
+    entries: OwnedVec<(NodeIdentity, NodeIdentity, Entry)>,
+}
+
+impl Groups {
+    fn read<W: Work>(
+        document: &Doc<'_, '_, '_, '_, W>,
+        bound: &Selected<Doc<'_, '_, '_, '_, W>>,
+        memory: &Memory,
+    ) -> Result<Self, ValidationError> {
+        let (snapshot, work) = (document.snapshot(), document.session().execution());
+        let layout = bound.containers();
+        let namespace = layout.syntax().namespace();
+        let mut entries = memory.vector();
+        let (mut nodes, mut repeated) = ([None; 2], false);
+        let parents = [
+            (layout.unsigned(), "UnsignedSignatureProperties"),
+            (Some(layout.signed()), "SignedDataObjectProperties"),
+        ];
+        for (kept, (parent, local)) in nodes.iter_mut().zip(parents) {
+            let Some(parent) = parent else { continue };
+            let mut next = document.first_child(snapshot, parent, work)?;
+            while let Some(group) = next {
+                next = document.next_sibling(snapshot, parent, group, work)?;
+                let is_group = document.inspect(
+                    snapshot,
+                    group,
+                    work,
+                    |node| matches!(node, Node::Element(name) if name == Name { namespace, local }),
+                )?;
+                if !is_group {
+                    continue;
+                }
+                repeated |= kept.replace(group).is_some();
+                let mut child = document.first_child(snapshot, group, work)?;
+                while let Some(node) = child {
+                    child = document.next_sibling(snapshot, group, node, work)?;
+                    let entry = document
+                        .inspect(snapshot, node, work, |node| Entry::of(node, namespace))?;
+                    if let Some(entry) = entry {
+                        entries
+                            .try_push((group, node, entry))
+                            .map_err(Error::from)?;
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            nodes,
+            repeated,
+            entries: entries.into_owned(),
+        })
+    }
+}
+
+fn unextended(error: extended::Error<Error, NodeIdentity>) -> ValidationError {
+    unprepared(match error {
+        extended::Error::Property(error) => prepare::Error::Property(error),
+        extended::Error::Timestamp(error) => prepare::Error::Timestamp(error),
+    })
+}
+
+fn sort_nodes(nodes: &mut OwnedVec<NodeIdentity>, memory: &Memory) -> Result<(), Error> {
+    sort(nodes, |one, other| {
+        memory.charge_work(1)?;
+        Ok(one.cmp(other))
+    })
 }
 
 /// The names the timestamps over references use in a signature whose signed
@@ -674,11 +934,43 @@ fn is_token_readable<W: Work>(
 
 /// What is passed over so that the other timestamps can be read.
 pub(super) struct Withheld {
-    /// The tokens that do not read, and each property left without a token or
-    /// without a known input, sorted.
+    /// The properties and tokens that do not read, and each property left
+    /// without a token or without a known input, sorted.
     pub(super) elements: OwnedVec<NodeIdentity>,
-    /// What each token passed over stamps, in the order of the format.
+    /// What each malformed timestamp property stamps, then what each token
+    /// passed over does.
     pub(super) roles: OwnedVec<Role>,
+}
+
+impl Withheld {
+    pub(super) fn nothing(memory: &Memory) -> Self {
+        Self {
+            elements: memory.vector().into_owned(),
+            roles: memory.vector().into_owned(),
+        }
+    }
+
+    fn add(&mut self, node: NodeIdentity, role: Option<Role>) -> Result<(), Error> {
+        self.elements.try_push(node)?;
+        if let Some(role) = role {
+            self.roles.try_push(role)?;
+        }
+        Ok(())
+    }
+
+    /// Add `node` where `read` says that the document has it malformed.
+    fn unless_read<T>(
+        &mut self,
+        read: Result<T, ValidationError>,
+        node: NodeIdentity,
+        role: Option<Role>,
+    ) -> Result<(), ValidationError> {
+        match read {
+            Ok(_) => Ok(()),
+            Err(error) if is_unreadable(&error) => Ok(self.add(node, role)?),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// The timestamp properties of one signature, in the vocabulary of its signed
@@ -701,20 +993,25 @@ impl<'a, 'v, 's, 'i, W: Work> Timestamps<'_, 'a, 'v, 's, 'i, W> {
     }
 
     /// The tokens that do not read: one of them keeps the shared pool from
-    /// opening for all. The properties are of the vocabulary `namespace`.
+    /// opening for all. They come after what `document` goes without already,
+    /// whose timestamps stamp `roles`. `signed` is as the document has it.
     pub(super) fn unreadable(
         &self,
+        signed: &Signed<'a, 'v, 's, 'i, W>,
         document: &Doc<'a, 'v, 's, 'i, W>,
-        namespace: &str,
         reader: &Reader<'_>,
         profile: TokenProfile,
-        memory: &Memory,
+        mut roles: OwnedVec<Role>,
     ) -> Result<Withheld, ValidationError> {
         let execution = document.session().execution();
+        let memory = execution.memory();
         let access = Access::new(document, document.snapshot(), execution);
+        let namespace = signed.bound().containers().syntax().namespace();
         let local = "XMLTimeStamp";
         let mut found = memory.vector().into_owned();
-        let mut roles = memory.vector().into_owned();
+        found
+            .try_extend_from_slice(&document.withheld)
+            .map_err(Error::from)?;
         // Whether no token of `property` is left. A `lost` property is passed
         // over whole, whichever of its tokens read.
         let mut read = |property, tokens: &[NodeIdentity], role, lost| {
@@ -751,16 +1048,22 @@ impl<'a, 'v, 's, 'i, W: Work> Timestamps<'_, 'a, 'v, 's, 'i, W> {
                 // and is passed over with it.
                 let collected = namespace != Profile::PreEn.namespace();
                 let (mut lost_signature, mut lost_later) = (false, false);
-                for stamp in inventory.entries() {
-                    let role = stamp.role();
+                let Signed::Historical(prepared) = signed else {
+                    return Err(Error::Changed.into());
+                };
+                let mut left = inventory.entries().iter();
+                for (node, role) in stamps(prepared) {
                     let depends = collected
                         && match role {
                             Role::SignatureAndReferences => lost_signature,
                             Role::Archive => lost_signature || lost_later,
                             _ => false,
                         };
-                    if !read(stamp.node(), stamp.tokens(), role, depends)? && !depends {
-                        continue;
+                    if document.withheld.binary_search(&node).is_err() {
+                        let stamp = left.next().ok_or(Error::Changed)?;
+                        if !read(node, stamp.tokens(), role, depends)? && !depends {
+                            continue;
+                        }
                     }
                     match role {
                         Role::Signature => lost_signature = true,
@@ -772,10 +1075,7 @@ impl<'a, 'v, 's, 'i, W: Work> Timestamps<'_, 'a, 'v, 's, 'i, W> {
                 }
             }
         }
-        sort(&mut found, |one, other| {
-            memory.charge_work(1)?;
-            Ok(one.cmp(other))
-        })?;
+        sort_nodes(&mut found, memory)?;
         Ok(Withheld {
             elements: found,
             roles,

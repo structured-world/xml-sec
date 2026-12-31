@@ -45,10 +45,9 @@ pub(super) struct Past {
     status_chain: usize,
     /// When a CA of the chain decided on was revoked.
     revoked_authority: Option<Instant>,
-    /// Each object an algorithm the constraints judge was used in: they all
-    /// have to be proven while it was reliable (§5.6.2.4.4 step 4). None where
-    /// the failure may be in what has no object.
-    affected: OwnedVec<CryptoObject>,
+    /// What the value itself rests on. None where the failure may be in what
+    /// has no object.
+    of_value: OwnedVec<CryptoObject>,
     /// When the signer's own status is worth asking again, and the source
     /// that says so.
     retry: Option<(RevocationRetry, Object)>,
@@ -171,22 +170,15 @@ pub(super) fn past(
             members: members(&history.members, &chain.materials, catalogue, memory)?,
         })?;
     }
-    let mut affected = memory.vector();
-    if !materials.is_empty() {
-        for material in materials {
-            affected.try_push(CryptoObject {
-                object: value,
-                material: *material,
-            })?;
-        }
-        // Which chain the constraints refused is not told, so each has to be
-        // proven.
-        for member in chains.iter().flat_map(|chain: &PastChain| &chain.members) {
-            affected.try_extend_from_slice(&member.crypto)?;
-        }
+    let mut of_value = memory.vector();
+    for material in materials {
+        of_value.try_push(CryptoObject {
+            object: value,
+            material: *material,
+        })?;
     }
     Ok(Past {
-        affected: affected.into_owned(),
+        of_value: of_value.into_owned(),
         value,
         validity: own,
         chains: chains.into_owned(),
@@ -263,7 +255,33 @@ impl LongTerm<'_> {
         Ok(candidates.into_owned())
     }
 
-    fn signature<'m>(&self, past: &'m Past, candidates: &'m [Candidate<'m>]) -> Signature<'m> {
+    /// Each object an algorithm the constraints judge was used in: they all
+    /// have to be proven while it was reliable (§5.6.2.4.4 step 4). Which
+    /// chain the constraints refused is not told, so each that is a candidate
+    /// has to be; one to an anchor not recognized for the past is none
+    /// (§5.6.2.1).
+    fn affected(&self, past: &Past) -> Result<OwnedVec<CryptoObject>, Error> {
+        let mut affected = self.memory.vector();
+        if past.of_value.is_empty() {
+            return Ok(affected.into_owned());
+        }
+        affected.try_extend_from_slice(&past.of_value)?;
+        for chain in &past.chains {
+            if self.anchors[chain.anchor].recognized_in_past {
+                for member in &chain.members {
+                    affected.try_extend_from_slice(&member.crypto)?;
+                }
+            }
+        }
+        Ok(affected.into_owned())
+    }
+
+    fn signature<'m>(
+        &self,
+        past: &'m Past,
+        candidates: &'m [Candidate<'m>],
+        affected: &'m [CryptoObject],
+    ) -> Signature<'m> {
         let retry = match past.retry {
             Some((RevocationRetry::Suspension { retry_at, .. }, _)) => {
                 RetryCause::Suspension { retry_at }
@@ -285,7 +303,7 @@ impl LongTerm<'_> {
             model: self.model,
             revoked_ca_at: past.revoked_authority,
             revocations: past.own(),
-            affected_crypto: &past.affected,
+            affected_crypto: affected,
             retry,
         }
     }
@@ -315,14 +333,16 @@ impl LongTerm<'_> {
         let mut candidates = memory.vector();
         for past in &pasts {
             candidates.try_push(match past {
-                Some((past, members)) => Some((*past, self.candidates(past, members)?)),
+                Some((past, members)) => {
+                    Some((*past, self.candidates(past, members)?, self.affected(past)?))
+                }
                 None => None,
             })?;
         }
         let signature = |index: usize| {
             candidates[index]
                 .as_ref()
-                .map(|(past, candidates)| self.signature(past, candidates))
+                .map(|(past, candidates, affected)| self.signature(past, candidates, affected))
         };
         let mut timestamps = memory.vector();
         for (index, token) in tokens.iter().enumerate() {

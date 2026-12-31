@@ -14,7 +14,8 @@ use crate::{
     Baseline, Chain, Covered, Decision, Diagnostic, Error, Stamped, Timestamp, TimestampState,
 };
 
-/// The accepted path among the chains of one signature.
+/// The path among the chains of one signature its level is judged on: the one
+/// it was decided on, or the first accepted where that one is not.
 #[derive(Clone, Copy)]
 pub(crate) struct Accepted {
     pub(crate) signature: NodeIdentity,
@@ -72,10 +73,14 @@ pub(crate) fn decided(
     found: &SignatureDecision<'_>,
     memory: &Memory,
 ) -> Result<Judged, MemoryError> {
-    let mut accepted = None;
+    // Another valid path may lack what a level asks of the path decided on.
+    let decided_on = found.current().and_then(|outcome| outcome.path);
+    let mut accepted: Option<Accepted> = None;
     let mut chains = memory.vector();
     for (position, chain) in found.chains().iter().enumerate() {
-        if let (None, None, Some(checked_at)) = (accepted, chain.rejection(), chain.checked_at()) {
+        if let (None, Some(checked_at)) = (chain.rejection(), chain.checked_at())
+            && (accepted.is_none() || decided_on == Some(position))
+        {
             accepted = Some(Accepted {
                 signature,
                 chain: position,

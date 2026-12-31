@@ -4,15 +4,20 @@ use structured_asn1::memory::{Memory, MemoryError, OwnedText, OwnedVec, Work};
 use xml_sec::document::NodeIdentity;
 use xml_sec::xmldsig::{
     AuthenticatedReference, CatalogueError, DsigStatus, FailureReason, ReferenceCoverage,
-    ReferenceLocation, ReferenceResult, VerifiedSession,
+    ReferenceLocation, ReferenceParent, ReferenceResult, VerifiedSession,
 };
 
 use super::validate::incomplete;
 use crate::{Coverage, Covered, Error, Object, ObjectState};
 
-/// The `Type` of the reference to the signature's own properties (ETSI EN
-/// 319 132-1 V1.3.1 §4.4.2).
-const SIGNED_PROPERTIES: &str = "http://uri.etsi.org/01903#SignedProperties";
+/// The `Type` of the reference to the signature's own properties: that of ETSI
+/// EN 319 132-1 V1.3.1 §4.4.2, and those of ETSI TS 101 903 V1.1.1 and V1.2.2
+/// §6.3.1.
+const SIGNED_PROPERTIES: [&str; 3] = [
+    "http://uri.etsi.org/01903#SignedProperties",
+    "http://uri.etsi.org/01903/v1.1.1#SignedProperties",
+    "http://uri.etsi.org/01903/v1.2.2#SignedProperties",
+];
 
 /// The vocabularies that define signed properties: those of ETSI TS 101 903
 /// V1.1.1 and V1.2.2, and the one EN 319 132-1 V1.3.1 §4.2 keeps.
@@ -57,7 +62,8 @@ fn is_own_properties<W: Work>(
     signature: NodeIdentity,
     reference: &AuthenticatedReference<'_>,
 ) -> bool {
-    if reference.reference_type != Some(SIGNED_PROPERTIES) {
+    let kind = reference.reference_type;
+    if !kind.is_some_and(|kind| SIGNED_PROPERTIES.contains(&kind)) {
         return false;
     }
     let view = session.view();
@@ -85,7 +91,9 @@ fn is_own_properties<W: Work>(
                 && path.next() == Some(owner)
         }
         ReferenceLocation::Detached(_) => false,
-        ReferenceLocation::Unchecked => true,
+        // `SignedInfo` is what refers to the properties (EN 319 132-1 V1.3.1
+        // §4.4.2). A `Manifest` entry that was not processed stays reported.
+        ReferenceLocation::Unchecked => matches!(reference.parent, ReferenceParent::SignedInfo(_)),
     }
 }
 

@@ -76,6 +76,10 @@ impl<W: Work> Xml for Document<'_, '_, '_, '_, W> {
         execution: &Q,
     ) -> Result<Option<NodeIdentity>, Error> {
         self.check(snapshot)?;
+        if let Some(single) = self.single_in(parent) {
+            execution.charge_work(1)?;
+            return Ok((parent == single.group).then_some(single.node));
+        }
         match extension::first_child(self.session.view(), parent, execution)? {
             Some(child) if self.is_withheld(child, execution)? => {
                 self.next_sibling(snapshot, parent, child, execution)
@@ -92,6 +96,9 @@ impl<W: Work> Xml for Document<'_, '_, '_, '_, W> {
         execution: &Q,
     ) -> Result<Option<NodeIdentity>, Error> {
         self.check(snapshot)?;
+        if self.single_in(parent).is_some() {
+            return Ok(None);
+        }
         let mut last = node;
         loop {
             match extension::next_sibling(self.session.view(), parent, last, execution)? {

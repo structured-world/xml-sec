@@ -4,10 +4,12 @@
 use crate::Error;
 use crate::tokens::TokenIntegrity;
 use structured_asn1::Oid;
+use structured_asn1::digest::Resolution;
 use structured_asn1::memory::{Memory, OwnedVec};
 use structured_cms::signer::SignerInfo;
 use structured_cms::timestamp::{HashAlgorithmReading, TokenInfo};
 use structured_ltv::validation::{Family, Hash, Material, Reference, Scheme, SubIndication, Value};
+use structured_pkix::algorithm::{AlgorithmIdentifier, digest, signature};
 use structured_pkix::key::{dsa, ec, rsa};
 use structured_pkix::oid;
 use structured_pkix::path::EffectiveKey;
@@ -146,11 +148,67 @@ fn named_hash(oid: Oid<'_>) -> Hash {
         .map_or(Hash::Other, |(.., hash)| *hash)
 }
 
-/// What the signature of a timestamp token rests on: the hash its signer
+/// The hash of the shared vocabulary for one of PKIX.
+fn pkix_hash(digest: digest::Algorithm) -> Hash {
+    use digest::Algorithm as D;
+    match digest {
+        D::Sha1 => Hash::Sha1,
+        D::Sha224 => Hash::Sha224,
+        D::Sha256 => Hash::Sha256,
+        D::Sha384 => Hash::Sha384,
+        D::Sha512 => Hash::Sha512,
+        D::Sha3_256 => Hash::Sha3_256,
+        D::Sha3_384 => Hash::Sha3_384,
+        D::Sha3_512 => Hash::Sha3_512,
+        _ => Hash::Other,
+    }
+}
+
+/// The hashes `method` names beside `digest`, the one of the message: RFC 5652
+/// §5.3 has the signer name that one twice, and does not have the two agree;
+/// the mask of RSA-PSS has a hash of its own (RFC 8017 §B.2.1).
+fn method_hashes(
+    method: AlgorithmIdentifier<'_>,
+    digest: Hash,
+    memory: &Memory,
+) -> Result<[Option<Hash>; 2], Error> {
+    let other = |hash| Some(pkix_hash(hash)).filter(|hash| *hash != digest);
+    let read = signature::with_algorithm(method, memory, |algorithm| match algorithm {
+        Some(
+            signature::Algorithm::RsaPkcs1v15(hash)
+            | signature::Algorithm::Dsa(hash)
+            | signature::Algorithm::Ecdsa(hash),
+        ) => Ok([other(hash), None]),
+        Some(signature::Algorithm::RsaPss(parameters)) => Ok(match parameters.profile(memory)? {
+            Resolution::Supported(profile) => [other(profile.hash()), other(profile.mask_hash())],
+            Resolution::Unsupported | Resolution::Malformed => [Some(Hash::Other), None],
+        }),
+        // Those verification knows beside the methods PKIX names.
+        None => Ok(match method.algorithm().as_bytes() {
+            // `sha1WithRSASignature` of the OIW, 1.3.14.3.2.29.
+            [0x2b, 0x0e, 0x03, 0x02, 0x1d] => [other(digest::Algorithm::Sha1), None],
+            // DSA with SHA-384 and SHA-512, `{ nistAlgorithms sigAlgs(3) }`.
+            [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x03] => {
+                [other(digest::Algorithm::Sha384), None]
+            }
+            [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x04] => {
+                [other(digest::Algorithm::Sha512), None]
+            }
+            // `rsaEncryption` names no hash (RFC 3370 §3.2).
+            _ => [None, None],
+        }),
+        // Pure `EdDSA`, and methods whose key no constraint admits.
+        Some(_) => Ok([None, None]),
+    });
+    let hashes = readable(read.and_then(|hashes| hashes))?;
+    Ok(hashes.unwrap_or([Some(Hash::Other), None]))
+}
+
+/// What the signature of a timestamp token rests on: the hashes its signer
 /// names (RFC 5652 §5.3) and the key of `authority`, in the family its method
 /// uses the key in.
 ///
-/// They are two materials, so that no suite is looked up for them: the suites
+/// They are separate materials, so that no suite is looked up for them: the suites
 /// of the constraints are the methods admitted for the signature itself, and
 /// the policy admits those of tokens and certificates by a list of its own,
 /// which the token's check has already applied.
@@ -158,18 +216,26 @@ pub(super) fn token_materials(
     signer: &SignerInfo<'_>,
     authority: &Certificate<'_>,
     memory: &Memory,
-) -> Result<[Material; 2], Error> {
-    let family = rsa_family(signer.signature_algorithm().algorithm());
-    Ok([
-        Material {
-            hash: Some(named_hash(signer.digest_algorithm().algorithm())),
+) -> Result<OwnedVec<Material>, Error> {
+    let method = signer.signature_algorithm();
+    let digest = named_hash(signer.digest_algorithm().algorithm());
+    let further = match method.identifier() {
+        Some(method) => method_hashes(method, digest, memory)?,
+        None => [Some(Hash::Other), None],
+    };
+    let mut materials = memory.vector();
+    for hash in [Some(digest)].into_iter().chain(further).flatten() {
+        materials.try_push(Material {
+            hash: Some(hash),
             scheme: None,
-        },
-        Material {
-            hash: None,
-            scheme: Some(scheme_of(authority, family, memory)?),
-        },
-    ])
+        })?;
+    }
+    let family = rsa_family(method.algorithm());
+    materials.try_push(Material {
+        hash: None,
+        scheme: Some(scheme_of(authority, family, memory)?),
+    })?;
+    Ok(materials.into_owned())
 }
 
 /// What the signature of `certificate` rests on (EN 319 102-1 V1.4.1 §5.2.6.4

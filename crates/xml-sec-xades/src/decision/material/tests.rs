@@ -8,10 +8,11 @@ use structured_ltv::validation::{
     Constraints, Elements, Family, Hash, HashRule, Material, Requirements,
 };
 use structured_pkix::Certificate;
+use structured_pkix::algorithm;
 use structured_pkix::temporal::Instant;
 
 use super::super::provable;
-use super::{SignatureMaterials, certificate_material, octet_bits};
+use super::{SignatureMaterials, certificate_material, method_hashes, octet_bits};
 
 /// Self-signed with RSASSA-PSS by a `rsaEncryption` key:
 /// `openssl req -x509 -newkey rsa:2048 -sigopt rsa_padding_mode:pss`.
@@ -34,6 +35,36 @@ fn a_certificate_is_judged_in_the_family_of_its_own_signature() {
         let material = certificate_material(certificate, issuer, &memory).unwrap();
         let scheme = material.scheme.unwrap();
         assert_eq!((scheme.family, scheme.bits), (family, 2048));
+    }
+}
+
+#[test]
+fn a_token_rests_on_every_hash_its_signer_names() {
+    // RFC 5652 §5.3 names the message's hash in `digestAlgorithm` and again in
+    // the method, and only some methods tie the two. RSA-PSS has one more for
+    // its mask, which is SHA-1 where the parameters leave it out (RFC 4055
+    // §3.1).
+    let memory = Memory::new(Arc::new(MemoryAccount::new(1 << 20, 1 << 24)));
+    let parser = Parser::der(memory.clone());
+    let [pss, pkcs1] = [PSS, PKCS1].map(|der| Certificate::read(&parser, der, 0).unwrap());
+    let [pss, pkcs1] = [&pss, &pkcs1].map(Certificate::signature_algorithm);
+    let default_mask = [
+        0x30, 0x1e, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a, 0x30, 0x11,
+        0xa0, 0x0f, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01,
+        0x05, 0x00,
+    ];
+    let mut reader = parser.read(&default_mask, 0).unwrap();
+    let element = reader.next_element().unwrap().unwrap();
+    let read = algorithm::read_inspection(&reader, &element, "signatureAlgorithm").unwrap();
+    let masked = read.identifier().unwrap();
+    for (method, digest, further) in [
+        (pkcs1, Hash::Sha256, [None, None]),
+        (pkcs1, Hash::Sha512, [Some(Hash::Sha256), None]),
+        (pss, Hash::Sha256, [None, None]),
+        (masked, Hash::Sha256, [None, Some(Hash::Sha1)]),
+    ] {
+        let found = method_hashes(method, digest, &memory).unwrap();
+        assert_eq!(found, further, "{digest:?}");
     }
 }
 

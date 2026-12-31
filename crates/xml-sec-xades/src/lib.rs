@@ -175,10 +175,22 @@ pub struct Document<'s, 'view, 'scope, 'inputs, W: Work> {
     session: &'s VerifiedSession<'view, 'scope, 'inputs, W>,
     /// Elements that navigation passes over, sorted.
     withheld: OwnedVec<NodeIdentity>,
+    /// The only property that navigation finds in its groups.
+    single: Option<Single>,
     /// The one change of the open transaction this generation was staged
     /// in, when it adds an evidence record this crate drafted.
     #[cfg(feature = "produce")]
     sealing: Option<evidence::Sealing>,
+}
+
+/// One property looked at alone.
+#[derive(Clone, Copy)]
+struct Single {
+    /// The elements that seem to have no other child than it.
+    groups: [Option<NodeIdentity>; 2],
+    /// The one of them that holds it.
+    group: NodeIdentity,
+    node: NodeIdentity,
 }
 
 impl<'s, 'view, 'scope, 'inputs, W: Work> Document<'s, 'view, 'scope, 'inputs, W> {
@@ -197,9 +209,16 @@ impl<'s, 'view, 'scope, 'inputs, W: Work> Document<'s, 'view, 'scope, 'inputs, W
         Self {
             session,
             withheld,
+            single: None,
             #[cfg(feature = "produce")]
             sealing: None,
         }
+    }
+
+    /// The property looked at alone, where `parent` is one of its groups.
+    fn single_in(&self, parent: NodeIdentity) -> Option<Single> {
+        self.single
+            .filter(|single| single.groups.contains(&Some(parent)))
     }
 
     fn is_withheld<Q: Work>(&self, node: NodeIdentity, work: &Q) -> Result<bool, MemoryError> {

@@ -30,7 +30,9 @@ use long_term::{LongTerm, past};
 use material::{
     SignatureMaterials, reference_state, signature_materials, signed_objects, value_state,
 };
-use reading::{Signed, Sources, Timestamps, Values, declares_signed_properties, leave_out};
+use reading::{
+    Signed, Sources, Timestamps, Values, Withheld, declares_signed_properties, leave_out,
+};
 use signer::Candidates;
 use stamps::{Stamps, TokenScope};
 use structured_asn1::memory::{Memory, OwnedVec, Work};
@@ -421,12 +423,19 @@ pub fn decide<W: Work, R>(
         stated: &stated,
         conditions,
     };
-    let mut visitor = Some(visitor);
-    if let (Some(signed), Some(timestamps)) = (&signed, &timestamps) {
-        let profile = match session.timestamp_token_encoding() {
-            TimestampTokenEncoding::Declared => TokenProfile::Etsi,
-            TimestampTokenEncoding::Ber => TokenProfile::Cms,
+    let Some(signed) = &signed else {
+        let none = Unread {
+            cause: unread.as_ref(),
+            timestamps: &[],
         };
+        return scope.decide(None, none, visitor);
+    };
+    let profile = match session.timestamp_token_encoding() {
+        TimestampTokenEncoding::Declared => TokenProfile::Etsi,
+        TimestampTokenEncoding::Ber => TokenProfile::Cms,
+    };
+    let mut visitor = Some(visitor);
+    if let Some(timestamps) = &timestamps {
         let all = Unread {
             cause: unread.as_ref(),
             timestamps: &[],
@@ -435,37 +444,8 @@ pub fn decide<W: Work, R>(
             Ok(decided) => return decided,
             Err(error) => leave_out(&mut unread, error)?,
         }
-        // One token that does not read says nothing of the others: they are
-        // read again without it.
-        let namespace = signed.namespace();
-        let withheld = timestamps.unreadable(&document, namespace, &reader, profile, memory)?;
-        let readable = Document::without(session, withheld.elements);
-        let access = Access::new(&readable, readable.snapshot(), work);
-        if let Some(signed) = Signed::read(session, &access, signature)? {
-            // Which names are read depends on what is left, so what is not
-            // read is found anew too.
-            let mut unsupported = memory.vector().into_owned();
-            let timestamps = signed.timestamps(session, &access, &mut unsupported)?;
-            let rest = Unread {
-                cause: unread.as_ref(),
-                timestamps: &withheld.roles,
-            };
-            let scope = Scope {
-                unsupported: &unsupported,
-                ..scope
-            };
-            return scope.decide_over(&timestamps, profile, rest, &mut visitor)?;
-        }
     }
-    let none = Unread {
-        cause: unread.as_ref(),
-        timestamps: &[],
-    };
-    match visitor {
-        Some(visitor) => scope.decide(None, none, visitor),
-        // A fault raised after the decision was handed out.
-        None => Err(unread.unwrap_or_else(|| Error::Changed.into())),
-    }
+    scope.decide_over_rest(signed, timestamps.as_ref(), profile, unread, visitor)
 }
 
 /// What of the unsigned and signed properties the decision goes without.
@@ -473,7 +453,7 @@ pub fn decide<W: Work, R>(
 struct Unread<'u> {
     /// The first cause.
     cause: Option<&'u ValidationError>,
-    /// What each timestamp token passed over stamps.
+    /// What each timestamp property or token passed over stamps.
     timestamps: &'u [TimestampRole],
 }
 
@@ -695,6 +675,90 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
                 Some(self.decide(Some(&pools), unread, visitor))
             })?;
         Ok(decided.unwrap_or_else(|| Err(Error::Changed.into())))
+    }
+
+    /// Decide over what is left without the properties and tokens that do not
+    /// read: one of them says nothing of the others, and keeps all from being
+    /// read together. `timestamps` are the properties, where they do read.
+    fn decide_over_rest<R, V: for<'d> FnOnce(&SignatureDecision<'d>) -> R>(
+        &self,
+        signed: &Signed<'a, 'v, 's, 'i, W>,
+        timestamps: Option<&Timestamps<'_, 'a, 'v, 's, 'i, W>>,
+        profile: TokenProfile,
+        mut unread: Option<ValidationError>,
+        mut visitor: Option<V>,
+    ) -> Result<R, ValidationError> {
+        let memory = self.parser.memory();
+        let withheld = if let Some(timestamps) = timestamps {
+            let none = memory.vector().into_owned();
+            timestamps.unreadable(signed, self.document, self.reader, profile, none)
+        } else {
+            let Withheld { elements, roles } = signed.malformed(self.document, memory)?;
+            self.without(signed, elements, |document, timestamps, _| {
+                timestamps.unreadable(signed, document, self.reader, profile, roles)
+            })
+            .and_then(|withheld| withheld)
+        };
+        let cause = match withheld {
+            Ok(Withheld { elements, roles }) => {
+                let decided = self.without(signed, elements, |_, timestamps, unsupported| {
+                    let rest = Unread {
+                        cause: unread.as_ref(),
+                        timestamps: &roles,
+                    };
+                    let scope = Scope {
+                        unsupported,
+                        ..*self
+                    };
+                    scope.decide_over(timestamps, profile, rest, &mut visitor)
+                });
+                match decided {
+                    Ok(decided) => return decided?,
+                    Err(error) => error,
+                }
+            }
+            Err(error) => error,
+        };
+        // Which of them do not read cannot be told, so none is known to.
+        leave_out(&mut unread, cause)?;
+        let roles = signed.stamped(self.document, self.unsupported, memory)?;
+        let none = Unread {
+            cause: unread.as_ref(),
+            timestamps: &roles,
+        };
+        let visitor = visitor.ok_or(Error::Changed)?;
+        self.decide(None, none, visitor)
+    }
+
+    /// Run `visitor` over the timestamp properties of `signed` as they read
+    /// without `elements`, and those then in names that are not read: which
+    /// names are depends on what is left. The outer error is that of reading
+    /// them.
+    fn without<R>(
+        &self,
+        signed: &Signed<'a, 'v, 's, 'i, W>,
+        elements: OwnedVec<NodeIdentity>,
+        visitor: impl FnOnce(
+            &Document<'a, 'v, 's, 'i, W>,
+            &Timestamps<'_, 'a, 'v, 's, 'i, W>,
+            &[NodeIdentity],
+        ) -> R,
+    ) -> Result<R, ValidationError> {
+        let session = self.document.session();
+        let document = Document::without(session, elements);
+        let access = Access::new(&document, document.snapshot(), session.execution());
+        // The historical readers list the properties with the signed ones.
+        let again = match signed {
+            Signed::Current { .. } => None,
+            Signed::Historical(_) => {
+                let again = Signed::read(session, &access, self.signature)?;
+                Some(again.ok_or(Error::Changed)?)
+            }
+        };
+        let signed = again.as_ref().unwrap_or(signed);
+        let mut unsupported = self.parser.memory().vector().into_owned();
+        let timestamps = signed.timestamps(session, &access, &mut unsupported)?;
+        Ok(visitor(&document, &timestamps, &unsupported))
     }
 
     /// The values named `local` in the `X509Data` of the signature's
