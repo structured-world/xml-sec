@@ -189,6 +189,9 @@ jobs:
       - name: Qualify the standalone XSLT engine package
         if: matrix.minimal
         run: cargo run --quiet -p xml-sec-tools -- xslt-package "$RUNNER_TEMP/xslt-package-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Qualify applications of the signature SDK
+        if: matrix.minimal
+        run: cargo run --quiet -p xml-sec-tools -- sdk-consumer "$RUNNER_TEMP/sdk-consumer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Qualify benchmark contracts and lint
         if: matrix.minimal
         run: |
@@ -779,6 +782,10 @@ jobs:
       - run: >-
           cargo clippy -p xml-sec-xades --lib --no-default-features
           --features xml-backend-roxmltree
+          --target thumbv7em-none-eabihf -- -D warnings
+      - run: >-
+          cargo clippy -p signature-sdk --lib --no-default-features
+          --features xades,rustcrypto
           --target thumbv7em-none-eabihf -- -D warnings
       - uses: ./.github/actions/nextest
       - name: Target coverage on the build without std
