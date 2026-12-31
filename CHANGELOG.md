@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/structured-world/xml-sec/compare/v0.11.0...v0.12.0) - 2026-12-30
+
+### Added
+
+- *(xmlsec1)* [**breaking**] follow master's klass registries ([#644](https://github.com/structured-world/xml-sec/pull/644))
+- *(xslt)* package the engine on its own ([#638](https://github.com/structured-world/xml-sec/pull/638))
+- *(xmlsec1)* [**breaking**] follow libxmlsec1 master ([#637](https://github.com/structured-world/xml-sec/pull/637))
+- *(xmlenc)* [**breaking**] encrypt and decrypt while reading ([#634](https://github.com/structured-world/xml-sec/pull/634))
+- *(xmlsec1)* follow libxmlsec1 1.3.14 and the 1.4 API ([#633](https://github.com/structured-world/xml-sec/pull/633))
+- *(xmldsig)* [**breaking**] sign and verify while reading ([#621](https://github.com/structured-world/xml-sec/pull/621))
+
 ## [0.11.0](https://github.com/structured-world/xml-sec/compare/v0.10.1...v0.11.0) - 2026-12-26
 
 ### Added
