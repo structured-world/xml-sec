@@ -12,7 +12,9 @@
 //! [`decide`] concludes one signature by the validation processes of ETSI
 //! EN 319 102-1 under the caller's explicit [`Conditions`]: every chain of the
 //! signer and of each timestamp authority, their statuses and what each
-//! timestamp proves to have existed.
+//! timestamp proves to have existed. [`refusal_finding`] names the finding for
+//! a signature the `XMLDSig` processing refused before there was a value to
+//! decide on.
 //! Under a policy that admits ETSI TS 101 903 V1.2.2, [`validate_ts101903`]
 //! validates the BES form of a signature in that syntax, to which the
 //! EN 319 132-1 levels do not apply. [`Document`] also implements the
@@ -112,6 +114,7 @@ mod placement;
 mod profile;
 #[cfg(feature = "produce")]
 pub mod properties;
+mod refusal;
 mod signature;
 mod status;
 mod tokens;
@@ -154,6 +157,7 @@ pub use level::{
     validate_on_decided_paths,
 };
 pub use path::{CounterPathError, DecidedPath};
+pub use refusal::refusal_finding;
 pub use status::{StatusError, StatusFailure};
 pub use structured_xades::container::Syntax;
 pub use structured_xades::unsigned::Requirements;
