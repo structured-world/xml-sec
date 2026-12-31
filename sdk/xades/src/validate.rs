@@ -1,7 +1,6 @@
 //! One validation: one verified session, one decision for each signature.
 
 use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -141,8 +140,7 @@ pub(crate) fn document<W: Work>(
         let none = operation.work().memory().vector();
         return Ok(Report::new(XADES, none));
     }
-    let fetch = |name: &str, most: usize| supplied(request.detached, name, most);
-    let resources = LazyExternalResources::new(names(request.detached)?, &fetch);
+    let resources = detached(request.detached)?;
     // A `KeyInfo` may name the signer's certificate without carrying it.
     let anchors = trusted.anchors.iter().map(|anchor| anchor.certificate);
     let evidence = request.evidence.certificates.iter().copied();
@@ -189,28 +187,14 @@ fn policy_at(policy: &Arc<VerificationPolicy>, now: Instant) -> Arc<Verification
     policy
 }
 
-fn names(detached: &[Detached<'_>]) -> Result<Vec<String>, Error> {
-    let mut names: Vec<String> = Vec::with_capacity(detached.len());
-    for object in detached {
-        names.push(object.name.into());
-    }
-    names.sort_unstable();
-    if names.windows(2).any(|pair| pair[0] == pair[1]) {
+/// The detached `objects` by name, read where the caller has them.
+fn detached<'r>(objects: &[Detached<'r>]) -> Result<LazyExternalResources<'r>, Error> {
+    let named = objects.iter().map(|each| (each.name.into(), each.bytes));
+    let resources = LazyExternalResources::held(named);
+    if resources.len() != objects.len() {
         return Err(Error::Invalid("two detached objects have the same name"));
     }
-    Ok(names)
-}
-
-/// The bytes of the object `name`, or their length when it is above `most`.
-fn supplied(detached: &[Detached<'_>], name: &str, most: usize) -> Result<Vec<u8>, usize> {
-    let bytes = detached
-        .iter()
-        .find(|object| object.name == name)
-        .map_or(&[][..], |object| object.bytes);
-    if bytes.len() > most {
-        return Err(bytes.len());
-    }
-    Ok(bytes.to_vec())
+    Ok(resources)
 }
 
 /// Why there is no report.
