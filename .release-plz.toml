@@ -22,6 +22,7 @@ release = true
 git_release_enable = true
 git_tag_enable = true
 git_tag_name = "v{{ version }}"
+git_release_name = "v{{ version }}"
 
 [[package]]
 name = "xml-sec-xades"
@@ -49,7 +50,29 @@ git_release_latest = false
 git_tag_enable = true
 git_tag_name = "xml-sec-xslt-v{{ version }}"
 
+# release-plz's default entries, plus what breaks under a breaking one: the
+# first paragraph of its BREAKING CHANGE footer, wrapped lines joined. A squash
+# commit goes on with the messages of the branch after the footer, and the
+# parser counts them as its text. The GitHub release takes its notes from the
+# changelog, so whoever upgrades reads it there.
+# Without a footer the description is the title again and is not repeated.
 [changelog]
+body = '''
+
+## [{{ version }}]{%- if release_link -%}({{ release_link }}){% endif %} - {{ timestamp | date(format="%Y-%m-%d") }}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | upper_first }}
+
+{% for commit in commits %}
+{%- if commit.scope -%}
+- *({{commit.scope}})* {% if commit.breaking %}[**breaking**] {% endif %}{{ commit.message }}{%- if commit.links %} ({% for link in commit.links %}[{{link.text}}]({{link.href}}) {% endfor -%}){% endif %}
+{% else -%}
+- {% if commit.breaking %}[**breaking**] {% endif %}{{ commit.message }}
+{% endif -%}
+{% if commit.breaking and commit.breaking_description and commit.breaking_description != commit.message %}  - {{ commit.breaking_description | trim | replace(from="\r", to="") | split(pat="\n\n") | first | split(pat="\n") | join(sep=" ") }}
+{% endif -%}
+{% endfor -%}
+{% endfor %}'''
 commit_parsers = [
     { message = "^chore", skip = true },
     { message = "^ci", skip = true },
