@@ -221,6 +221,13 @@ impl<'s, 'view, 'scope, 'inputs, W: Work> Document<'s, 'view, 'scope, 'inputs, W
             .filter(|single| single.groups.contains(&Some(parent)))
     }
 
+    /// What navigation passes over, to add to.
+    fn passed_over(&self) -> Result<OwnedVec<NodeIdentity>, Error> {
+        let mut elements = self.session.execution().memory().vector();
+        elements.try_extend_from_slice(&self.withheld)?;
+        Ok(elements.into_owned())
+    }
+
     fn is_withheld<Q: Work>(&self, node: NodeIdentity, work: &Q) -> Result<bool, MemoryError> {
         if self.withheld.is_empty() {
             return Ok(false);

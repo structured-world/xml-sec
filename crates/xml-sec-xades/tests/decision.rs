@@ -893,6 +893,60 @@ fn a_timestamp_read_without_an_unreadable_one_has_one_state() {
 }
 
 #[test]
+fn timestamps_unreadable_in_both_vocabularies_leave_the_readable_one() {
+    // The original name is read only once the V2 property is passed over, so
+    // its own fault shows only then.
+    const ORIGINAL: &str = "xades:SigAndRefsTimeStamp";
+    const V2: &str = "v141:SigAndRefsTimeStampV2 xmlns:v141=\"http://uri.etsi.org/01903/v1.4.1#\"";
+    let damaged = |xml: &str, name: &str, fault| {
+        let property = format!("<{name}>");
+        let start = xml.find(&property).expect("the property") + property.len();
+        if fault == "malformed" {
+            return format!("{}<xades:Other/>{}", &xml[..start], &xml[start..]);
+        }
+        let open = "<xades:EncapsulatedTimeStamp>";
+        let token = xml[start..].find(open).expect("its token") + start + open.len();
+        format!("{}AAAA{}", &xml[..token], &xml[token + 4..])
+    };
+    let faults = ["undecodable", "malformed"];
+    let anchors = [recognized(ROOT)];
+    let (signature, references) = (
+        TimestampRole::Signature,
+        TimestampRole::SignatureAndReferences,
+    );
+    for original in faults {
+        for current in faults {
+            let xml = damaged(&extended_with(&[ORIGINAL, V2]), ORIGINAL, original);
+            let xml = damaged(&xml, V2, current);
+            let found = Case {
+                syntax: XadesSyntax::WithHistoricalVocabularies,
+                ..Case::new(&xml, &anchors)
+            }
+            .run(|found| {
+                let tokens = found.tokens().iter();
+                (
+                    tokens
+                        .map(|token| (token.role(), token.integrity()))
+                        .collect::<Vec<_>>(),
+                    found.unread_timestamps().to_vec(),
+                    found.unsupported_timestamps().len(),
+                )
+            });
+            let found = found.map_err(|error| error.to_string());
+            assert_eq!(
+                found,
+                Ok((
+                    vec![(signature, TokenIntegrity::Intact)],
+                    vec![references; 2],
+                    0
+                )),
+                "{original} original, {current} V2"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_timestamp_over_references_is_checked_or_named_never_dropped() {
     // An EN 319 132-1 signature extended with the names of TS 101 903 V1.4.2
     // §7.5. The signature has no references to stamp, so a timestamp that is

@@ -457,6 +457,13 @@ struct Unread<'u> {
     timestamps: &'u [TimestampRole],
 }
 
+/// What one attempt without the properties and tokens passed over comes to.
+enum Step<R> {
+    Decided(Result<R, ValidationError>),
+    /// Those to pass over in the next one.
+    Withhold(Withheld),
+}
+
 /// Those of a signature's `materials` whose use can be proven to precede the
 /// failure of an algorithm: those of its value. The others are the digests of
 /// its references. The data they are of is no catalogued object, so once one
@@ -689,19 +696,37 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         mut visitor: Option<V>,
     ) -> Result<R, ValidationError> {
         let memory = self.parser.memory();
-        let withheld = if let Some(timestamps) = timestamps {
-            let none = memory.vector().into_owned();
-            timestamps.unreadable(signed, self.document, self.reader, profile, none)
-        } else {
-            let Withheld { elements, roles } = signed.malformed(self.document, memory)?;
-            self.without(signed, elements, |document, timestamps, _| {
-                timestamps.unreadable(signed, document, self.reader, profile, roles)
-            })
-            .and_then(|withheld| withheld)
+        let none = memory.vector().into_owned();
+        // Whether the tokens that are left were looked at one by one.
+        let mut is_scanned = timestamps.is_some();
+        let mut withheld = match timestamps {
+            Some(timestamps) => {
+                timestamps.unreadable(signed, self.document, self.reader, profile, none)
+            }
+            None => signed.malformed(self.document, none),
         };
-        let cause = match withheld {
-            Ok(Withheld { elements, roles }) => {
-                let decided = self.without(signed, elements, |_, timestamps, unsupported| {
+        // Passing over a property can change which names are read, and those
+        // read then can have faults of their own: look again until none is
+        // found.
+        loop {
+            let Withheld { elements, roles } = match withheld {
+                Ok(withheld) => withheld,
+                Err(error) => {
+                    leave_out(&mut unread, error)?;
+                    break;
+                }
+            };
+            let (known, was_scanned) = (elements.len(), is_scanned);
+            let step = self.without(signed, elements, |document, read| {
+                let (timestamps, unsupported) = match read {
+                    Ok(read) => read,
+                    Err(error) => {
+                        leave_out(&mut unread, error)?;
+                        is_scanned = false;
+                        return signed.malformed(document, roles).map(Step::Withhold);
+                    }
+                };
+                if is_scanned {
                     let rest = Unread {
                         cause: unread.as_ref(),
                         timestamps: &roles,
@@ -710,17 +735,29 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
                         unsupported,
                         ..*self
                     };
-                    scope.decide_over(timestamps, profile, rest, &mut visitor)
-                });
-                match decided {
-                    Ok(decided) => return decided?,
-                    Err(error) => error,
+                    match scope.decide_over(timestamps, profile, rest, &mut visitor) {
+                        Ok(decided) => return Ok(Step::Decided(decided)),
+                        Err(error) => leave_out(&mut unread, error)?,
+                    }
                 }
-            }
-            Err(error) => error,
-        };
+                is_scanned = true;
+                timestamps
+                    .unreadable(signed, document, self.reader, profile, roles)
+                    .map(Step::Withhold)
+            });
+            withheld = match step {
+                Ok(Step::Decided(decided)) => return decided,
+                Ok(Step::Withhold(found)) => {
+                    let is_first_scan = is_scanned && !was_scanned;
+                    if found.elements.len() == known && !is_first_scan {
+                        break;
+                    }
+                    Ok(found)
+                }
+                Err(error) => Err(error),
+            };
+        }
         // Which of them do not read cannot be told, so none is known to.
-        leave_out(&mut unread, cause)?;
         let roles = signed.stamped(self.document, self.unsupported, memory)?;
         let none = Unread {
             cause: unread.as_ref(),
@@ -732,17 +769,16 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
 
     /// Run `visitor` over the timestamp properties of `signed` as they read
     /// without `elements`, and those then in names that are not read: which
-    /// names are depends on what is left. The outer error is that of reading
-    /// them.
+    /// names are depends on what is left. It is given the error where they do
+    /// not read.
     fn without<R>(
         &self,
         signed: &Signed<'a, 'v, 's, 'i, W>,
         elements: OwnedVec<NodeIdentity>,
         visitor: impl FnOnce(
             &Document<'a, 'v, 's, 'i, W>,
-            &Timestamps<'_, 'a, 'v, 's, 'i, W>,
-            &[NodeIdentity],
-        ) -> R,
+            Result<(&Timestamps<'_, 'a, 'v, 's, 'i, W>, &[NodeIdentity]), ValidationError>,
+        ) -> Result<R, ValidationError>,
     ) -> Result<R, ValidationError> {
         let session = self.document.session();
         let document = Document::without(session, elements);
@@ -750,15 +786,17 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         // The historical readers list the properties with the signed ones.
         let again = match signed {
             Signed::Current { .. } => None,
-            Signed::Historical(_) => {
-                let again = Signed::read(session, &access, self.signature)?;
-                Some(again.ok_or(Error::Changed)?)
-            }
+            Signed::Historical(_) => match Signed::read(session, &access, self.signature) {
+                Ok(again) => Some(again.ok_or(Error::Changed)?),
+                Err(error) => return visitor(&document, Err(error)),
+            },
         };
         let signed = again.as_ref().unwrap_or(signed);
         let mut unsupported = self.parser.memory().vector().into_owned();
-        let timestamps = signed.timestamps(session, &access, &mut unsupported)?;
-        Ok(visitor(&document, &timestamps, &unsupported))
+        match signed.timestamps(session, &access, &mut unsupported) {
+            Ok(timestamps) => visitor(&document, Ok((&timestamps, &unsupported))),
+            Err(error) => visitor(&document, Err(error)),
+        }
     }
 
     /// The values named `local` in the `X509Data` of the signature's

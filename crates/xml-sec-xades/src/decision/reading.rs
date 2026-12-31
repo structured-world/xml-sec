@@ -322,34 +322,37 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
 
     /// The properties that keep [`Self::timestamps`] from reading any: the
     /// shared readers stop at the first one, so each is looked at alone. A
-    /// fault of the containers themselves is found in none.
+    /// fault of the containers themselves is found in none. They come after
+    /// what `document` goes without already, whose timestamps stamp `roles`.
     pub(super) fn malformed(
         &self,
         document: &Doc<'a, 'v, 's, 'i, W>,
-        memory: &Memory,
+        roles: OwnedVec<Role>,
     ) -> Result<Withheld, ValidationError> {
         let session = document.session();
         let (snapshot, work) = (document.snapshot(), session.execution());
-        let mut found = Withheld::nothing(memory);
+        let memory = work.memory();
+        let mut found = Withheld {
+            elements: document.passed_over()?,
+            roles,
+        };
         match self {
             Self::Current { bound, .. } => {
                 let groups = Groups::read(document, bound, memory)?;
                 if groups.repeated {
                     return Ok(found);
                 }
-                let mut texts = memory.vector();
                 for (_, node, entry) in &groups.entries {
                     if matches!(entry, Entry::Text) {
-                        texts.try_push(*node).map_err(Error::from)?;
+                        found.add(*node, None)?;
                     }
                 }
-                found
-                    .elements
-                    .try_extend_from_slice(&texts)
+                sort_nodes(&mut found.elements, memory)?;
+                let mut elements = memory.vector();
+                elements
+                    .try_extend_from_slice(&found.elements)
                     .map_err(Error::from)?;
-                let mut texts = texts.into_owned();
-                sort_nodes(&mut texts, memory)?;
-                let elements = Document::without(session, texts);
+                let elements = Document::without(session, elements.into_owned());
                 let access = Access::new(&elements, snapshot, work);
                 let original = admits(session.xades_syntax(), Profile::PreEn);
                 let mut unsupported = memory.vector().into_owned();
@@ -382,6 +385,9 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
             Self::Historical(prepared) => {
                 let access = Access::new(document, snapshot, work);
                 for (node, role) in stamps(prepared) {
+                    if document.is_withheld(node, work).map_err(Error::from)? {
+                        continue;
+                    }
                     let read = match prepared.profile() {
                         Profile::V111 => {
                             HashDataStamp::read(&access, prepared, node, HashDataUri::Standard)
@@ -943,13 +949,6 @@ pub(super) struct Withheld {
 }
 
 impl Withheld {
-    pub(super) fn nothing(memory: &Memory) -> Self {
-        Self {
-            elements: memory.vector().into_owned(),
-            roles: memory.vector().into_owned(),
-        }
-    }
-
     fn add(&mut self, node: NodeIdentity, role: Option<Role>) -> Result<(), Error> {
         self.elements.try_push(node)?;
         if let Some(role) = role {
@@ -1008,10 +1007,7 @@ impl<'a, 'v, 's, 'i, W: Work> Timestamps<'_, 'a, 'v, 's, 'i, W> {
         let access = Access::new(document, document.snapshot(), execution);
         let namespace = signed.bound().containers().syntax().namespace();
         let local = "XMLTimeStamp";
-        let mut found = memory.vector().into_owned();
-        found
-            .try_extend_from_slice(&document.withheld)
-            .map_err(Error::from)?;
+        let mut found = document.passed_over()?;
         // Whether no token of `property` is left. A `lost` property is passed
         // over whole, whichever of its tokens read.
         let mut read = |property, tokens: &[NodeIdentity], role, lost| {
