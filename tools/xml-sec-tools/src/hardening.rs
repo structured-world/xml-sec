@@ -28,6 +28,9 @@ pub(crate) enum Action {
     /// Creates the evidence directory, which must be new; later steps see the
     /// remapped compiler flags.
     CreateEvidence,
+    /// Removes the builds of packages that the step, `cargo metadata`, does
+    /// not list (see [`drop_leftovers`]).
+    DropLeftovers(Step),
     /// A process whose `KEY=value` stdout extends the environment of later steps.
     ShowEnv(Step),
     /// The token-backed workspace tests under the instrumented build.
@@ -191,7 +194,7 @@ pub(crate) fn plan(phase: &str, coverage: Option<&Coverage>) -> Result<Vec<Actio
     Ok(actions)
 }
 
-fn coverage_actions(coverage: &Coverage) -> [Action; 9] {
+fn coverage_actions(coverage: &Coverage) -> [Action; 10] {
     let llvm_report = coverage.evidence.join(LLVM_REPORT).display().to_string();
     [
         Action::CreateEvidence,
@@ -204,6 +207,11 @@ fn coverage_actions(coverage: &Coverage) -> [Action; 9] {
         Action::Run(cargo(
             "coverage clean",
             &["llvm-cov", "clean", "--workspace"],
+        )),
+        // That removes the builds of the current members only.
+        Action::DropLeftovers(cargo(
+            "package graph",
+            &["metadata", "--format-version", "1", "--all-features"],
         )),
         Action::ShowEnv(cargo("coverage environment", &["llvm-cov", "show-env"])),
         Action::TokenTests(vec!["--workspace".into(), "--all-features".into()]),
@@ -289,6 +297,7 @@ pub(crate) trait Runner: Run {
         env: &[(String, String)],
     ) -> Result<(), Failure>;
     fn create_dir(&mut self, path: &Path) -> Result<(), String>;
+    fn drop_leftovers(&mut self, metadata: &Value) -> Result<(), String>;
     fn check_report(&mut self, path: &Path) -> Result<Value, String>;
     /// The physical path of a coverage source.
     fn physical(&self, name: &str) -> Result<String, String>;
@@ -341,6 +350,41 @@ pub(crate) fn unpacked_package(target: &Path, name: &str) -> Result<PathBuf, Str
     }
 }
 
+/// Removes from the debug build directory of `metadata`, the output of `cargo
+/// metadata`, the builds of packages it does not list. A target directory
+/// restored from a cache keeps those of a package that was renamed or removed,
+/// and the coverage report would measure their test binaries against sources
+/// that are gone.
+fn drop_leftovers(metadata: &Value) -> Result<(), String> {
+    let packages = metadata["packages"]
+        .as_array()
+        .ok_or("cargo metadata lists no packages")?;
+    let target = metadata["build_directory"]
+        .as_str()
+        .or_else(|| metadata["target_directory"].as_str())
+        .ok_or("cargo metadata names no target directory")?;
+    // One directory for each package, under its name.
+    let build = Path::new(target).join("debug").join("build");
+    let failed = |error| format!("clean {}: {error}", build.display());
+    let entries = match std::fs::read_dir(&build) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(failed(error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(failed)?;
+        let name = entry.file_name();
+        let listed = packages
+            .iter()
+            .any(|package| package["name"].as_str().is_some_and(|known| name == known));
+        if !listed && entry.file_type().map_err(failed)?.is_dir() {
+            println!("remove the build left by {}", name.display());
+            std::fs::remove_dir_all(entry.path()).map_err(failed)?;
+        }
+    }
+    Ok(())
+}
+
 impl Runner for System {
     fn token_tests(
         &mut self,
@@ -353,6 +397,10 @@ impl Runner for System {
 
     fn create_dir(&mut self, path: &Path) -> Result<(), String> {
         std::fs::create_dir(path).map_err(|error| format!("create {}: {error}", path.display()))
+    }
+
+    fn drop_leftovers(&mut self, metadata: &Value) -> Result<(), String> {
+        drop_leftovers(metadata)
     }
 
     fn check_report(&mut self, path: &Path) -> Result<Value, String> {
@@ -529,6 +577,13 @@ pub(crate) fn execute(
                 let coverage = measured()?;
                 runner.create_dir(&coverage.evidence)?;
                 env.push(("CARGO_ENCODED_RUSTFLAGS".into(), coverage.flags.clone()));
+            }
+            Action::DropLeftovers(step) => {
+                let (status, metadata) = runner.stdout(&under(step, &env))?;
+                require(status)?;
+                let metadata = serde_json::from_str(&metadata)
+                    .map_err(|error| format!("{}: {error}", step.label))?;
+                runner.drop_leftovers(&metadata)?;
             }
             Action::ShowEnv(step) => {
                 let (status, listing) = runner.stdout(&under(step, &env))?;
