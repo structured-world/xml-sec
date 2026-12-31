@@ -2717,7 +2717,7 @@ pub enum DsigError {
 
     /// `<SignedInfo>` parsing failed.
     #[error("failed to parse SignedInfo: {0}")]
-    ParseSignedInfo(super::parse::ParseError),
+    ParseSignedInfo(#[source] super::parse::ParseError),
 
     /// `<KeyInfo>` parsing failed.
     #[error("failed to parse KeyInfo: {0}")]
@@ -2733,7 +2733,7 @@ pub enum DsigError {
 
     /// Reference processing failed.
     #[error("reference processing failed: {0}")]
-    Reference(ReferenceProcessingError),
+    Reference(#[source] ReferenceProcessingError),
 
     /// `SignedInfo` canonicalization failed.
     #[error("SignedInfo canonicalization failed: {0}")]
