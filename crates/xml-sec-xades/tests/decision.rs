@@ -1235,6 +1235,115 @@ fn a_parameterized_pss_signature_answers_to_the_constraints() {
     assert!(unmet(mixed, Some(HASHES)));
 }
 
+/// The DER elements `der` consists of.
+fn elements(mut der: &[u8]) -> Vec<&[u8]> {
+    let mut found = Vec::new();
+    while !der.is_empty() {
+        let (element, rest) = der.split_at(der.len() - after(der).len());
+        found.push(element);
+        der = rest;
+    }
+    found
+}
+
+/// The offset of the contents of the first element, and their length.
+fn header(der: &[u8]) -> (usize, usize) {
+    let short = usize::from(der[1]);
+    if short < 128 {
+        return (2, short);
+    }
+    let head = 2 + (short - 128);
+    let length = der[2..head]
+        .iter()
+        .fold(0, |length, octet| length << 8 | usize::from(*octet));
+    (head, length)
+}
+
+fn after(der: &[u8]) -> &[u8] {
+    let (head, length) = header(der);
+    &der[head + length..]
+}
+
+fn contents(der: &[u8]) -> &[u8] {
+    let (head, length) = header(der);
+    &der[head..head + length]
+}
+
+/// `xml` with `choices` as the `SignedData.crls` of its first token. The field
+/// is outside every signed attribute (RFC 5652 §5.1), so the token's own
+/// signature still holds.
+fn with_token_revocations(xml: &str, choices: &[&[u8]]) -> String {
+    let open = "<xades:EncapsulatedTimeStamp>";
+    let start = xml.find(open).expect("a token") + open.len();
+    let end = start + xml[start..].find('<').expect("a closed token");
+    let token = structured_base64::STANDARD
+        .decode(&xml.as_bytes()[start..end])
+        .expect("base64");
+    let info = elements(contents(&token));
+    let fields = elements(contents(contents(info[1])));
+    assert!(fields.iter().all(|field| field[0] != 0xa1));
+    let (signers, others) = fields.split_last().expect("signerInfos");
+    // Version 5 goes with a revocation format other than a CRL (§5.1).
+    let is_other = choices.iter().any(|choice| choice[0] == 0xa1);
+    let version = der(0x02, &[if is_other { 5 } else { 3 }]);
+    // DER orders the members of a SET OF (X.690 §11.6).
+    let mut choices = choices.to_vec();
+    choices.sort_unstable();
+    let revocations = der(0xa1, &choices.concat());
+    let signed = [&version, &others[1..].concat(), &revocations, *signers].concat();
+    let wrapped = der(0xa0, &der(0x30, &signed));
+    let carrying = der(0x30, &[info[0], &wrapped].concat());
+    let encoded = structured_base64::STANDARD
+        .encode(&carrying)
+        .expect("base64");
+    format!("{}{encoded}{}", &xml[..start], &xml[end..])
+}
+
+#[test]
+fn a_status_in_a_token_that_does_not_read_costs_only_itself() {
+    // What a token carries for revocation is not signed, so anyone can add to
+    // it. A CRL or an OCSP response that is none takes neither the token nor
+    // the CRLs after it, which are the only status of the signer here.
+    /// `1.3.6.1.5.5.7.16.2`, id-ri-ocsp-response (RFC 5940 §2.2).
+    const OCSP: &[u8] = &[0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x10, 0x02];
+    let anchors = [recognized(ROOT)];
+    let no_status = der(0x30, &der(0x02, &[1]));
+    let no_response = der(0xa1, &[OCSP, &no_status].concat());
+    let open = "<xades:EncapsulatedCRLValue>";
+    let lists: Vec<Vec<u8>> = B_LT
+        .split(open)
+        .skip(1)
+        .map(|rest| {
+            let end = rest.find('<').expect("a closed value");
+            structured_base64::STANDARD
+                .decode(&rest.as_bytes()[..end])
+                .expect("base64")
+        })
+        .collect();
+    for broken in [&no_status, &no_response] {
+        let mut choices: Vec<&[u8]> = vec![broken];
+        choices.extend(lists.iter().map(Vec::as_slice));
+        let xml = with_token_revocations(B_T, &choices);
+        let (integrity, status, unread, stamps) = Case::new(&xml, &anchors)
+            .run(|found| {
+                (
+                    found.tokens().first().map(TokenDecision::integrity),
+                    found.signer_status(),
+                    matches!(found.unread(), Some(ValidationError::Carried(_))),
+                    found.unread_timestamps().len(),
+                )
+            })
+            .expect("the decision completes");
+        assert_eq!(integrity, Some(TokenIntegrity::Intact));
+        assert!(
+            matches!(status, Some(Status::NotRevoked { .. })),
+            "{status:?}"
+        );
+        assert!(unread, "the refused reading is reported");
+        assert_eq!(stamps, 0, "the timestamp itself reads");
+    }
+}
+
 #[test]
 fn every_parallel_signature_has_its_own_decision() {
     let anchors = [recognized(ROOT)];

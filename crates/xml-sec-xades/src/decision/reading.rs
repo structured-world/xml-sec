@@ -16,8 +16,10 @@ use crate::{Document, Error, Single};
 use alloc::boxed::Box;
 use core::convert::Infallible;
 use structured_asn1::memory::{Memory, OwnedVec, Work};
-use structured_asn1::{Encoding, Reader};
+use structured_asn1::{Element as DerElement, Encoding, Reader, Tag, universal};
+use structured_cms::signed::OtherRevocationInfo;
 use structured_cms::timestamp::Token;
+use structured_ltv::material::CarriedOrigin;
 use structured_ltv::validation::{Element, Elements};
 use structured_pkix::Certificate;
 use structured_pkix::crl::CertificateList;
@@ -37,8 +39,8 @@ use structured_xades::material::{self, Material, Value};
 use structured_xades::prepare;
 use structured_xades::properties::{self, ClaimedTimeBinding, ClaimedTimeError, DataObjectRole};
 use structured_xades::timestamp::{
-    self, CoverageFor, Input, ReferenceSyntax, RequirementError, Role, TokenPipelineError,
-    TokenProfile, TokenView, XADES_141,
+    self, CarriedCause, CarriedError, CoverageFor, Input, ReferenceSyntax, RequirementError, Role,
+    TokenPipelineError, TokenProfile, TokenView, XADES_141,
 };
 use structured_xades::xml::{Access, Name, Node, Xml as _};
 use structured_xades::{commitment, format, role};
@@ -830,6 +832,86 @@ impl<'d> Values<'d> {
             lists: lists.into_owned(),
             responses: responses.into_owned(),
         })
+    }
+}
+
+/// The CRLs and basic OCSP responses inside the timestamp tokens, each with
+/// the element of its token.
+pub(super) struct Carried<'d> {
+    pub(super) lists: OwnedVec<(NodeIdentity, CertificateList<'d>)>,
+    pub(super) responses: OwnedVec<(NodeIdentity, BasicResponse<'d>)>,
+}
+
+impl<'d> Carried<'d> {
+    pub(super) fn none(memory: &Memory) -> Self {
+        Self {
+            lists: memory.vector().into_owned(),
+            responses: memory.vector().into_owned(),
+        }
+    }
+
+    /// Read `SignedData.crls` of each token. No signature covers the field
+    /// (RFC 5652 §5.1), so one value of it that does not read says nothing of
+    /// its token or of the others, and is left out alone.
+    pub(super) fn read(
+        tokens: &TokenView<'d, NodeIdentity, DocumentIdentity, u64>,
+        operation: &Reader<'d>,
+        memory: &Memory,
+        unread: &mut Option<ValidationError>,
+    ) -> Result<Self, ValidationError> {
+        let mut found = Self::none(memory);
+        for (token, (source, reading)) in tokens.sources().iter().zip(tokens.readings()).enumerate()
+        {
+            let location = source.location();
+            let message = reading.token().message();
+            for (choice, entry) in message.revocations().iter().enumerate() {
+                let read = message
+                    .revocation_reader_in(operation, choice)
+                    .map_err(CarriedCause::Cms)
+                    .and_then(|reader| match reader {
+                        Some(reader) => found.add(location.node, &reader, entry, operation),
+                        None => Ok(()),
+                    });
+                if let Err(cause) = read {
+                    let error = CarriedError {
+                        location,
+                        origin: CarriedOrigin { token, choice },
+                        cause,
+                    };
+                    leave_out(unread, ValidationError::Carried(Box::new(error)))?;
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Read `entry`, a `RevocationInfoChoice`: a CRL, or another format, of
+    /// which only OCSP responses are known.
+    fn add(
+        &mut self,
+        node: NodeIdentity,
+        reader: &Reader<'d>,
+        entry: &DerElement<'d>,
+        operation: &Reader<'d>,
+    ) -> Result<(), CarriedCause> {
+        if entry.tag() == Tag::constructed(universal::SEQUENCE) {
+            let list = CertificateList::read_element(reader, entry).map_err(CarriedCause::Pkix)?;
+            return self
+                .lists
+                .try_push((node, list))
+                .map_err(CarriedCause::Resource);
+        }
+        let format = OtherRevocationInfo::read(reader, entry).map_err(CarriedCause::Cms)?;
+        let Some(response) = format.ocsp().map_err(CarriedCause::Cms)? else {
+            return Ok(());
+        };
+        match response.basic_in(operation).map_err(CarriedCause::Pkix)? {
+            Some(basic) => self
+                .responses
+                .try_push((node, basic))
+                .map_err(CarriedCause::Resource),
+            None => Ok(()),
+        }
     }
 }
 

@@ -31,7 +31,7 @@ use material::{
     SignatureMaterials, reference_state, signature_materials, signed_objects, value_state,
 };
 use reading::{
-    Signed, Sources, Timestamps, Values, Withheld, declares_signed_properties, leave_out,
+    Carried, Signed, Sources, Timestamps, Values, Withheld, declares_signed_properties, leave_out,
 };
 use signer::Candidates;
 use stamps::{Stamps, TokenScope};
@@ -49,7 +49,7 @@ use structured_pkix::ocsp::BasicResponse;
 use structured_pkix::path::Anchor;
 use structured_pkix::temporal::{Instant, LeapTable};
 use structured_xades::counter::Binding;
-use structured_xades::timestamp::{CarriedMaterial, TokenProfile, TokenView};
+use structured_xades::timestamp::{TokenProfile, TokenView};
 use structured_xades::xml::{Access, Xml as _};
 use xml_sec::document::{DocumentIdentity, NodeIdentity};
 use xml_sec::policy::TimestampTokenEncoding;
@@ -289,7 +289,7 @@ impl<'a> SignatureDecision<'a> {
     }
 
     /// Why the qualifying properties, their timestamp tokens or one of the
-    /// values they embed could not be read, the first cause where several
+    /// values either embeds could not be read, the first cause where several
     /// could not. The decision rests on everything else.
     #[must_use]
     pub fn unread(&self) -> Option<&'a ValidationError> {
@@ -567,7 +567,6 @@ fn add_countersigned<'a, 'v, 's, 'i, W: Work>(
 }
 
 type Tokens<'t> = TokenView<'t, NodeIdentity, DocumentIdentity, u64>;
-type Carried<'t> = CarriedMaterial<'t, NodeIdentity, DocumentIdentity, u64>;
 
 /// The timestamp properties of the signature and their tokens, frozen.
 struct Pools<'p, 't, 'a, 'v, 's, 'i, W: Work> {
@@ -859,16 +858,17 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             .read(&[], 0)
             .map_err(ValidationError::Operation)?;
         let external = External::read(self.parser, &self.inputs(), &supplied_parent)?;
+        let mut lost = None;
         let carried = match pools {
-            Some(pools) => match pools.tokens.material_in(pools.operation) {
-                Ok(carried) => Some(carried),
-                Err(error) => return Err(ValidationError::Carried(Box::new(error))),
-            },
-            None => None,
+            Some(pools) => Carried::read(pools.tokens, pools.operation, memory, &mut lost)?,
+            None => Carried::none(memory),
+        };
+        let unread = Unread {
+            cause: unread.cause.or(lost.as_ref()),
+            ..unread
         };
         let token_view = pools.map(|pools| pools.tokens);
-        let carried = token_view.zip(carried.as_ref());
-        let (lists, basic) = self.status_sources(&own_lists, carried, &external)?;
+        let (lists, basic) = self.status_sources(&own_lists, &carried, &external)?;
         let named = [&*supplied.named, configured];
         let certificates = self.certificates(token_view, &key_info, named, &basic)?;
         let responses = distinct(&basic, memory)?;
@@ -1008,7 +1008,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     fn status_sources<'d>(
         &self,
         key_info: &'d [(NodeIdentity, CertificateList<'d>)],
-        carried: Option<(&'d Tokens<'d>, &'d Carried<'d>)>,
+        carried: &'d Carried<'d>,
         external: &'d External<'d>,
     ) -> Result<
         (
@@ -1036,20 +1036,12 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
                 place,
             })
         };
-        for (node, list) in key_info.iter().chain(&self.values.lists) {
+        let embedded = key_info.iter().chain(&self.values.lists);
+        for (node, list) in embedded.chain(&carried.lists) {
             add_list(list, Some(*node))?;
         }
-        for (node, response) in &self.values.responses {
+        for (node, response) in self.values.responses.iter().chain(&carried.responses) {
             add_response(response, Some(*node))?;
-        }
-        if let Some((tokens, carried)) = carried {
-            let token = |index: usize| Some(tokens.sources().get(index)?.location().node);
-            for list in carried.crls() {
-                add_list(&list.value, token(list.origin.token))?;
-            }
-            for basic in carried.basic_responses() {
-                add_response(&basic.value, token(basic.origin.token))?;
-            }
         }
         for list in external.crls() {
             add_list(list, None)?;

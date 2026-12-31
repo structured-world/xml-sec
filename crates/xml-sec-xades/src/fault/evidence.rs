@@ -122,12 +122,7 @@ pub(super) fn validation(error: &ValidationError) -> Fault {
             ParticipantError::Resource { cause, .. } => Fault::Account(*cause),
             _ => Fault::Operation,
         },
-        E::Carried(error) => match &error.cause {
-            CarriedCause::Encoding(error) => encoding(error),
-            CarriedCause::Cms(error) => message(error),
-            CarriedCause::Pkix(error) => pkix(error),
-            CarriedCause::Resource(cause) => Fault::Account(*cause),
-        },
+        E::Carried(error) => carried(&error.cause),
         E::Index(error) => index(error),
         E::Status(error) => status(error),
         E::Closure(error) => match error {
@@ -143,6 +138,16 @@ pub(super) fn validation(error: &ValidationError) -> Fault {
         },
         E::Renewal(error) => renewal(error),
         E::Ts101903(error) => ts101903(error),
+    }
+}
+
+/// The revocation material inside a timestamp token.
+pub(super) fn carried(cause: &CarriedCause) -> Fault {
+    match cause {
+        CarriedCause::Encoding(error) => encoding(error),
+        CarriedCause::Cms(error) => message(error),
+        CarriedCause::Pkix(error) => pkix(error),
+        CarriedCause::Resource(cause) => Fault::Account(*cause),
     }
 }
 

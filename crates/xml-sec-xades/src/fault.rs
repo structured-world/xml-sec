@@ -104,6 +104,7 @@ pub(crate) fn is_unreadable(error: &ValidationError) -> bool {
         ValidationError::Prepare(error) => preparation(error),
         ValidationError::Tokens(error) => tokens(error),
         ValidationError::Material(error) => values(error),
+        ValidationError::Carried(error) => evidence::carried(&error.cause),
         ValidationError::Ts101903(error) => match &**error {
             Ts101903Error::Container(error) => container(error),
             Ts101903Error::Properties(error) => historical(error),
