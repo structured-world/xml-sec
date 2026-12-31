@@ -256,6 +256,12 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         super::super::super::pkix::path_validity(self.context.policy.key_trust.validity_model)
     }
 
+    /// The compiled policy this operation runs under: the very snapshot given
+    /// to [`VerifyContext::shared_policy`](crate::xmldsig::VerifyContext::shared_policy).
+    pub fn policy(&self) -> &crate::policy::VerificationPolicy {
+        &self.context.policy
+    }
+
     /// The `XAdES` syntaxes this operation's policy reads.
     pub fn xades_syntax(&self) -> crate::policy::XadesSyntax {
         self.context.policy.xades_syntax

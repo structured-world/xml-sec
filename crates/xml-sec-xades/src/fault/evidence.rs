@@ -71,7 +71,7 @@ pub(super) fn validation(error: &ValidationError) -> Fault {
         },
         E::Basic(error) => basic(error),
         E::Operation(error) => encoding(error),
-        E::Level(_) | E::Placement(_) => Fault::Operation,
+        E::Level(_) | E::Placement(_) | E::OtherPolicy => Fault::Operation,
         E::Stamps(error) => match &**error {
             CounterTimestampError::Input(error) => input(error),
             CounterTimestampError::Property(error) => property(error),

@@ -148,7 +148,13 @@ pub(super) fn claimed_time<'a, 'v, 's, 'i, W: Work>(
 /// outside the representable range.
 fn instant(value: &DateTimeLexical<'_>) -> Option<Instant> {
     let digits: i64 = value.year_digits.parse().ok()?;
-    let year = if value.negative_year { -digits } else { digits };
+    // XML Schema 1.0 Part 2 §3.2.7 has no year 0000: -0001 is the year before
+    // 0001, which the arithmetic counts as 0.
+    let year = if value.negative_year {
+        1 - digits
+    } else {
+        digits
+    };
     let days = days_from_civil(year, value.month, value.day)?;
     let offset = i64::from(value.timezone_minutes?).checked_mul(60)?;
     let of_day =

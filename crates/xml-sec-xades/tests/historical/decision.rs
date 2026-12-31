@@ -1,15 +1,21 @@
 //! The ETSI EN 319 102-1 decision over the timestamped historical signatures.
 
+use std::sync::Arc;
+
 use super::content::{CRLS, Fixture, INTERMEDIATE, ROOT, account};
 use super::{ExtendedKind, LTA_PRE_EN, Profile, RESPONSES, stamp, timestamped, values_of};
 use structured_ltv::validation::long_term::{Decision, Stage};
-use structured_ltv::validation::{Anchor, Elements, Recognition, Requirements, SubIndication};
+use structured_ltv::validation::{Anchor, Recognition, SubIndication};
 use structured_pkix::temporal::{Instant, LeapTable};
 use xml_sec::XmlDocument;
-use xml_sec::xmldsig::with_verified_request;
+use xml_sec::policy::{Instant as PolicyInstant, VerificationPolicy, XadesSyntax};
+use xml_sec::xmldsig::{
+    DefaultKeyResolver, KeyResolverConfig, VerificationRequest, VerifyContext,
+    with_verified_request,
+};
 use xml_sec_xades::{
-    AlgorithmConstraints, Conditions, SignatureDecision, TimestampRole, TokenIntegrity,
-    TrustedAnchor, decide,
+    Conditions, SignatureDecision, TimestampRole, TokenIntegrity, TrustedAnchor,
+    ValidationConstraints, ValidationPolicy, decide,
 };
 
 const AT: i64 = 1_800_000_000;
@@ -41,7 +47,7 @@ fn found(decision: &SignatureDecision<'_>) -> Found {
 }
 
 /// The decision on the signature `sig` of `document` with `crls`.
-fn decided(fixture: &Fixture, document: &XmlDocument, crls: &[&[u8]]) -> Found {
+fn decided(document: &XmlDocument, crls: &[&[u8]]) -> Found {
     let anchors = [TrustedAnchor {
         certificate: ROOT,
         recognition: Anchor {
@@ -52,40 +58,35 @@ fn decided(fixture: &Fixture, document: &XmlDocument, crls: &[&[u8]]) -> Found {
         sunset: None,
     }];
     let utc = LeapTable::new(-2_208_988_800, 4_102_444_800, &[]).expect("UTC coverage");
-    let rules = AlgorithmConstraints::from_policy(&xml_sec::policy::VerificationPolicy::default());
-    fixture.with_assessment(|assessment| {
-        with_verified_request(
-            document,
-            assessment.context,
-            assessment.request,
-            &account(),
-            |session| {
-                let signature = session.evidence().signatures()[0].identity();
-                Ok(rules.with(|crypto| {
-                    let conditions = Conditions {
-                        requirements: Requirements {
-                            crypto,
-                            elements: Elements::NONE,
-                            timestamp_delay: None,
-                        },
-                        reference_hashes: rules.reference_hashes(),
-                        max_freshness_seconds: None,
-                        now: Instant::new(AT, 0).expect("a whole second"),
-                        utc: &utc,
-                        anchors: &anchors,
-                        certificates: &[INTERMEDIATE],
-                        accuracies: &[],
-                        responders: &[],
-                        crls,
-                        responses: &[],
-                    };
-                    decide(&session, signature, &conditions, found)
-                }))
-            },
-        )
-        .expect("the signature is processed")
-        .expect("the decision completes")
+    let resolver = DefaultKeyResolver::new(KeyResolverConfig {
+        trusted_certs: vec![ROOT.to_vec()],
+        ..KeyResolverConfig::default()
+    });
+    let mut policy = VerificationPolicy::default();
+    policy.key_trust.verify_x509_chains = true;
+    policy.key_trust.verification_time = PolicyInstant::new(AT, 0);
+    policy.xades_syntax = XadesSyntax::WithHistoricalVocabularies;
+    let policy = ValidationPolicy::new(Arc::new(policy), ValidationConstraints::default());
+    let context = VerifyContext::new()
+        .shared_policy(Arc::clone(policy.verification()))
+        .key_resolver(&resolver);
+    let request = VerificationRequest::default();
+    with_verified_request(document, &context, &request, &account(), |session| {
+        let signature = session.evidence().signatures()[0].identity();
+        let conditions = Conditions {
+            now: Instant::new(AT, 0).expect("a whole second"),
+            utc: &utc,
+            anchors: &anchors,
+            certificates: &[INTERMEDIATE],
+            accuracies: &[],
+            responders: &[],
+            crls,
+            responses: &[],
+        };
+        Ok(decide(&session, signature, &policy, &conditions, found))
     })
+    .expect("the signature is processed")
+    .expect("the decision completes")
 }
 
 #[test]
@@ -95,15 +96,15 @@ fn a_timestamped_historical_signature_is_decided_in_its_own_vocabulary() {
     let fixture = Fixture::historical();
     for (profile, response) in RESPONSES {
         let mut document = timestamped(&fixture, profile, response);
-        let without = decided(&fixture, &document, &[]);
+        let without = decided(&document, &[]);
         assert_eq!(
             without.decision,
             Decision::Finding(SubIndication::CertificateChainGeneralFailure),
             "{profile:?}"
         );
-        let supplied = decided(&fixture, &document, &CRLS);
+        let supplied = decided(&document, &CRLS);
         values_of(&fixture, &mut document, profile).expect("the values are added");
-        for found in [supplied, decided(&fixture, &document, &[])] {
+        for found in [supplied, decided(&document, &[])] {
             assert_eq!(found.decision, Decision::Passed, "{profile:?}: {found:?}");
             assert_eq!(found.stage, Some(Stage::WithTime), "{profile:?}");
             assert!(found.best.is_some_and(|best| best < AT), "{found:?}");
@@ -133,7 +134,7 @@ fn an_archived_historical_signature_has_both_tokens_judged() {
         ExtendedKind::Archive141,
         LTA_PRE_EN,
     );
-    let found = decided(&fixture, &document, &[]);
+    let found = decided(&document, &[]);
     assert_eq!(found.decision, Decision::Passed);
     let passed = |role| (role, TokenIntegrity::Intact, Some(Decision::Passed));
     assert_eq!(
@@ -177,7 +178,7 @@ fn a_timestamp_over_an_unreadable_one_is_left_out_with_it() {
             ]
             .concat();
             let document = XmlDocument::parse(&xml).expect("the document parses");
-            decided(&fixture, &document, &[])
+            decided(&document, &[])
         };
 
         // The token is of the signature value, not of the archived elements.
@@ -230,7 +231,7 @@ fn a_timestamp_that_names_no_canonicalization_uses_the_default_one() {
     assert_ne!(implicit, named);
     let read = |xml: &str| {
         let document = XmlDocument::parse(xml).expect("the document parses");
-        decided(&fixture, &document, &CRLS)
+        decided(&document, &CRLS)
     };
     assert_eq!(read(&implicit), read(named));
 

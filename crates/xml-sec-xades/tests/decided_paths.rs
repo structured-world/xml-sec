@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use structured_asn1::memory::{Memory, MemoryAccount};
-use structured_ltv::validation::{Anchor, Elements, Recognition, Requirements as Needs};
+use structured_ltv::validation::{Anchor, Recognition};
 use structured_pkix::temporal::{Instant, LeapTable};
 use xml_sec::XmlDocument;
 use xml_sec::document::NodeIdentity;
@@ -14,8 +14,8 @@ use xml_sec::xmldsig::{
     with_verified_request,
 };
 use xml_sec_xades::{
-    AlgorithmConstraints, ChainRejection, Conditions, DecidedPath, Inputs, Level, Outcome,
-    PathFailure, Requirements, SignatureDecision, TrustedAnchor, decide, validate,
+    ChainRejection, Conditions, DecidedPath, Inputs, Level, Outcome, PathFailure, Requirements,
+    SignatureDecision, TrustedAnchor, ValidationConstraints, ValidationPolicy, decide, validate,
     validate_on_decided_paths,
 };
 
@@ -48,8 +48,11 @@ fn utc() -> LeapTable<'static> {
     LeapTable::new(-2_208_988_800, 4_102_444_800, &[]).expect("UTC coverage")
 }
 
-/// `then` over the session of `xml` under a policy that judges no chain.
-fn in_session<R>(xml: &str, then: impl FnOnce(&Session<'_, '_, '_, '_>) -> R) -> R {
+/// `then` over the session of `xml` and its policy, which judges no chain.
+fn in_session<R>(
+    xml: &str,
+    then: impl FnOnce(&Session<'_, '_, '_, '_>, &ValidationPolicy) -> R,
+) -> R {
     in_session_under(CertificateValidityModel::Shell, xml, then)
 }
 
@@ -57,13 +60,16 @@ fn in_session<R>(xml: &str, then: impl FnOnce(&Session<'_, '_, '_, '_>) -> R) ->
 fn in_session_under<R>(
     model: CertificateValidityModel,
     xml: &str,
-    then: impl FnOnce(&Session<'_, '_, '_, '_>) -> R,
+    then: impl FnOnce(&Session<'_, '_, '_, '_>, &ValidationPolicy) -> R,
 ) -> R {
     let resolver = DefaultKeyResolver::new(KeyResolverConfig::default());
     let mut policy = VerificationPolicy::default();
     policy.key_trust.validity_model = model;
     policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
-    let context = VerifyContext::new().policy(policy).key_resolver(&resolver);
+    let policy = ValidationPolicy::new(Arc::new(policy), ValidationConstraints::default());
+    let context = VerifyContext::new()
+        .shared_policy(Arc::clone(policy.verification()))
+        .key_resolver(&resolver);
     let document = XmlDocument::parse(xml).expect("fixture parses");
     let account = Memory::new(Arc::new(MemoryAccount::new(1 << 25, 1 << 31)));
     with_verified_request(
@@ -71,7 +77,7 @@ fn in_session_under<R>(
         &context,
         &VerificationRequest::default(),
         &account,
-        |session| Ok(then(&session)),
+        |session| Ok(then(&session, &policy)),
     )
     .expect("the fixture is processed as XMLDSig")
 }
@@ -88,13 +94,13 @@ fn accepted(signature: NodeIdentity, found: &SignatureDecision<'_>) -> Option<Ac
 }
 
 /// The path the decision accepts for each signature, in document order.
-fn decided(session: &Session<'_, '_, '_, '_>) -> Vec<Accepted> {
+fn decided(session: &Session<'_, '_, '_, '_>, policy: &ValidationPolicy) -> Vec<Accepted> {
     under_conditions(ROOT, |conditions| {
         let signatures = session.evidence().signatures().iter();
         signatures
             .map(|entry| {
                 let signature = entry.identity();
-                decide(session, signature, conditions, |found| {
+                decide(session, signature, policy, conditions, |found| {
                     accepted(signature, found)
                 })
                 .expect("the decision completes")
@@ -115,26 +121,16 @@ fn under_conditions<R>(root: &[u8], then: impl FnOnce(&Conditions<'_>) -> R) -> 
         recognized_in_past: true,
         sunset: None,
     }];
-    let rules = AlgorithmConstraints::from_policy(&VerificationPolicy::default());
     let utc = utc();
-    rules.with(|crypto| {
-        then(&Conditions {
-            requirements: Needs {
-                crypto,
-                elements: Elements::NONE,
-                timestamp_delay: None,
-            },
-            reference_hashes: rules.reference_hashes(),
-            max_freshness_seconds: None,
-            now: Instant::new(AT, 0).expect("a whole second"),
-            utc: &utc,
-            anchors: &anchors,
-            certificates: &[],
-            accuracies: &[],
-            responders: &[],
-            crls: &[],
-            responses: &[],
-        })
+    then(&Conditions {
+        now: Instant::new(AT, 0).expect("a whole second"),
+        utc: &utc,
+        anchors: &anchors,
+        certificates: &[],
+        accuracies: &[],
+        responders: &[],
+        crls: &[],
+        responses: &[],
     })
 }
 
@@ -201,8 +197,8 @@ fn the_decided_path_carries_every_level() {
         (B_LT_COUNTERSIGNED, Requirements::LongTerm),
         (B_LTA, Requirements::Archival),
     ] {
-        in_session(xml, |session| {
-            let paths = decided(session);
+        in_session(xml, |session, policy| {
+            let paths = decided(session, policy);
             let root = paths[0].signature;
             let met = level(session, requirements, &[ROOT], &paths);
             assert!(matches!(met, Outcome::Assessed(true)), "{met:?}");
@@ -216,8 +212,8 @@ fn the_decided_path_carries_every_level() {
 fn a_decided_path_stands_after_its_certificates_ended() {
     // Every certificate ends in 2045: the decision accepted the path before
     // that, so validating the signature later does not refuse the path.
-    in_session(B_T, |session| {
-        let mut paths = decided(session);
+    in_session(B_T, |session, policy| {
+        let mut paths = decided(session, policy);
         paths[0].validated_at = Instant::new(2_400_000_000, 0).expect("a whole second");
         for requirements in [Requirements::Basic, Requirements::Timestamped] {
             let found = level(session, requirements, &[ROOT], &paths);
@@ -231,8 +227,8 @@ fn a_path_checked_earlier_does_not_move_the_validation_time() {
     // As for a signer whose certificate ended before its timestamp was made:
     // the path is checked while it was valid, the token at the time the
     // signature is validated at.
-    in_session(B_T, |session| {
-        let mut paths = decided(session);
+    in_session(B_T, |session, policy| {
+        let mut paths = decided(session, policy);
         paths[0].checked_at = Instant::new(1_775_000_000, 0).expect("a whole second");
         let met = level(session, Requirements::Timestamped, &[ROOT], &paths);
         assert!(matches!(met, Outcome::Assessed(true)), "{met:?}");
@@ -250,10 +246,10 @@ fn the_validity_model_says_when_an_authority_has_to_be_valid() {
         ),
         (CertificateValidityModel::Chain, None),
     ] {
-        in_session_under(model, EXPIRED_AUTHORITIES, |session| {
+        in_session_under(model, EXPIRED_AUTHORITIES, |session, policy| {
             let signature = session.evidence().signatures()[0].identity();
             let found = under_conditions(EXPIRED_AUTHORITIES_ROOT, |conditions| {
-                decide(session, signature, conditions, |found| {
+                decide(session, signature, policy, conditions, |found| {
                     let [chain] = found.chains() else {
                         panic!("one chain: {:?}", found.chains());
                     };
@@ -268,8 +264,8 @@ fn the_validity_model_says_when_an_authority_has_to_be_valid() {
 
 #[test]
 fn a_countersignature_needs_its_own_decided_path() {
-    in_session(B_LT_COUNTERSIGNED, |session| {
-        let mut paths = decided(session);
+    in_session(B_LT_COUNTERSIGNED, |session, policy| {
+        let mut paths = decided(session, policy);
         assert_eq!(paths.len(), 2);
         let counter = paths.pop().expect("the countersignature's path");
         let outcome = level(session, Requirements::LongTerm, &[ROOT], &paths);
@@ -283,8 +279,8 @@ fn a_supplied_path_proves_nothing_by_itself() {
     // at no anchor of this validation, one whose first certificate has
     // another key than the one that verified the signature, and an empty one.
     // One that lacks a member does not chain.
-    in_session(B_T, |session| {
-        let path = decided(session).remove(0);
+    in_session(B_T, |session, policy| {
+        let path = decided(session, policy).remove(0);
         let signature = path.signature;
         let checked_at = path.checked_at;
         let with = |certificates: Vec<Vec<u8>>, anchors: &[&[u8]]| {

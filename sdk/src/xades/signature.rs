@@ -4,7 +4,8 @@ use structured_asn1::memory::{Memory, MemoryError, OwnedText, OwnedVec, Work};
 use xml_sec::document::NodeIdentity;
 use xml_sec::xmldsig::{DsigError, VerifiedSession};
 use xml_sec_xades::{
-    ChainDecision, SignatureDecision, TimestampRole, TokenDecision, TokenIntegrity, refusal_finding,
+    ChainDecision, SignatureDecision, Syntax, TimestampRole, TokenDecision, TokenIntegrity,
+    refusal_finding,
 };
 
 use super::validate::incomplete;
@@ -117,7 +118,11 @@ pub(crate) fn decided(
             decision: found.decision(),
             stage: found.stage(),
             axes: found.current().map(|outcome| outcome.axes),
-            baseline: Baseline::Undetermined,
+            // EN 319 132-1 V1.3.1 §6 states its levels for its own properties.
+            baseline: match found.syntax() {
+                None | Some(Syntax::En319132) => Baseline::Undetermined,
+                Some(_) => Baseline::NotApplicable,
+            },
             timestamps,
             signer: match found.signer() {
                 Some(signer) => Some(copy(signer, memory)?),

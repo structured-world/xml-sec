@@ -11,8 +11,7 @@ use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
 use structured_ltv::pki::status::Status;
 use structured_ltv::validation::long_term::{Decision, Stage};
 use structured_ltv::validation::{
-    Anchor, Bits, Chain, Constraints, Element, Elements, Family, Hash, HashRule, Integrity,
-    Recognition, Requirements, SchemeRule, SubIndication, SuiteRule,
+    Anchor, Chain, Element, Elements, Family, Hash, Integrity, Recognition, SubIndication,
 };
 use structured_pkix::temporal::{Instant, LeapTable};
 use xml_sec::XmlDocument;
@@ -27,7 +26,8 @@ use xml_sec::xmldsig::{
 };
 use xml_sec_xades::{
     AlgorithmConstraints, ChainDecision, ChainRejection, Conditions, SignatureDecision,
-    TimestampRole, TokenDecision, TokenIntegrity, TrustedAnchor, ValidationError, decide,
+    TimestampRole, TokenDecision, TokenIntegrity, TrustedAnchor, ValidationConstraints,
+    ValidationError, ValidationPolicy, decide,
 };
 
 const ROOT: &[u8] = include_bytes!("fixtures/levels/root.der");
@@ -57,31 +57,33 @@ const AT: i64 = 1_800_000_000;
 /// `Memory` capacity and work ceiling of an ordinary validation.
 const AMPLE: (usize, usize) = (1 << 25, 1 << 31);
 
-const HASHES: &[HashRule] = &[HashRule {
-    hash: Hash::Sha256,
-    until: None,
-}];
-const RSA: &[SchemeRule] = &[SchemeRule {
-    family: Family::RsaPkcs1,
-    min_bits: 2048,
-    min_subgroup_bits: 0,
-    until: None,
-}];
-const SUITES: &[SuiteRule<'static>] = &[SuiteRule {
-    family: Family::RsaPkcs1,
-    key_bits: None,
-    hashes: &[Hash::Sha256],
-}];
-const REQUIREMENTS: Requirements<'static> = Requirements {
-    crypto: Constraints {
-        hashes: HASHES,
-        schemes: RSA,
-        suites: SUITES,
-        rsa_exponent_bits: Some(Bits { min: 17, max: 256 }),
-    },
-    elements: Elements::NONE,
-    timestamp_delay: None,
+/// The algorithms a decision admits. The session itself verifies under the
+/// default ones.
+#[derive(Debug, Clone, Copy)]
+struct Admitted<'a> {
+    digests: &'a [DigestAlgorithm],
+    signatures: &'a [SignatureAlgorithm],
+    rsa_bits: usize,
+}
+
+/// What the fixtures use.
+const ADMITTED: Admitted<'static> = Admitted {
+    digests: &[DigestAlgorithm::Sha256],
+    signatures: &[SignatureAlgorithm::RsaSha256],
+    rsa_bits: 2048,
 };
+
+impl Admitted<'_> {
+    fn policy(&self) -> VerificationPolicy {
+        let mut policy = VerificationPolicy {
+            digest_algorithms: Some(self.digests.iter().copied().collect()),
+            signature_algorithms: Some(self.signatures.iter().copied().collect()),
+            ..VerificationPolicy::default()
+        };
+        policy.key_trust.rsa_keys.minimum_modulus_bits = self.rsa_bits;
+        policy
+    }
+}
 
 fn instant(seconds: i64) -> Instant {
     Instant::new(seconds, 0).expect("a whole second")
@@ -113,9 +115,11 @@ fn signer_status(found: &SignatureDecision<'_>) -> Option<Status> {
 struct Case<'a> {
     xml: &'a str,
     anchors: &'a [TrustedAnchor<'a>],
-    requirements: Requirements<'a>,
-    reference_hashes: &'a [Hash],
-    max_freshness_seconds: Option<u64>,
+    algorithms: Admitted<'a>,
+    constraints: ValidationConstraints,
+    /// Whether the session has another policy than the decision, if an equal
+    /// one.
+    is_verified_apart: bool,
     now: i64,
     /// The position of the signature in document order.
     signature: usize,
@@ -152,9 +156,9 @@ impl<'a> Case<'a> {
         Self {
             xml,
             anchors,
-            requirements: REQUIREMENTS,
-            reference_hashes: &[Hash::Sha256],
-            max_freshness_seconds: None,
+            algorithms: ADMITTED,
+            constraints: ValidationConstraints::default(),
+            is_verified_apart: false,
             now: AT,
             signature: 0,
             detached: None,
@@ -200,16 +204,22 @@ impl<'a> Case<'a> {
             ..VerificationRequest::default()
         };
         let resolver: &dyn KeyResolver = if self.resolves_key { &resolver } else { &NoKey };
-        let context = VerifyContext::new().policy(policy).key_resolver(resolver);
+        let policy = ValidationPolicy::new(Arc::new(policy), self.constraints)
+            .judging_algorithms_by(&self.algorithms.policy());
+        let verification = if self.is_verified_apart {
+            Arc::new(VerificationPolicy::clone(policy.verification()))
+        } else {
+            Arc::clone(policy.verification())
+        };
+        let context = VerifyContext::new()
+            .shared_policy(verification)
+            .key_resolver(resolver);
         let document = XmlDocument::parse(self.xml).expect("fixture parses");
         let account = Memory::new(Arc::new(MemoryAccount::new(self.budget.0, self.budget.1)));
         let utc = LeapTable::new(-2_208_988_800, 4_102_444_800, &[]).expect("UTC coverage");
         with_verified_request(&document, &context, &request, &account, |session| {
             let signature = session.evidence().signatures()[self.signature].identity();
             let conditions = Conditions {
-                requirements: self.requirements,
-                reference_hashes: self.reference_hashes,
-                max_freshness_seconds: self.max_freshness_seconds,
                 now: instant(self.now),
                 utc: &utc,
                 anchors: self.anchors,
@@ -219,7 +229,7 @@ impl<'a> Case<'a> {
                 crls: self.held[1],
                 responses: self.held[2],
             };
-            Ok(decide(&session, signature, &conditions, visitor))
+            Ok(decide(&session, signature, &policy, &conditions, visitor))
         })
     }
 
@@ -463,31 +473,29 @@ fn a_token_answers_to_the_constraints_on_its_own_hash() {
     // Every token of the fixture is signed over SHA-256. A constraint on
     // suites is one on the signature, so it says nothing of the tokens.
     let anchors = [recognized(ROOT)];
-    let sha384 = [HashRule {
-        hash: Hash::Sha384,
-        until: None,
-    }];
+    let sha384 = Admitted {
+        digests: &[DigestAlgorithm::Sha384],
+        signatures: &[SignatureAlgorithm::RsaSha384],
+        ..ADMITTED
+    };
+    let no_suite = Admitted {
+        signatures: &[],
+        ..ADMITTED
+    };
     let refused = Decision::Finding(SubIndication::CryptoConstraintsFailureNoPoe);
-    for (hashes, suites, expected) in [
-        (HASHES, SUITES, Decision::Passed),
-        (&sha384[..], SUITES, refused),
-        (HASHES, &[], Decision::Passed),
+    for (algorithms, expected) in [
+        (ADMITTED, Decision::Passed),
+        (sha384, refused),
+        (no_suite, Decision::Passed),
     ] {
         let case = Case {
-            requirements: Requirements {
-                crypto: Constraints {
-                    hashes,
-                    suites,
-                    ..REQUIREMENTS.crypto
-                },
-                ..REQUIREMENTS
-            },
+            algorithms,
             ..Case::new(B_LT, &anchors)
         };
         let current = case
             .run(|found| found.tokens()[0].current())
             .expect("the decision completes");
-        assert_eq!(current, Some(expected), "{hashes:?} {suites:?}");
+        assert_eq!(current, Some(expected), "{algorithms:?}");
     }
 }
 
@@ -555,15 +563,10 @@ fn an_unreadable_signature_timestamp_is_still_held_to_the_delay() {
     let undecodable = format!("{}AAAA{}", &B_LT[..start], &B_LT[start + 4..]);
     for xml in [undecodable, with_empty_timestamp(B_LT)] {
         let under = |timestamp_delay| {
-            Case {
-                requirements: Requirements {
-                    timestamp_delay,
-                    ..REQUIREMENTS
-                },
-                ..Case::new(&xml, &anchors)
-            }
-            .run(|found| (found.decision(), found.best_signature_time()))
-            .expect("the decision completes")
+            let mut case = Case::new(&xml, &anchors);
+            case.constraints.max_timestamp_delay = timestamp_delay;
+            case.run(|found| (found.decision(), found.best_signature_time()))
+                .expect("the decision completes")
         };
         let late = Decision::Finding(SubIndication::SigConstraintsFailure);
         let now = Some(instant(AT));
@@ -1166,30 +1169,29 @@ fn over_a_sha512_manifest(method: &str) -> String {
 fn the_digest_of_a_manifest_object_answers_to_the_constraints() {
     let xml = over_a_sha512_manifest(RSA_SHA256);
     let anchors = [recognized(CONTENT_ROOT)];
-    let unmet = |reference_hashes, hashes| {
-        let mut case = Case {
+    let unmet = |digests: &[_], signatures: &[_]| {
+        let axes = Case {
             detached: Some(DETACHED),
             manifests: ManifestProcessing::Process,
             root: CONTENT_ROOT,
-            reference_hashes,
+            algorithms: Admitted {
+                digests,
+                signatures,
+                ..ADMITTED
+            },
             ..Case::new(&xml, &anchors)
-        };
-        case.requirements.crypto.hashes = hashes;
-        let axes = case.run(|found| found.current().map(|outcome| outcome.axes));
+        }
+        .run(|found| found.current().map(|outcome| outcome.axes));
         let axes = axes.expect("the decision completes").expect("it began");
         assert_eq!(axes.integrity, Integrity::Intact);
         axes.crypto.is_some()
     };
-    let both = [
-        HASHES[0],
-        HashRule {
-            hash: Hash::Sha512,
-            until: None,
-        },
-    ];
-    assert!(!unmet(&[Hash::Sha256, Hash::Sha512], &both));
-    assert!(unmet(&[Hash::Sha256, Hash::Sha512], HASHES));
-    assert!(unmet(&[Hash::Sha256], &both));
+    let (sha256, sha512) = (DigestAlgorithm::Sha256, DigestAlgorithm::Sha512);
+    let (rsa256, rsa512) = (SignatureAlgorithm::RsaSha256, SignatureAlgorithm::RsaSha512);
+    assert!(!unmet(&[sha256, sha512], &[rsa256]));
+    assert!(unmet(&[sha256], &[rsa256]));
+    // A hash admitted in a signature method is not admitted in a reference.
+    assert!(unmet(&[sha256], &[rsa256, rsa512]));
 }
 
 #[test]
@@ -1207,32 +1209,34 @@ fn a_parameterized_pss_signature_answers_to_the_constraints() {
          Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#sha384\"/>\
          </p:MaskGenerationFunction><p:SaltLength>20</p:SaltLength></p:RSAPSSParams>";
     let anchors = [recognized(CONTENT_ROOT)];
-    let rules = AlgorithmConstraints::from_policy(&VerificationPolicy::default());
-    let unmet = |parameters: &str, hashes: Option<&[HashRule]>| {
-        rules.with(|crypto| {
-            let crypto = match hashes {
-                Some(hashes) => Constraints { hashes, ..crypto },
-                None => crypto,
-            };
-            let axes = Case {
-                root: CONTENT_ROOT,
-                requirements: Requirements {
-                    crypto,
-                    ..REQUIREMENTS
-                },
-                ..Case::new(&over_a_sha512_manifest(&method(parameters)), &anchors)
-            }
-            .run(|found| found.current().map(|outcome| outcome.axes));
-            let axes = axes.expect("the decision completes").expect("it began");
-            assert_eq!(axes.integrity, Integrity::Intact);
-            axes.crypto.is_some()
+    let pss = |mgf_digest, salt_len| {
+        SignatureAlgorithm::RsaPss(RsaPssParameters {
+            digest: DigestAlgorithm::Sha256,
+            mgf_digest,
+            salt_len,
         })
     };
-    assert!(!unmet("", None));
-    assert!(!unmet("", Some(HASHES)));
-    assert!(!unmet(mixed, None));
+    let plain = pss(DigestAlgorithm::Sha256, 32);
+    let masked = pss(DigestAlgorithm::Sha384, 20);
+    let unmet = |parameters: &str, admitted: SignatureAlgorithm| {
+        let axes = Case {
+            root: CONTENT_ROOT,
+            algorithms: Admitted {
+                signatures: &[admitted],
+                ..ADMITTED
+            },
+            ..Case::new(&over_a_sha512_manifest(&method(parameters)), &anchors)
+        }
+        .run(|found| found.current().map(|outcome| outcome.axes));
+        let axes = axes.expect("the decision completes").expect("it began");
+        assert_eq!(axes.integrity, Integrity::Intact);
+        axes.crypto.is_some()
+    };
+    assert!(!unmet("", plain));
+    assert!(!unmet("", masked));
+    assert!(!unmet(mixed, masked));
     // The hash of the mask is part of what the value rests on.
-    assert!(unmet(mixed, Some(HASHES)));
+    assert!(unmet(mixed, plain));
 }
 
 /// The DER elements `der` consists of.
@@ -1452,27 +1456,23 @@ fn each_constraint_is_the_callers() {
             "{decision:?}"
         );
     };
-    let schemes = [SchemeRule {
-        min_bits: 3072,
-        ..RSA[0]
-    }];
     let mut short = base;
-    short.requirements.crypto.schemes = &schemes;
+    short.algorithms.rsa_bits = 3072;
     refused(&short);
     let mut unlisted_reference = base;
-    unlisted_reference.reference_hashes = &[];
+    unlisted_reference.algorithms.digests = &[];
     refused(&unlisted_reference);
     let mut unlisted_suite = base;
-    unlisted_suite.requirements.crypto.suites = &[];
+    unlisted_suite.algorithms.signatures = &[];
     refused(&unlisted_suite);
     let mut policy = base;
-    policy.requirements.elements = Elements::NONE.with(Element::SignaturePolicy);
+    policy.constraints.required_elements = Elements::NONE.with(Element::SignaturePolicy);
     assert_eq!(
         policy.decision(),
         Decision::Finding(SubIndication::SigConstraintsFailure)
     );
     let mut present = base;
-    present.requirements.elements = Elements::NONE
+    present.constraints.required_elements = Elements::NONE
         .with(Element::ClaimedSigningTime)
         .with(Element::SigningCertificate);
     assert_eq!(present.decision(), Decision::Passed);
@@ -1483,10 +1483,8 @@ fn an_expressed_freshness_of_zero_is_not_an_absent_one() {
     // §5.2.5.4: absent, the source's nextUpdate bounds it; zero seconds admit
     // no status issued before the time it is used for.
     let anchors = [recognized(ROOT)];
-    let strict = Case {
-        max_freshness_seconds: Some(0),
-        ..Case::new(B_LT, &anchors)
-    };
+    let mut strict = Case::new(B_LT, &anchors);
+    strict.constraints.max_revocation_age_seconds = Some(0);
     assert_eq!(
         strict.decision(),
         Decision::Finding(SubIndication::TryLater)
@@ -1677,27 +1675,28 @@ fn a_policy_with_a_larger_minimum_key_refuses_the_signature() {
     // policy pass them; those of a policy asking for 4096 do not, although
     // the value itself verified.
     let anchors = [recognized(ROOT)];
-    let under = |minimum| {
-        let mut policy = VerificationPolicy::default();
-        policy.key_trust.rsa_keys.minimum_modulus_bits = minimum;
-        let rules = AlgorithmConstraints::from_policy(&policy);
-        rules.with(|crypto| {
-            Case {
-                requirements: Requirements {
-                    crypto,
-                    elements: Elements::NONE,
-                    timestamp_delay: None,
-                },
-                reference_hashes: rules.reference_hashes(),
-                ..Case::new(B_LT, &anchors)
-            }
-            .run(decided)
-            .expect("the decision completes")
-        })
+    let under = |rsa_bits| {
+        let mut case = Case::new(B_LT, &anchors);
+        case.algorithms.rsa_bits = rsa_bits;
+        case.decision()
     };
     assert_eq!(under(2048), Decision::Passed);
     assert_eq!(
         under(4096),
         Decision::Finding(SubIndication::CryptoConstraintsFailureNoPoe)
+    );
+}
+
+#[test]
+fn a_session_verified_under_another_policy_is_not_decided() {
+    // The session applies the rules on keys, paths and vocabularies, so a
+    // decision under a policy it does not know would follow two at once.
+    let anchors = [recognized(ROOT)];
+    let mut case = Case::new(B_LT, &anchors);
+    case.is_verified_apart = true;
+    let refused = case.run(decided);
+    assert!(
+        matches!(refused, Err(ValidationError::OtherPolicy)),
+        "{refused:?}"
     );
 }

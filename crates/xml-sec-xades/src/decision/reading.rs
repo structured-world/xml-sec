@@ -30,7 +30,7 @@ use structured_xades::binary::{
 };
 use structured_xades::binding::{self, Selected, SignatureXml as _};
 use structured_xades::certificate::{self, Agreement};
-use structured_xades::container::{self, ContainerError};
+use structured_xades::container::{self, ContainerError, Syntax};
 use structured_xades::counter::Binding;
 use structured_xades::extended;
 use structured_xades::legacy::timestamp::{HashDataStamp, HashDataUri};
@@ -169,6 +169,11 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
             Self::Current { bound, .. } => bound,
             Self::Historical(prepared) => prepared.binding(),
         }
+    }
+
+    /// The syntax they are written in.
+    pub(super) fn syntax(&self) -> Syntax {
+        self.bound().containers().syntax()
     }
 
     /// How many signed references name a certificate. A historical signature

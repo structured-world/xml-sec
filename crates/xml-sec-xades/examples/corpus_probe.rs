@@ -34,7 +34,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 use structured_asn1::Parser;
 use structured_asn1::memory::{Memory, MemoryAccount};
-use structured_ltv::validation::{Element, Elements, Family, Hash};
+use structured_ltv::validation::{Family, Hash};
 use structured_pkix::Certificate;
 use structured_pkix::temporal::LeapTable;
 use xml_sec::XmlDocument;
@@ -913,14 +913,14 @@ fn facts(
     let text = ascii_view(&bytes);
     let trusted = read_anchors(anchors)?;
     let carried = readable(&pool(&text));
-    let policy = facts_policy(profile, at, resources)?;
-    let trust_anchor_signer = policy.key_trust.trust_anchor_signer;
-    let constraints = AlgorithmConstraints::from_policy(&policy);
+    let policy = Arc::new(facts_policy(profile, at, resources)?);
     let resolver = DefaultKeyResolver::new(KeyResolverConfig {
         trusted_certs: trusted.clone(),
         ..KeyResolverConfig::default()
     });
-    let context = VerifyContext::new().policy(policy).key_resolver(&resolver);
+    let context = VerifyContext::new()
+        .shared_policy(Arc::clone(&policy))
+        .key_resolver(&resolver);
     let document = match XmlDocument::parse_bytes(&bytes) {
         Ok(document) => document,
         Err(error) => return Ok(json!({ "parse": error.to_string() })),
@@ -953,25 +953,21 @@ fn facts(
         ..VerificationRequest::default()
     };
     let declared = settled_declarations(&text, &document, &expected, [&carried, &trusted], at)?;
-    let (integrity, integrity_refusal) = constraints.with(|crypto| {
-        let etsi_inputs = etsi::Inputs {
-            pool: &carried,
-            anchors: &trusted,
-            now: at,
-            // DSS's policy fails a signature without a claimed signing time
-            // (`SigningTime Level="FAIL"`); no other element is required.
-            requirements: structured_ltv::validation::Requirements {
-                crypto,
-                elements: Elements::NONE.with(Element::ClaimedSigningTime),
-                timestamp_delay: None,
-            },
-            reference_digests: constraints.reference_hashes(),
-            utc: &utc,
-            trust_anchor_signer,
-            accuracies: &accuracies,
-        };
-        integrity(&document, &request, &account, &declared, &etsi_inputs)
-    })?;
+    let etsi_inputs = etsi::Inputs {
+        pool: &carried,
+        anchors: &trusted,
+        now: at,
+        utc: &utc,
+        accuracies: &accuracies,
+    };
+    let (integrity, integrity_refusal) = integrity(
+        &document,
+        &request,
+        &account,
+        &policy,
+        &declared,
+        &etsi_inputs,
+    )?;
     let verified = with_verified_request(&document, &context, &request, &account, |session| {
         let entries = session.evidence().signatures();
         // Ids are reported only when both readings see the same signatures.
@@ -1344,7 +1340,7 @@ impl KeyResolver for SigningKeys {
 type Established = (Vec<(Value, Value)>, Option<Value>);
 
 /// Each signature's integrity (EN 319 102-1 5.2.7) and its ETSI indication
-/// under the compared profile's constraints (`inputs`). Integrity is
+/// under the constraints of the `compared` profile. Integrity is
 /// established under the widest profile with the signing certificate's key
 /// and no chain checked, so the references and value are known even where
 /// no path validates at `at` or the compared profile refuses the signature.
@@ -1352,6 +1348,7 @@ fn integrity(
     document: &XmlDocument,
     request: &VerificationRequest<'_>,
     account: &Memory,
+    compared: &VerificationPolicy,
     declared: &[etsi::Declared],
     inputs: &etsi::Inputs<'_>,
 ) -> Result<Established, Failure> {
@@ -1367,8 +1364,13 @@ fn integrity(
     policy.uris.references = UriTypeSet::new(true, true, true);
     // DSS reads every vocabulary under every policy.
     policy.xades_syntax = XadesSyntax::WithHistoricalVocabularies;
-    policy.key_trust.trust_anchor_signer = inputs.trust_anchor_signer;
-    let context = VerifyContext::new().policy(policy).key_resolver(&direct);
+    // Whether a signer that is itself an anchor is trusted without further
+    // checks (5.2.6.4 step 1(b)) is the compared profile's to say.
+    policy.key_trust.trust_anchor_signer = compared.key_trust.trust_anchor_signer;
+    let policy = etsi::policy(policy, compared);
+    let context = VerifyContext::new()
+        .shared_policy(Arc::clone(policy.verification()))
+        .key_resolver(&direct);
     // A document the discovery of signatures refuses (a policy ceiling, say)
     // is a refusal of the request, reported like any other.
     let identities = match context.signature_identities(document) {
@@ -1396,7 +1398,7 @@ fn integrity(
             let declared = declared.get(index).unwrap_or(&unknown);
             let at = |now| {
                 let inputs = etsi::Inputs { now, ..*inputs };
-                etsi::decide(&session, entry, declared, &inputs)
+                etsi::decide(&session, entry, &policy, declared, &inputs)
             };
             let mut computed = at(inputs.now);
             if computed["indication"] == "TOTAL_PASSED" {

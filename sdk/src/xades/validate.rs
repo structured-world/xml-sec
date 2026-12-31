@@ -1,5 +1,6 @@
 //! One validation: one verified session, one decision for each signature.
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -7,7 +8,6 @@ use alloc::vec::Vec;
 use structured_asn1::OwnedOid;
 use structured_asn1::memory::{MemoryError, MemoryReservation, OwnedVec, Work};
 use structured_cms::timestamp::{Accuracy, PolicyAccuracy};
-use structured_ltv::validation::Requirements as Needs;
 use xml_sec::XmlDocument;
 use xml_sec::document::NodeIdentity;
 use xml_sec::error::account_refusal;
@@ -19,14 +19,14 @@ use xml_sec::xmldsig::{
 };
 use xml_sec_xades::{
     AuthorityAccuracy, Conditions, ConfiguredResponder, DecidedPath, Inputs, Requirements,
-    TrustedAnchor, ValidationError, decide,
+    TrustedAnchor, ValidationError, ValidationPolicy, decide,
 };
 
 use super::signature::{self, Accepted, Judged};
 use super::{XADES, Xades, baseline, coverage};
 use crate::format::{Operation, Request};
 use crate::temporal::{Instant, LeapTable};
-use crate::{Detached, Error, Report, SignatureReport, Trust};
+use crate::{Baseline, Detached, Error, Report, SignatureReport, Trust};
 
 /// The error of an operation that `error` stopped.
 pub(crate) fn incomplete(error: DsigError) -> Error {
@@ -147,7 +147,7 @@ pub(crate) fn document<W: Work>(
     let policies = policies(trust, operation.work())?;
     let trusted = Trusted::read(trust, &policies, request.at)?;
     let policy = policy_at(&format.policy, trusted.now);
-    let listing = VerifyContext::new().shared_policy(Arc::clone(&policy));
+    let listing = VerifyContext::new().shared_policy(Arc::clone(policy.verification()));
     if listing
         .signature_identities(document)
         .map_err(incomplete)?
@@ -166,7 +166,7 @@ pub(crate) fn document<W: Work>(
         ..KeyResolverConfig::default()
     });
     let verification = VerifyContext::new()
-        .shared_policy(policy)
+        .shared_policy(Arc::clone(policy.verification()))
         .provider(&*format.provider)
         .key_resolver(&resolver)
         .lazy_external_resources(&resources);
@@ -178,7 +178,7 @@ pub(crate) fn document<W: Work>(
         operation.work(),
         |session| {
             let validation = Validation {
-                format,
+                policy: &policy,
                 request,
                 trusted: &trusted,
                 operation,
@@ -195,12 +195,14 @@ pub(crate) fn document<W: Work>(
 
 /// `policy` at `now`, which only a policy with an authorized period of its own
 /// depends on.
-fn policy_at(policy: &Arc<VerificationPolicy>, now: Instant) -> Arc<VerificationPolicy> {
-    let mut policy = Arc::clone(policy);
-    if policy.validity.is_some() {
-        Arc::make_mut(&mut policy).key_trust.verification_time = Some(now);
+fn policy_at(policy: &ValidationPolicy, now: Instant) -> Cow<'_, ValidationPolicy> {
+    if policy.verification().validity.is_none() {
+        return Cow::Borrowed(policy);
     }
-    policy
+    let mut verification = VerificationPolicy::clone(policy.verification());
+    verification.key_trust.verification_time = Some(now);
+    let verification = Arc::new(verification);
+    Cow::Owned(ValidationPolicy::new(verification, policy.constraints()))
 }
 
 /// The detached `objects` by name, read where the caller has them.
@@ -241,7 +243,7 @@ fn own_failure<W: Work>(session: VerifiedSession<'_, '_, '_, W>, position: usize
 
 /// Everything the decisions on one document share.
 struct Validation<'v, 'o, W: Work> {
-    format: &'v Xades,
+    policy: &'v ValidationPolicy,
     request: &'v Request<'v>,
     trusted: &'v Trusted<'v>,
     operation: &'v Operation<'o, W>,
@@ -279,7 +281,6 @@ impl<W: Work> Validation<'_, '_, W> {
     ) -> Result<Judged, Error> {
         let trusted = self.trusted;
         let evidence = &self.request.evidence;
-        let constraints = &self.format.constraints;
         let id = signature::id(session, signature)?;
         let covered = match status {
             // Whoever wrote its references, no signer is shown to have.
@@ -288,37 +289,27 @@ impl<W: Work> Validation<'_, '_, W> {
             }
             _ => coverage::of(session, signature)?,
         };
-        self.format
-            .algorithms
-            .with(|crypto| {
-                let conditions = Conditions {
-                    requirements: Needs {
-                        crypto,
-                        elements: constraints.required_elements,
-                        timestamp_delay: constraints.max_timestamp_delay,
-                    },
-                    reference_hashes: self.format.algorithms.reference_hashes(),
-                    max_freshness_seconds: constraints.max_revocation_age_seconds,
-                    now: trusted.now,
-                    utc: &trusted.utc,
-                    anchors: &trusted.anchors,
-                    certificates: evidence.certificates,
-                    accuracies: &trusted.accuracies,
-                    responders: &trusted.responders,
-                    crls: evidence.crls,
-                    responses: evidence.ocsp_responses,
-                };
-                let memory = session.execution().memory();
-                decide(session, signature, &conditions, |found| {
-                    signature::decided(signature, id, covered, found, memory)
-                })
-            })
-            .map_err(stopped)?
-            .map_err(Error::Resource)
+        let conditions = Conditions {
+            now: trusted.now,
+            utc: &trusted.utc,
+            anchors: &trusted.anchors,
+            certificates: evidence.certificates,
+            accuracies: &trusted.accuracies,
+            responders: &trusted.responders,
+            crls: evidence.crls,
+            responses: evidence.ocsp_responses,
+        };
+        let memory = session.execution().memory();
+        decide(session, signature, self.policy, &conditions, |found| {
+            signature::decided(signature, id, covered, found, memory)
+        })
+        .map_err(stopped)?
+        .map_err(Error::Resource)
     }
 
-    /// Set the baseline level of every signature that has a path. A level
-    /// reads the paths of its countersignatures too, so all are decided first.
+    /// Set the baseline level of every signature that has a path and that the
+    /// levels describe. A level reads the paths of its countersignatures too,
+    /// so all are decided first.
     fn baselines(
         &self,
         session: &VerifiedSession<'_, '_, '_, W>,
@@ -369,7 +360,7 @@ impl<W: Work> Validation<'_, '_, W> {
                 responses: evidence.ocsp_responses,
             };
             for (position, each) in judged.iter().enumerate() {
-                if each.accepted.is_none() {
+                if each.accepted.is_none() || each.parts.baseline == Baseline::NotApplicable {
                     continue;
                 }
                 let level = baseline::of(

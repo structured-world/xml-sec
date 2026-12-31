@@ -6,17 +6,20 @@
 //! certificate signed, and how a refusal before any decision reads in DSS's
 //! vocabulary.
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 use structured_asn1::memory::{Memory, Work};
 use structured_ltv::validation::long_term::Decision;
-use structured_ltv::validation::{Anchor, Hash, Indication, Recognition, Requirements};
+use structured_ltv::validation::{Anchor, Element, Elements, Indication, Recognition};
 use structured_pkix::Certificate;
 use structured_pkix::path::Bounds;
 use structured_pkix::temporal::{Instant, LeapTable};
+use xml_sec::policy::VerificationPolicy;
 use xml_sec::xmldsig::{
     DigestAlgorithm, SignatureAlgorithm, SignatureEvidence, VerifiedSession, compute_digest,
 };
-use xml_sec_xades::TimestampRole;
+use xml_sec_xades::{TimestampRole, ValidationConstraints, ValidationPolicy};
 
 /// What one `ds:Signature` declares, read from the document text.
 #[derive(Default)]
@@ -40,7 +43,7 @@ pub struct Declared {
     pub signer: Option<Vec<u8>>,
 }
 
-/// The conditions and constraints every signature of one comparison shares.
+/// The conditions every signature of one comparison shares.
 #[derive(Clone, Copy)]
 pub struct Inputs<'a> {
     /// Every readable certificate the document and its tokens carry.
@@ -49,15 +52,8 @@ pub struct Inputs<'a> {
     pub anchors: &'a [Vec<u8>],
     /// The validation time, Unix seconds.
     pub now: i64,
-    /// The profile's constraints.
-    pub requirements: Requirements<'a>,
-    /// The digests the profile accepts in a `Reference`.
-    pub reference_digests: &'a [Hash],
     /// Caller-approved UTC facts.
     pub utc: &'a LeapTable<'a>,
-    /// Whether the profile takes a signer that is itself an anchor as trusted
-    /// without further checks (clause 5.2.6.4 step 1(b)).
-    pub trust_anchor_signer: xml_sec::policy::TrustAnchorSigner,
     /// The stated accuracy of every authority whose tokens omit theirs.
     pub accuracies: &'a [xml_sec_xades::AuthorityAccuracy<'a>],
 }
@@ -66,6 +62,19 @@ pub struct Inputs<'a> {
 /// revocation freshness (`RevocationFreshness Level="IGNORE"`), so neither
 /// side may refuse a status as stale. A century in seconds.
 const FRESHNESS_IGNORED: u64 = 100 * 366 * 86_400;
+
+/// The policy of a session that verifies under `verification`, deciding under
+/// the constraints of the `compared` profile.
+pub fn policy(verification: VerificationPolicy, compared: &VerificationPolicy) -> ValidationPolicy {
+    let constraints = ValidationConstraints {
+        max_revocation_age_seconds: Some(FRESHNESS_IGNORED),
+        // DSS's policy fails a signature without a claimed signing time
+        // (`SigningTime Level="FAIL"`); no other element is required.
+        required_elements: Elements::NONE.with(Element::ClaimedSigningTime),
+        ..ValidationConstraints::default()
+    };
+    ValidationPolicy::new(Arc::new(verification), constraints).judging_algorithms_by(compared)
+}
 
 fn instant(seconds: i64) -> Instant {
     Instant::new(seconds, 0).expect("corpus times are in range")
@@ -285,11 +294,13 @@ pub(crate) fn search_bounds() -> Bounds {
 }
 
 /// The decision of [`xml_sec_xades::decide`] on the signature of `entry` under
-/// the comparison's conditions, in DSS's spelling. The policy of `session`
-/// trusts every carried key directly, so its result is integrity alone.
+/// the comparison's conditions, in DSS's spelling. `policy`, which `session`
+/// verified under, trusts every carried key directly, so the result of the
+/// session is integrity alone.
 pub fn decide<W: Work>(
     session: &VerifiedSession<'_, '_, '_, W>,
     entry: &SignatureEvidence,
+    policy: &ValidationPolicy,
     declared: &Declared,
     inputs: &Inputs<'_>,
 ) -> Value {
@@ -321,9 +332,6 @@ pub fn decide<W: Work>(
         .collect();
     let certificates: Vec<&[u8]> = inputs.pool.iter().map(Vec::as_slice).collect();
     let conditions = xml_sec_xades::Conditions {
-        requirements: inputs.requirements,
-        reference_hashes: inputs.reference_digests,
-        max_freshness_seconds: Some(FRESHNESS_IGNORED),
         now: instant(inputs.now),
         utc: inputs.utc,
         anchors: &anchors,
@@ -333,7 +341,7 @@ pub fn decide<W: Work>(
         crls: &[],
         responses: &[],
     };
-    xml_sec_xades::decide(session, entry.identity(), &conditions, |found| {
+    xml_sec_xades::decide(session, entry.identity(), policy, &conditions, |found| {
         let mut rendered = decided(found.decision(), &format!("{:?}", found.stage()));
         let judged = found
             .tokens()

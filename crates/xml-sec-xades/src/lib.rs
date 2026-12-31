@@ -10,8 +10,9 @@
 //! [`check_tokens`] reports each timestamp token's own checks, every token
 //! answered, where [`validate`] stops at the first that fails.
 //! [`decide`] concludes one signature by the validation processes of ETSI
-//! EN 319 102-1 under the caller's explicit [`Conditions`]: every chain of the
-//! signer and of each timestamp authority, their statuses and what each
+//! EN 319 102-1 under one [`ValidationPolicy`], the one the session was
+//! verified under, and the caller's explicit [`Conditions`]: every chain of
+//! the signer and of each timestamp authority, their statuses and what each
 //! timestamp proves to have existed. [`refusal_finding`] names the finding for
 //! a signature the `XMLDSig` processing refused before there was a value to
 //! decide on.
@@ -148,7 +149,7 @@ pub use create::{
 };
 pub use decision::{
     AlgorithmConstraints, ChainDecision, ChainRejection, Conditions, SignatureDecision,
-    TokenDecision, TokenFault, TrustedAnchor, decide,
+    TokenDecision, TokenFault, TrustedAnchor, ValidationConstraints, ValidationPolicy, decide,
 };
 #[cfg(feature = "produce")]
 pub use draft::{Draft, DraftError};

@@ -1,10 +1,122 @@
-//! A verification policy's algorithms as constraints of the ETSI process.
+//! The policy of a decision: that of its session with the constraints the
+//! ETSI process adds.
 
 use super::material::{Suite, hash_of, suite_of};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use structured_ltv::validation::{Constraints, Family, Hash, HashRule, SchemeRule, SuiteRule};
+use core::time::Duration;
+use structured_ltv::validation::{
+    Constraints, Elements, Family, Hash, HashRule, Requirements, SchemeRule, SuiteRule,
+};
 use xml_sec::policy::VerificationPolicy;
 use xml_sec::xmldsig::{DigestAlgorithm, RsaPssParameters, SignatureAlgorithm};
+
+/// What ETSI EN 319 102-1 V1.4.1 lets a policy require beyond which
+/// algorithms, keys and paths are admitted, which the verification policy
+/// says.
+///
+/// The default adds nothing: the standard states what then applies.
+#[derive(Debug, Clone, Copy)]
+pub struct ValidationConstraints {
+    /// The greatest age of a revocation status at the time it is used for.
+    /// `None` takes the period its own issuer states, and a status without
+    /// one is not fresh (§5.2.5.4). Zero admits no earlier status.
+    pub max_revocation_age_seconds: Option<u64>,
+    /// How long after the claimed signing time a signature timestamp may have
+    /// been made (§5.5.4 step 5). `None` sets no limit.
+    pub max_timestamp_delay: Option<Duration>,
+    /// What a signature has to carry beyond what its format and level require.
+    pub required_elements: Elements,
+}
+
+impl Default for ValidationConstraints {
+    fn default() -> Self {
+        Self {
+            max_revocation_age_seconds: None,
+            max_timestamp_delay: None,
+            required_elements: Elements::NONE,
+        }
+    }
+}
+
+/// The one policy of a decision. The session is verified under
+/// [`Self::verification`], and [`decide`](crate::decide) refuses a session
+/// verified under another, so no part of a decision follows other rules.
+#[derive(Debug, Clone)]
+pub struct ValidationPolicy {
+    verification: Arc<VerificationPolicy>,
+    constraints: ValidationConstraints,
+    algorithms: AlgorithmConstraints,
+}
+
+impl ValidationPolicy {
+    /// The policy `verification` with the further `constraints`. What it
+    /// admits is read once, here.
+    #[must_use]
+    pub fn new(verification: Arc<VerificationPolicy>, constraints: ValidationConstraints) -> Self {
+        Self {
+            algorithms: AlgorithmConstraints::from_policy(&verification),
+            verification,
+            constraints,
+        }
+    }
+
+    /// This policy, judging algorithms and key sizes by those `narrower`
+    /// admits.
+    ///
+    /// A signature that the verification policy refuses is not verified, so
+    /// all that is known of it is the refusal. To learn whether it is intact
+    /// and fails the constraints on algorithms alone (§5.2.8), verify it under
+    /// a policy that admits it and judge it by the narrower one.
+    #[must_use]
+    pub fn judging_algorithms_by(mut self, narrower: &VerificationPolicy) -> Self {
+        self.algorithms = AlgorithmConstraints::from_policy(narrower);
+        self
+    }
+
+    /// The policy to verify the session under, with
+    /// [`VerifyContext::shared_policy`](xml_sec::xmldsig::VerifyContext::shared_policy).
+    #[must_use]
+    pub fn verification(&self) -> &Arc<VerificationPolicy> {
+        &self.verification
+    }
+
+    /// The constraints beyond the verification policy.
+    #[must_use]
+    pub fn constraints(&self) -> ValidationConstraints {
+        self.constraints
+    }
+
+    /// Run `read` over the rules in the form the process takes.
+    pub(super) fn with_rules<R>(&self, read: impl FnOnce(&Rules<'_>) -> R) -> R {
+        self.algorithms.with(|crypto| {
+            read(&Rules {
+                requirements: Requirements {
+                    crypto,
+                    elements: self.constraints.required_elements,
+                    timestamp_delay: self.constraints.max_timestamp_delay,
+                },
+                reference_hashes: self.algorithms.reference_hashes(),
+                max_freshness_seconds: self.constraints.max_revocation_age_seconds,
+            })
+        })
+    }
+}
+
+/// A [`ValidationPolicy`] in the form the process takes.
+pub(super) struct Rules<'a> {
+    /// Its hashes and key schemes apply to timestamp tokens too, its suites to
+    /// the signature alone: they name the algorithms of `XMLDSig` signatures.
+    /// Those of tokens and certificates are the
+    /// `certificate_signature_algorithms` of the session's policy.
+    pub(super) requirements: Requirements<'a>,
+    /// The hashes admitted for a signed reference. `requirements` has one hash
+    /// list for every material, so a hash admitted there for a signature
+    /// suite is refused in a reference unless it is also listed here.
+    pub(super) reference_hashes: &'a [Hash],
+    /// None takes each source's own `nextUpdate` (§5.2.5.4).
+    pub(super) max_freshness_seconds: Option<u64>,
+}
 
 /// The cryptographic constraints (ETSI EN 319 102-1 V1.4.1 §5.2.8.4) that
 /// admit exactly what one verification policy admits, so the session and the
@@ -104,8 +216,7 @@ impl AlgorithmConstraints {
         }
     }
 
-    /// Run `read` over these constraints in the form
-    /// [`Conditions::requirements`](crate::Conditions::requirements) takes.
+    /// Run `read` over these constraints in the form the process takes.
     pub fn with<R>(&self, read: impl FnOnce(Constraints<'_>) -> R) -> R {
         let suites: Vec<SuiteRule<'_>> = self
             .suites
@@ -124,8 +235,7 @@ impl AlgorithmConstraints {
         })
     }
 
-    /// The hashes admitted for a signed reference, for
-    /// [`Conditions::reference_hashes`](crate::Conditions::reference_hashes).
+    /// The hashes admitted for a signed reference.
     #[must_use]
     pub fn reference_hashes(&self) -> &[Hash] {
         &self.references

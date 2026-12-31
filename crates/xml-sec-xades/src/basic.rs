@@ -244,6 +244,10 @@ pub enum ValidationError {
     /// names the profile where it matters.
     #[error("historical XAdES processing failed: {0:?}")]
     Ts101903(Box<crate::ts101903::Ts101903Error>),
+    /// A decision was asked for under another policy than the one its session
+    /// was verified under.
+    #[error("the session was verified under another policy than that of the decision")]
+    OtherPolicy,
 }
 
 /// A timestamp check that could not complete, with its original cause.

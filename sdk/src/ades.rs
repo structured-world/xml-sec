@@ -4,7 +4,6 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::time::Duration;
 
 use structured_pkix::temporal::{Instant, LeapTable, Transition};
 
@@ -29,33 +28,6 @@ pub use structured_ltv::validation::{
 };
 /// Time as the reports and the trust snapshot state it.
 pub use structured_pkix::temporal;
-
-/// The part of a format's policy that ETSI EN 319 102-1 defines for every
-/// `AdES` format; its other part admits algorithms, keys and paths.
-///
-/// The default adds none: ETSI EN 319 102-1 states what then applies.
-#[derive(Debug, Clone, Copy)]
-pub struct Constraints {
-    /// The greatest age of a revocation status at the time it is used for.
-    /// `None` takes the period its own issuer states, and a status without
-    /// one is not fresh (§5.2.5.4). Zero admits no earlier status.
-    pub max_revocation_age_seconds: Option<u64>,
-    /// How long after the claimed signing time a signature timestamp may have
-    /// been made (§5.5.4 step 5). `None` sets no limit.
-    pub max_timestamp_delay: Option<Duration>,
-    /// What a signature has to carry beyond what its format and level require.
-    pub required_elements: Elements,
-}
-
-impl Default for Constraints {
-    fn default() -> Self {
-        Self {
-            max_revocation_age_seconds: None,
-            max_timestamp_delay: None,
-            required_elements: Elements::NONE,
-        }
-    }
-}
 
 /// A certificate the caller trusts, and what its trust scheme says of it.
 #[derive(Debug, Clone)]

@@ -1,7 +1,7 @@
 //! The timestamp tokens of one signature as the validation processes read
 //! them (EN 319 102-1 V1.4.1 §5.4).
 
-use super::Conditions;
+use super::TrustedAnchor;
 use super::catalogue::Catalogue;
 use super::chains::{Evidence, PathFacts, path_facts};
 use super::long_term::Token;
@@ -147,7 +147,8 @@ pub(super) struct TokenScope<'c, 'd, 'a, 'v, 's, 'i, W: Work> {
     pub(super) check: OwnCheck<'d, 'd, 'a, 'v, 's, 'i, W>,
     pub(super) cms: &'c CmsProvider<'c>,
     pub(super) evidence: &'c Evidence<'d>,
-    pub(super) conditions: &'c Conditions<'c>,
+    pub(super) requirements: &'c Requirements<'c>,
+    pub(super) anchors: &'c [TrustedAnchor<'c>],
     pub(super) catalogue: &'c Catalogue<'c>,
 }
 
@@ -304,10 +305,9 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
         paths: &PathFacts<'_>,
     ) -> Result<(Outcome, Option<usize>), ValidationError> {
         let memory = self.evidence.memory;
-        let views = paths.views(self.conditions.anchors, memory)?;
-        let crypto = self.conditions.requirements.crypto;
+        let views = paths.views(self.anchors, memory)?;
         let deciding = paths
-            .deciding(&views, crypto, self.evidence.now, memory)
+            .deciding(&views, self.requirements.crypto, self.evidence.now, memory)
             .map_err(Error::from)?;
         let facts = Facts {
             format: Format::Conformant,
@@ -336,7 +336,7 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
         // The element constraints are on the signature, not on its tokens.
         let requirements = Requirements {
             elements: Elements::NONE,
-            ..self.conditions.requirements
+            ..*self.requirements
         };
         let outcome = structured_ltv::validation::validate(&facts, &requirements, memory)
             .map_err(Error::from)?;

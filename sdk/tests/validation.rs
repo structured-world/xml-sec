@@ -7,16 +7,15 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use structured_signature::xades::{Xades, XadesPolicy};
+use structured_signature::xades::{ValidationConstraints, Xades, XadesPolicy};
 use structured_signature::{
-    AnchorRecognition, Baseline, Cancellation, Constraints, Coverage, Decision, Detached,
-    Diagnostic, Error, Evidence, Indication, Integrity, Level, Memory, MemoryAccount, MemoryError,
-    Missing, Object, ObjectState, PolicyProfile, Qualification, Report, RustCryptoProvider,
-    SignatureReport, Stamped, SubIndication, TimestampState, Trust, TrustAnchor, TrustRecognition,
-    Utc, Validator,
+    AnchorRecognition, Baseline, Cancellation, Coverage, Decision, Detached, Diagnostic, Error,
+    Evidence, Indication, Integrity, Level, Memory, MemoryAccount, MemoryError, Missing, Object,
+    ObjectState, PolicyProfile, Qualification, Report, RustCryptoProvider, SignatureReport,
+    Stamped, SubIndication, TimestampState, Trust, TrustAnchor, TrustRecognition, Utc, Validator,
 };
 
-use xml_sec::policy::SigningPolicy;
+use xml_sec::policy::{SigningPolicy, XadesSyntax};
 use xml_sec::xmldsig::{RsaSigningKey, SignContext, UriTypeSet};
 
 macro_rules! fixture {
@@ -279,16 +278,27 @@ fn plain(content: &str, kind: &str, key_info: &str) -> String {
 
 /// [`plain`] with `object` after the `KeyInfo` of the signature.
 fn plain_with_object(content: &str, kind: &str, key_info: &str, object: &str) -> String {
+    signed(content, &reference("#part", kind), key_info, object)
+}
+
+/// A template of a reference to `uri` with the attributes `kind`.
+fn reference(uri: &str, kind: &str) -> String {
+    format!(
+        "<ds:Reference URI=\"{uri}\"{kind}><ds:Transforms>\
+         <ds:Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/></ds:Transforms>\
+         <ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\
+         <ds:DigestValue/></ds:Reference>"
+    )
+}
+
+fn signed(content: &str, references: &str, key_info: &str, object: &str) -> String {
     let mut policy = SigningPolicy::default();
     policy.uris.references = UriTypeSet::ALL;
     let template = format!(
         "<doc>{content}<ds:Signature xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:SignedInfo>\
          <ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\
          <ds:SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\"/>\
-         <ds:Reference URI=\"#part\"{kind}><ds:Transforms>\
-         <ds:Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/></ds:Transforms>\
-         <ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\
-         <ds:DigestValue/></ds:Reference></ds:SignedInfo><ds:SignatureValue/>\
+         {references}</ds:SignedInfo><ds:SignatureValue/>\
          <ds:KeyInfo><ds:X509Data>{key_info}</ds:X509Data></ds:KeyInfo>{object}</ds:Signature></doc>"
     );
     let key = RsaSigningKey::from_pkcs8_pem(CONTENT_KEY).expect("the fixture key");
@@ -604,9 +614,9 @@ fn the_constraints_of_the_policy_apply_to_the_decision() {
     // Every status of the fixture is older than no time at all.
     let mut policy =
         XadesPolicy::from_profile(&RustCryptoProvider, PolicyProfile::Xades).expect("the profile");
-    policy.constraints = Constraints {
+    policy.constraints = ValidationConstraints {
         max_revocation_age_seconds: Some(0),
-        ..Constraints::default()
+        ..ValidationConstraints::default()
     };
     let format = Xades::new(Arc::new(RustCryptoProvider), policy).expect("the policy");
     let report = Validator::without_formats(trust(ROOT))
@@ -620,6 +630,108 @@ fn the_constraints_of_the_policy_apply_to_the_decision() {
         only(&report).decision(),
         Decision::Finding(SubIndication::TryLater)
     );
+}
+
+/// The report on a signature that signs properties in the vocabulary of
+/// `namespace`, claiming to be made at `time`.
+fn historical(namespace: &str, kind: &str, time: &str) -> Report {
+    // ETSI TS 101 903 V1.1.1 has digest elements of its own.
+    let digest = if namespace.ends_with("v1.1.1#") {
+        "x"
+    } else {
+        "ds"
+    };
+    // The digest, issuer and serial number of `CONTENT_SIGNER`.
+    let object = format!(
+        "<ds:Object><x:QualifyingProperties xmlns:x=\"{namespace}\" Target=\"#sig\">\
+         <x:SignedProperties Id=\"part\"><x:SignedSignatureProperties>\
+         <x:SigningTime>{time}</x:SigningTime><x:SigningCertificate><x:Cert><x:CertDigest>\
+         <{digest}:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\
+         <{digest}:DigestValue>MjAKJI2xvz9+Im/QHwtBQMfRr7NvXdI2UanV9ElJF/Q=</{digest}:DigestValue>\
+         </x:CertDigest><x:IssuerSerial>\
+         <ds:X509IssuerName>CN=xml-sec XAdES Test Intermediate</ds:X509IssuerName>\
+         <ds:X509SerialNumber>610837234052056170404660979364653163146454188446</ds:X509SerialNumber>\
+         </x:IssuerSerial></x:Cert></x:SigningCertificate><x:SignaturePolicyIdentifier>\
+         <x:SignaturePolicyImplied/></x:SignaturePolicyIdentifier></x:SignedSignatureProperties>\
+         </x:SignedProperties></x:QualifyingProperties></ds:Object>"
+    );
+    let references = [
+        reference("#data", ""),
+        reference("#part", &format!(" Type=\"{kind}\"")),
+    ]
+    .concat();
+    let data = "<data Id=\"data\"/>";
+    // No reference covers the element itself, so naming it changes no digest.
+    let document = signed(data, &references, &carried_certificate(), &object).replacen(
+        "<ds:Signature ",
+        "<ds:Signature Id=\"sig\" ",
+        1,
+    );
+    let mut policy =
+        XadesPolicy::from_profile(&RustCryptoProvider, PolicyProfile::Xades).expect("the profile");
+    policy.verification.xades_syntax = XadesSyntax::WithHistoricalVocabularies;
+    let format = Xades::new(Arc::new(RustCryptoProvider), policy).expect("the policy");
+    Validator::without_formats(trust(CONTENT_ROOT))
+        .with_format(format)
+        .expect("one format")
+        .validate(document.as_bytes())
+        .at(AT)
+        .with_evidence(Evidence {
+            certificates: &[CONTENT_INTERMEDIATE],
+            ..Evidence::default()
+        })
+        .execute(&ample())
+        .expect("the validation completes")
+}
+
+const PRE_EN: (&str, &str) = (
+    "http://uri.etsi.org/01903/v1.3.2#",
+    "http://uri.etsi.org/01903#SignedProperties",
+);
+
+#[test]
+fn the_baseline_levels_do_not_describe_a_historical_signature() {
+    // EN 319 132-1 V1.3.1 §6 defines its levels for its own properties.
+    let v111 = (
+        "http://uri.etsi.org/01903/v1.1.1#",
+        "http://uri.etsi.org/01903/v1.1.1#SignedProperties",
+    );
+    let v122 = (
+        "http://uri.etsi.org/01903/v1.2.2#",
+        "http://uri.etsi.org/01903/v1.2.2#SignedProperties",
+    );
+    for (namespace, kind) in [v111, v122, PRE_EN] {
+        let report = historical(namespace, kind, "2026-06-01T00:00:00Z");
+        let signature = only(&report);
+        assert_eq!(signature.integrity(), Some(Integrity::Intact));
+        assert!(
+            signature.chains().iter().any(|chain| chain.accepted),
+            "{namespace}: {signature:?}"
+        );
+        assert!(signature.claimed_at().is_some(), "{namespace}: it is read");
+        assert_eq!(
+            signature.baseline(),
+            Baseline::NotApplicable,
+            "{namespace}: {signature:?}"
+        );
+    }
+}
+
+#[test]
+fn the_year_before_the_first_is_the_first_before_the_common_era() {
+    // XML Schema 1.0 Part 2 §3.2.7: there is no year 0000.
+    let claimed = |time| {
+        let report = historical(PRE_EN.0, PRE_EN.1, time);
+        let signature = only(&report);
+        let claimed = signature.claimed_at();
+        claimed
+            .unwrap_or_else(|| panic!("{time}: {signature:?}"))
+            .seconds()
+    };
+    let first = claimed("0001-01-01T00:00:00Z");
+    assert_eq!(first - claimed("-0001-12-31T00:00:00Z"), 86_400);
+    // 1 BCE is the leap year before the first.
+    assert_eq!(first - claimed("-0001-01-01T00:00:00Z"), 366 * 86_400);
 }
 
 #[test]

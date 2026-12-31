@@ -5,12 +5,12 @@
 //! (§5.3), with-time (§5.5) and long-term (§5.6) processes decide. No
 //! signature, digest or path is judged by a second algorithm here.
 
-mod algorithms;
 mod catalogue;
 mod chains;
 mod deciding;
 mod long_term;
 mod material;
+mod policy;
 mod reading;
 mod signer;
 mod stamps;
@@ -40,14 +40,15 @@ use structured_asn1::{Parser, Reader};
 use structured_ltv::pki::status::Status;
 use structured_ltv::validation::long_term::{Decision, Stage};
 use structured_ltv::validation::{
-    Anchor as Recognized, Chain, Changes, Context, Element, Elements, Facts, Format, Hash,
-    Material, Order, Outcome, Path, Reference, Requirements, SubIndication, Time,
+    Anchor as Recognized, Chain, Changes, Context, Element, Elements, Facts, Format, Material,
+    Order, Outcome, Path, Reference, Requirements, SubIndication, Time,
 };
 use structured_pkix::Certificate;
 use structured_pkix::crl::CertificateList;
 use structured_pkix::ocsp::BasicResponse;
 use structured_pkix::path::Anchor;
 use structured_pkix::temporal::{Instant, LeapTable};
+use structured_xades::container::Syntax;
 use structured_xades::counter::Binding;
 use structured_xades::timestamp::{TokenProfile, TokenView};
 use structured_xades::xml::{Access, Xml as _};
@@ -55,9 +56,10 @@ use xml_sec::document::{DocumentIdentity, NodeIdentity};
 use xml_sec::policy::TimestampTokenEncoding;
 use xml_sec::xmldsig::{DsigError, DsigStatus, FailureReason, VerifiedSession, VerifyResult};
 
-pub use algorithms::AlgorithmConstraints;
 pub use chains::ChainRejection;
 pub(crate) use chains::refuses_chain;
+use policy::Rules;
+pub use policy::{AlgorithmConstraints, ValidationConstraints, ValidationPolicy};
 pub use stamps::{TokenDecision, TokenFault};
 
 /// A trust anchor and what the caller's trust scheme says about it. Nothing
@@ -76,28 +78,11 @@ pub struct TrustedAnchor<'a> {
     pub sunset: Option<Instant>,
 }
 
-/// Everything a decision takes from outside the document. The compiled policy
-/// of the session governs which algorithms, keys and paths are admitted at
-/// all; these are the validation constraints of the process itself.
+/// What one decision takes as true from the caller, and the evidence the
+/// caller obtained. What is required of a signature is the
+/// [`ValidationPolicy`].
 #[derive(Clone, Copy)]
 pub struct Conditions<'a> {
-    /// The cryptographic constraints with their expiry dates, the elements a
-    /// signature must carry beyond its format's own and the maximum delay of
-    /// a signature timestamp, where one applies.
-    ///
-    /// The hashes and the key schemes apply to timestamp tokens too, the
-    /// suites to the signature alone: they name the algorithms of `XMLDSig`
-    /// signatures. Those of tokens and certificates are the
-    /// `certificate_signature_algorithms` of the session's policy.
-    pub requirements: Requirements<'a>,
-    /// The hashes admitted for a signed reference. `requirements` has one hash
-    /// list for every material, so a hash admitted there for a signature
-    /// suite is refused in a reference unless it is also listed here.
-    pub reference_hashes: &'a [Hash],
-    /// The maximum age of a revocation status at the time it is used for. None
-    /// takes each source's own `nextUpdate`, and a source without one is not
-    /// fresh (§5.2.5.4).
-    pub max_freshness_seconds: Option<u64>,
     /// The current time of the validation.
     pub now: Instant,
     /// Caller-authenticated UTC facts with explicit coverage.
@@ -176,6 +161,7 @@ pub struct SignatureDecision<'a> {
     current: Option<Outcome>,
     best_signature_time: Option<Instant>,
     claimed_time: Option<Instant>,
+    syntax: Option<Syntax>,
     signer: Option<&'a Certificate<'a>>,
     signer_status: Option<Status>,
     countersigns: Option<bool>,
@@ -221,6 +207,14 @@ impl<'a> SignatureDecision<'a> {
     #[must_use]
     pub fn claimed_time(&self) -> Option<Instant> {
         self.claimed_time
+    }
+
+    /// The syntax its signed properties were read in; none when it has none or
+    /// they were not read. The baseline levels describe
+    /// [`Syntax::En319132`] alone.
+    #[must_use]
+    pub fn syntax(&self) -> Option<Syntax> {
+        self.syntax
     }
 
     /// The signing certificate, DER.
@@ -336,7 +330,11 @@ impl PathFacts<'_> {
 }
 
 /// Decide `signature` by the validation processes of ETSI EN 319 102-1
-/// V1.4.1 under `conditions`.
+/// V1.4.1 under `policy`, given `conditions`.
+///
+/// The session must have been verified under
+/// [`ValidationPolicy::verification`]: algorithms, keys, paths, vocabularies
+/// and resource limits come from that one policy.
 ///
 /// The session must have checked the signature's value and references; its
 /// key need not have been established by a path, since every path of the
@@ -356,10 +354,26 @@ impl PathFacts<'_> {
 /// Nothing is fetched: only the document and `conditions` are read.
 ///
 /// # Errors
-/// Returns the original cause of a check that could not complete: an
-/// exhausted budget, a failing provider, or a signature whose `XMLDSig`
+/// Returns [`ValidationError::OtherPolicy`] for a session verified under
+/// another policy, and the original cause of a check that could not complete:
+/// an exhausted budget, a failing provider, or a signature whose `XMLDSig`
 /// processing was refused before its value was checked.
 pub fn decide<W: Work, R>(
+    session: &VerifiedSession<'_, '_, '_, W>,
+    signature: NodeIdentity,
+    policy: &ValidationPolicy,
+    conditions: &Conditions<'_>,
+    visitor: impl for<'a> FnOnce(&SignatureDecision<'a>) -> R,
+) -> Result<R, ValidationError> {
+    if !core::ptr::eq(session.policy(), &raw const **policy.verification()) {
+        return Err(ValidationError::OtherPolicy);
+    }
+    policy.with_rules(|rules| decide_by(rules, session, signature, conditions, visitor))
+}
+
+/// [`decide`] by the `rules` of the policy.
+fn decide_by<W: Work, R>(
+    rules: &Rules<'_>,
     session: &VerifiedSession<'_, '_, '_, W>,
     signature: NodeIdentity,
     conditions: &Conditions<'_>,
@@ -421,6 +435,7 @@ pub fn decide<W: Work, R>(
         parser: &parser,
         reader: &reader,
         stated: &stated,
+        rules,
         conditions,
     };
     let Some(signed) = &signed else {
@@ -595,6 +610,7 @@ struct Scope<'c, 'a, 'v, 's, 'i, W: Work> {
     parser: &'c Parser,
     reader: &'c Reader<'c>,
     stated: &'c [accuracy::Stated<'c>],
+    rules: &'c Rules<'c>,
     conditions: &'c Conditions<'c>,
 }
 
@@ -897,7 +913,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             responders: conditions.responders,
             configured,
             utc: conditions.utc,
-            max_freshness_seconds: conditions.max_freshness_seconds,
+            max_freshness_seconds: self.rules.max_freshness_seconds,
             now: conditions.now,
             memory,
         };
@@ -963,7 +979,8 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             },
             cms: &self.session.cms_provider(),
             evidence,
-            conditions: self.conditions,
+            requirements: &self.rules.requirements,
+            anchors: self.conditions.anchors,
             catalogue,
         }
         .assess()
@@ -1071,6 +1088,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             current: None,
             best_signature_time: None,
             claimed_time,
+            syntax: self.signed.map(Signed::syntax),
             signer,
             signer_status: None,
             countersigns: self.countersigns,
@@ -1095,16 +1113,16 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         let paths = path_facts(self.session, signer, evidence)
             .map_err(|error| ValidationError::Status(Box::new(error)))?;
         let views = paths.views(conditions.anchors, memory)?;
-        let crypto = conditions.requirements.crypto;
+        let requirements = &self.rules.requirements;
         let deciding = paths
-            .deciding(&views, crypto, conditions.now, memory)
+            .deciding(&views, requirements.crypto, conditions.now, memory)
             .map_err(Error::from)?;
         let method = self.signature_method()?;
         let materials = signature_materials(
             method,
             self.result,
             signer,
-            conditions.reference_hashes,
+            self.rules.reference_hashes,
             memory,
         )?;
         let references = self.references(memory)?;
@@ -1133,12 +1151,11 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             changes: Changes::NotApplicable,
             now: conditions.now,
         };
-        let proven = provable(&materials, &conditions.requirements, conditions.now);
-        let value = Catalogue::VALUE;
-        let position = deciding.position;
+        let proven = provable(&materials, requirements, conditions.now);
+        let (value, position) = (Catalogue::VALUE, deciding.position);
         let own = past(value, proven, signer, &paths, position, catalogue, memory)?;
         let report = LongTerm {
-            requirements: &conditions.requirements,
+            requirements,
             anchors: conditions.anchors,
             model: self.session.certificate_path_validity().model,
             catalogue,

@@ -16,15 +16,16 @@ use alloc::sync::Arc;
 
 use structured_asn1::memory::{MemoryError, Work};
 use xml_sec::XmlDocument;
-use xml_sec_xades::AlgorithmConstraints;
+use xml_sec_xades::ValidationPolicy;
 
 pub use xml_sec::policy::{PolicyProfile, VerificationPolicy};
 pub use xml_sec::provider::CryptoProvider;
 #[cfg(feature = "rustcrypto")]
 pub use xml_sec::provider::RustCryptoProvider;
+pub use xml_sec_xades::ValidationConstraints;
 
 use crate::format::{BoxedDocument, Document, Format, FormatId, Operation, Recognition, Request};
-use crate::{Constraints, Error, Report, Trust};
+use crate::{Error, Report, Trust};
 use xml_sec::policy::{
     PolicyCompileContext, PolicyCompiler, SignatureConstraints, VerificationTrustMode,
 };
@@ -43,7 +44,7 @@ pub struct XadesPolicy {
     /// anchors, and the report states the baseline level.
     pub verification: VerificationPolicy,
     /// What the validation process requires beyond that.
-    pub constraints: Constraints,
+    pub constraints: ValidationConstraints,
 }
 
 impl XadesPolicy {
@@ -79,7 +80,7 @@ impl XadesPolicy {
             .with_external_locations(true, true);
         Ok(Self {
             verification,
-            constraints: Constraints::default(),
+            constraints: ValidationConstraints::default(),
         })
     }
 }
@@ -87,9 +88,7 @@ impl XadesPolicy {
 /// The `XAdES` format under one policy, fixed when it is made.
 pub struct Xades {
     provider: Arc<dyn CryptoProvider>,
-    policy: Arc<VerificationPolicy>,
-    algorithms: AlgorithmConstraints,
-    constraints: Constraints,
+    policy: ValidationPolicy,
 }
 
 impl Xades {
@@ -115,9 +114,7 @@ impl Xades {
             cause: Box::new(cause),
         })?;
         Ok(Self {
-            algorithms: AlgorithmConstraints::from_policy(&policy),
-            policy: Arc::new(policy),
-            constraints,
+            policy: ValidationPolicy::new(Arc::new(policy), constraints),
             provider,
         })
     }
@@ -147,7 +144,7 @@ impl<W: Work> Format<W> for Xades {
         operation.work().charge_work(input.len() as u64)?;
         operation.checkpoint()?;
         Ok(
-            match XmlDocument::parse_bytes_with_policy(input, &*self.policy) {
+            match XmlDocument::parse_bytes_with_policy(input, &**self.policy.verification()) {
                 Ok(document) => Recognition::Recognized(Box::new(Read {
                     format: self,
                     document,

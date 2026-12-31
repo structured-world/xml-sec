@@ -12,7 +12,6 @@ implied by this documentation.
 | Goal | Guide |
 | --- | --- |
 | Sign, authorize signed targets, encrypt and decrypt in Rust | [Policy-bound Rust API](rust-api.md) |
-| Validate the signatures of a document, up to B-LTA, with one call | [`structured-signature`](../sdk/README.md) |
 | Call the policy-bound API from C or C++ | [C API](c-api.md) |
 | Sign, encrypt or decrypt an `xmlDocPtr` tree document in place, without libxml2 | [Tree documents](c-api.md#tree-documents) |
 | Run high-level and low-level examples | [Executable examples](examples.md) |
