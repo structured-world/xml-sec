@@ -292,20 +292,27 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
         Ok(elements)
     }
 
-    /// The timestamp properties of the signature.
+    /// The timestamp properties of the signature. Those over references whose
+    /// names are not read are added to `unsupported`.
     pub(super) fn timestamps(
         &self,
+        session: &VerifiedSession<'v, 's, 'i, W>,
         access: &DocAccess<'_, 'a, 'v, 's, 'i, W>,
+        unsupported: &mut OwnedVec<NodeIdentity>,
     ) -> Result<Timestamps<'_, 'a, 'v, 's, 'i, W>, ValidationError> {
         match self {
-            Self::Current { bound, .. } => extended::prepare(access, bound, ReferenceSyntax::V2)
-                .map(|properties| Timestamps::Current { bound, properties })
-                .map_err(|error| {
-                    unprepared(match error {
-                        extended::Error::Property(error) => prepare::Error::Property(error),
-                        extended::Error::Timestamp(error) => prepare::Error::Timestamp(error),
+            Self::Current { bound, .. } => {
+                let original = admits(session.xades_syntax(), Profile::PreEn);
+                let syntax = reference_syntax(access, bound, original, unsupported)?;
+                extended::prepare(access, bound, syntax)
+                    .map(|properties| Timestamps::Current { bound, properties })
+                    .map_err(|error| {
+                        unprepared(match error {
+                            extended::Error::Property(error) => prepare::Error::Property(error),
+                            extended::Error::Timestamp(error) => prepare::Error::Timestamp(error),
+                        })
                     })
-                }),
+            }
             Self::Historical(prepared) => {
                 legacy::inventory(access, prepared, HashDataUri::Standard)
                     .map(Timestamps::Historical)
@@ -371,6 +378,62 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
         }
         Ok((found.sources, found.unread))
     }
+}
+
+/// The names the timestamps over references use in a signature whose signed
+/// properties are those of EN 319 132-1. Its unsigned properties are added
+/// later, by whoever extends it, and can still use the names of ETSI TS 101 903
+/// V1.4.2 §7.5, which take the references of that specification into their
+/// input. They are read when they are `admitted` and the only ones; otherwise
+/// each is added to `unsupported`, since one input cannot follow both.
+fn reference_syntax<W: Work>(
+    access: &DocAccess<'_, '_, '_, '_, '_, W>,
+    bound: &Selected<Doc<'_, '_, '_, '_, W>>,
+    admitted: bool,
+    unsupported: &mut OwnedVec<NodeIdentity>,
+) -> Result<ReferenceSyntax, ValidationError> {
+    let layout = bound.containers();
+    let Some(unsigned) = layout.unsigned() else {
+        return Ok(ReferenceSyntax::V2);
+    };
+    let is_named = |node, namespace, locals: [&str; 2]| {
+        for local in locals {
+            if named(access, node, Name { namespace, local })? {
+                return Ok::<_, ValidationError>(true);
+            }
+        }
+        Ok(false)
+    };
+    let namespace = layout.syntax().namespace();
+    let mut current = false;
+    for group in access.children(unsigned) {
+        let group = group.map_err(child)?;
+        let local = "UnsignedSignatureProperties";
+        if !named(access, group, Name { namespace, local })? {
+            continue;
+        }
+        for node in access.children(group) {
+            let node = node.map_err(child)?;
+            if is_named(
+                node,
+                namespace,
+                ["SigAndRefsTimeStamp", "RefsOnlyTimeStamp"],
+            )? {
+                unsupported.try_push(node).map_err(Error::from)?;
+            }
+            current = current
+                || is_named(
+                    node,
+                    XADES_141,
+                    ["SigAndRefsTimeStampV2", "RefsOnlyTimeStampV2"],
+                )?;
+        }
+    }
+    if admitted && !current && !unsupported.is_empty() {
+        unsupported.clear();
+        return Ok(ReferenceSyntax::Original);
+    }
+    Ok(ReferenceSyntax::V2)
 }
 
 /// The properties that hold encapsulated values (EN 319 132-1 V1.3.1 §5.4).

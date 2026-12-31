@@ -170,6 +170,7 @@ pub struct SignatureDecision<'a> {
     chains: &'a [ChainDecision<'a>],
     tokens: &'a [TokenDecision],
     token_faults: &'a [TokenFault],
+    unsupported_timestamps: &'a [NodeIdentity],
     truncated: bool,
     unread: Option<&'a ValidationError>,
 }
@@ -246,6 +247,15 @@ impl<'a> SignatureDecision<'a> {
     #[must_use]
     pub fn token_faults(&self) -> &'a [TokenFault] {
         self.token_faults
+    }
+
+    /// Timestamp properties over references that were not looked at and are
+    /// not among [`Self::tokens`]: they use the names of ETSI TS 101 903 in an
+    /// EN 319 132-1 signature, and the policy does not admit those or the
+    /// signature uses both kinds.
+    #[must_use]
+    pub fn unsupported_timestamps(&self) -> &'a [NodeIdentity] {
+        self.unsupported_timestamps
     }
 
     /// Whether a bound of the policy stopped a path search. A conclusion other
@@ -353,13 +363,14 @@ pub fn decide<W: Work, R>(
     // unsigned is read of another.
     let mut sources = memory.vector().into_owned();
     let mut timestamps = None;
+    let mut unsupported = memory.vector().into_owned();
     if let Some(signed) = &signed {
         let (found, cause) = signed.embedded(&document, &access, &reader, memory)?;
         sources = found;
         if let Some(cause) = cause {
             unread.get_or_insert(cause);
         }
-        match signed.timestamps(&access) {
+        match signed.timestamps(session, &access, &mut unsupported) {
             Ok(found) => timestamps = Some(found),
             Err(error) => leave_out(&mut unread, error)?,
         }
@@ -374,6 +385,7 @@ pub fn decide<W: Work, R>(
         signed: signed.as_ref(),
         unconfirmed,
         values: &values,
+        unsupported: &unsupported,
         countersigns,
         enclosing: enclosing.as_ref(),
         parser: &parser,
@@ -476,6 +488,8 @@ struct Scope<'c, 'a, 'v, 's, 'i, W: Work> {
     unconfirmed: bool,
     /// What its unsigned properties embed.
     values: &'c Values<'c>,
+    /// Its timestamps in names that are not read.
+    unsupported: &'c [NodeIdentity],
     countersigns: Option<bool>,
     enclosing: Option<&'c BindingIn<'a, 'v, 's, 'i, W>>,
     parser: &'c Parser,
@@ -807,6 +821,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             chains: &[],
             tokens: &[],
             token_faults: &stamps.faults,
+            unsupported_timestamps: self.unsupported,
             truncated: stamps.truncated,
             unread,
         };

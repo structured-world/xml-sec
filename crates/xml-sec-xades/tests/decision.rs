@@ -634,6 +634,92 @@ fn a_timestamp_whose_input_cannot_be_formed_is_rejected() {
     );
 }
 
+/// `B_T` with its own token repeated in a timestamp named `name` over the
+/// signature and its references, which stamps more than that token does.
+fn extended_with(names: &[&str]) -> String {
+    let (open, close) = ("<xades:SignatureTimeStamp", "</xades:SignatureTimeStamp>");
+    let start = B_T.find(open).expect("a timestamp");
+    let end = B_T.find(close).expect("its end") + close.len();
+    let property = &B_T[start..end];
+    let added: String = names
+        .iter()
+        .map(|name| {
+            property
+                .replace("xades:SignatureTimeStamp Id=\"ts\"", name)
+                .replace(
+                    "/xades:SignatureTimeStamp",
+                    &format!("/{}", name.split(' ').next().expect("a name")),
+                )
+        })
+        .collect();
+    [&B_T[..end], &added, &B_T[end..]].concat()
+}
+
+#[test]
+fn a_timestamp_over_references_is_checked_or_named_never_dropped() {
+    // An EN 319 132-1 signature extended with the names of TS 101 903 V1.4.2
+    // §7.5. The signature has no references to stamp, so a timestamp that is
+    // read is rejected for the one its own vocabulary requires; where the
+    // policy does not admit the older names, or both kinds occur, the
+    // decision names the timestamp instead.
+    const ORIGINAL: &str = "xades:SigAndRefsTimeStamp";
+    const CURRENT: &str =
+        "v141:SigAndRefsTimeStampV2 xmlns:v141=\"http://uri.etsi.org/01903/v1.4.1#\"";
+    let anchors = [recognized(ROOT)];
+    let found = |names: &[&str], syntax| {
+        Case {
+            syntax,
+            ..Case::new(&extended_with(names), &anchors)
+        }
+        .run(|found| {
+            let tokens: Vec<_> = found
+                .tokens()
+                .iter()
+                .map(|token| (token.role(), token.integrity()))
+                .collect();
+            let causes: Vec<_> = found
+                .token_faults()
+                .iter()
+                .map(|fault| (fault.token(), format!("{:?}", fault.cause())))
+                .collect();
+            (tokens, causes, found.unsupported_timestamps().len())
+        })
+        .expect("the decision completes")
+    };
+    let signature = (TimestampRole::Signature, TokenIntegrity::Intact);
+    let references = (
+        TimestampRole::SignatureAndReferences,
+        TokenIntegrity::Rejected,
+    );
+    let (strict, wide) = (
+        XadesSyntax::En319132,
+        XadesSyntax::WithHistoricalVocabularies,
+    );
+    let (older, newer) = (
+        "local: \"CompleteCertificateRefs\"",
+        "local: \"CompleteCertificateRefsV2\"",
+    );
+    for (names, syntax, required, unsupported) in [
+        (&[ORIGINAL][..], strict, None, 1),
+        (&[ORIGINAL], wide, Some(older), 0),
+        (&[CURRENT], strict, Some(newer), 0),
+        (&[CURRENT], wide, Some(newer), 0),
+        (&[ORIGINAL, CURRENT], wide, Some(newer), 1),
+    ] {
+        let (tokens, causes, named) = found(names, syntax);
+        let case = format!("{names:?} {syntax:?}: {causes:?}");
+        assert_eq!(named, unsupported, "{case}");
+        let Some(required) = required else {
+            assert_eq!(tokens, [signature], "{case}");
+            continue;
+        };
+        assert_eq!(tokens, [signature, references], "{case}");
+        assert_eq!(causes.len(), 1, "{case}");
+        assert_eq!(causes[0].0, 1, "{case}");
+        assert!(causes[0].1.contains(required), "{case}");
+    }
+}
+
 #[test]
 fn a_historical_vocabulary_is_read_only_where_the_policy_admits_it() {
     // ETSI TS 101 903 V1.2.2. One fixture's signed SigningCertificate names
