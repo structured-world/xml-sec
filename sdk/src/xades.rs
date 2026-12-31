@@ -106,6 +106,10 @@ impl Xades {
         policy.signature_constraints = SignatureConstraints::General;
         policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
         policy.key_trust.verify_x509_chains = false;
+        // Reads the host clock for a policy with an authorized period, and is
+        // meant to: whether an exception is still authorized is a question
+        // about today. Asked at the caller's validation time, an expired one
+        // would come back with any earlier date.
         policy.validate().map_err(|cause| Error::Incomplete {
             format: XADES,
             cause: Box::new(cause),
