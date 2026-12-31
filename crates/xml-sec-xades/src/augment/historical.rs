@@ -1107,7 +1107,7 @@ fn with_historical<W: Work, R>(
     let parser = session.certificate_parser();
     let x509 = parser.memory();
     let operation = parser.read(&[], 0).map_err(AugmentError::Asn1)?;
-    let signers = path::signers(session, node, &[], x509)?;
+    let signers = path::signers(session, node, &[], &[], x509)?;
     let signer_time = path::verification_time(&signers, node).ok_or_else(missing)?;
     let checking = Checking {
         session,

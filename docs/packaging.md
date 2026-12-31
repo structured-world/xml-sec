@@ -12,7 +12,7 @@ libraries, headers, a pkg-config file, a CMake package and license notices:
 ## Building and Installing
 
 The packages are built with [cargo-c](https://github.com/lu-zero/cargo-c)
-(`cargo install cargo-c`). From the repository root:
+0.10.29 or later (`cargo install cargo-c`). From the repository root:
 
 ```sh
 cargo run -p xml-sec-tools -- package xmlsec1-rs --prefix /usr --libdir lib64 --destdir "$DESTDIR"
@@ -22,10 +22,10 @@ cargo run -p xml-sec-tools -- package xml-sec --prefix /usr --libdir lib64 --des
 The command runs `cargo cinstall`, so `--prefix`, `--libdir` (relative to the
 prefix, for `lib64` or a multiarch directory), `--destdir` (staged installs)
 and `--profile` (`release` by default; `dev` for a debug build, installed into
-its own prefix) mean what they mean for cargo-c. It then installs what the
-current cargo-c release does not write itself: the consumer defines in the
-pkg-config file and the CMake package. `--check` builds and runs a consumer of
-the installed package through pkg-config and through CMake.
+its own prefix) mean what they mean for cargo-c. It then adds what cargo-c does
+not write: the license notices, and the define the static `xmlsec1-rs` CMake
+target needs. `--check` builds and runs a consumer of the installed package
+through pkg-config and through CMake.
 
 `xml-sec-fips` builds the AWS-LC FIPS module, which needs CMake and Go
 ([crypto providers](crypto-providers.md)).

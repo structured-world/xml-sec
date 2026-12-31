@@ -1,11 +1,10 @@
 //! `package`: installs one C package with `cargo cinstall` and completes it:
-//! the pkg-config flags and `CMake` package the CI's cargo-c release does not
-//! write yet, and the license notices of the linked dependency graph.
+//! the definition only its static `CMake` target needs, and the license
+//! notices of the linked dependency graph.
 //! `--check` builds and runs consumers against the installation;
 //! `--coexist` installs `xmlsec1-rs` into a prefix that holds upstream
 //! libxmlsec1 and runs a consumer of each.
 
-mod cmake;
 mod notices;
 #[cfg(test)]
 mod tests;
@@ -83,13 +82,13 @@ impl Package {
         files
     }
 
-    /// Definitions a consumer of the static library needs: the
+    /// The definition a consumer of the static library needs: the
     /// libxmlsec1-compatible headers (`xmlsec/exports.h`) import every
     /// symbol from a DLL on Windows unless `XMLSEC_STATIC` is defined.
-    pub(crate) fn static_defines(self) -> Vec<String> {
+    pub(crate) fn static_define(self) -> Option<&'static str> {
         match self {
-            Self::Xmlsec1Rs => vec!["XMLSEC_STATIC=1".into()],
-            Self::XmlSec | Self::XmlSecFips => Vec::new(),
+            Self::Xmlsec1Rs => Some("XMLSEC_STATIC=1"),
+            Self::XmlSec | Self::XmlSecFips => None,
         }
     }
 
@@ -243,142 +242,6 @@ pub(crate) fn staged(destdir: Option<&Path>, path: &Path) -> PathBuf {
     }
 }
 
-/// The installed `.pc` text with the configured flags on its `Cflags` line,
-/// unchanged when cargo-c already wrote them.
-pub(crate) fn completed_pc(pc: &str, cflags: &str) -> Result<String, String> {
-    let mut found = false;
-    let lines: Vec<String> = pc
-        .lines()
-        .map(|line| match line.strip_prefix("Cflags:") {
-            Some(existing) => {
-                found = true;
-                if existing.contains(cflags) {
-                    line.to_owned()
-                } else {
-                    let existing = existing.trim();
-                    if existing.is_empty() {
-                        format!("Cflags: {cflags}")
-                    } else {
-                        format!("Cflags: {existing} {cflags}")
-                    }
-                }
-            }
-            None => line.to_owned(),
-        })
-        .collect();
-    if !found {
-        return Err("the installed pkg-config file has no Cflags line".into());
-    }
-    Ok(lines.join("\n") + "\n")
-}
-
-/// The value of the `.pc` field `name`, e.g. `Libs.private`.
-fn pc_field<'a>(pc: &'a str, name: &str) -> &'a str {
-    pc.lines()
-        .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
-        .unwrap_or("")
-        .trim()
-}
-
-/// The installed shared library of `name` in a directory listing of
-/// `(file, symlink target)`: the regular file the development link
-/// (`lib<name>.so`, `lib<name>.dylib`) resolves to, so files left by earlier
-/// installations are not taken for it, and the versioned link resolving to
-/// that file as the SONAME (the file itself when there is none).
-/// `install_name_dir` is where a Mach-O library records itself; `None` for
-/// ELF.
-pub(crate) fn unix_shared(
-    name: &str,
-    files: &[(String, Option<String>)],
-    install_name_dir: Option<&str>,
-) -> Option<cmake::Shared> {
-    let base = format!("lib{name}");
-    let mach_o = install_name_dir.is_some();
-    let canonical = if mach_o {
-        format!("{base}.dylib")
-    } else {
-        format!("{base}.so")
-    };
-    // `lib<name>.so.<version>` or `lib<name>.<version>.dylib`, the version
-    // made of digits and dots only, so another library sharing the prefix
-    // (`lib<name>-extra.so.1`) is not taken for this one.
-    let versioned = |file: &str| -> bool {
-        let version = if mach_o {
-            file.strip_prefix(base.as_str())
-                .and_then(|rest| rest.strip_prefix('.'))
-                .and_then(|rest| rest.strip_suffix(".dylib"))
-        } else {
-            file.strip_prefix(base.as_str())
-                .and_then(|rest| rest.strip_prefix(".so."))
-        };
-        version.is_some_and(|version| {
-            !version.is_empty() && version.chars().all(|c| c.is_ascii_digit() || c == '.')
-        })
-    };
-    let target_of = |file: &str| {
-        files
-            .iter()
-            .find(|(listed, _)| listed == file)
-            .map(|(_, target)| target)
-    };
-    // The regular file a link chain inside the directory ends at; a chain
-    // longer than the directory is a cycle.
-    let resolve = |start: &str| -> Option<String> {
-        let mut current = start.to_owned();
-        for _ in 0..=files.len() {
-            match target_of(&current)? {
-                None => return Some(current),
-                Some(target) => current.clone_from(target),
-            }
-        }
-        None
-    };
-    let file = if target_of(&canonical).is_some() {
-        resolve(&canonical)?
-    } else {
-        // No development link: the one versioned regular file.
-        let mut regular = files
-            .iter()
-            .filter(|(file, target)| target.is_none() && versioned(file));
-        let (only, _) = regular.next()?;
-        if regular.next().is_some() {
-            return None;
-        }
-        only.clone()
-    };
-    let linked = files
-        .iter()
-        .filter(|(link, target)| {
-            target.is_some() && versioned(link) && resolve(link).as_deref() == Some(file.as_str())
-        })
-        .map(|(link, _)| link)
-        .min_by_key(|link| link.len())
-        .map_or_else(|| file.clone(), Clone::clone);
-    let soname = match install_name_dir {
-        None => linked,
-        Some(directory) => format!("{directory}/{linked}"),
-    };
-    Some(cmake::Shared::Unix { file, soname })
-}
-
-/// The entries of `directory` as `(name, symlink target name)`.
-fn listing(directory: &Path) -> Vec<(String, Option<String>)> {
-    std::fs::read_dir(directory)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let target = if entry.file_type().ok()?.is_symlink() {
-                let link = std::fs::read_link(entry.path()).ok()?;
-                Some(link.file_name()?.to_string_lossy().into_owned())
-            } else {
-                None
-            };
-            Some((entry.file_name().to_string_lossy().into_owned(), target))
-        })
-        .collect()
-}
-
 /// The vendored-code notices `LICENSE-THIRD-PARTY` names, as (repository
 /// path, installed name): the full texts it only points to.
 pub(crate) fn vendored_notices(third_party: &str) -> Vec<(String, String)> {
@@ -405,8 +268,6 @@ fn forward(path: &Path) -> String {
 }
 
 struct Paths {
-    /// The prefix as the installed files see it.
-    prefix: PathBuf,
     /// Where the files are on disk now (the prefix under the destdir).
     staged: PathBuf,
     libdir: String,
@@ -459,11 +320,9 @@ fn install(options: &Options, destdir: Option<&Path>) -> Result<Paths, Failure> 
     let package = options.package;
     let args = cinstall_args(options, destdir, &root().join("target"));
     let paths = Paths {
-        prefix: options.prefix.clone(),
         staged: staged(destdir, &options.prefix),
         libdir: options.libdir.clone(),
     };
-    let cmake_before = cmake_snapshot(package, &paths);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     require(spawn(&Step::new(
         format!("install {}", package.name()),
@@ -473,32 +332,8 @@ fn install(options: &Options, destdir: Option<&Path>) -> Result<Paths, Failure> 
 
     let manifest = std::fs::read_to_string(root().join(package.manifest()))
         .map_err(|error| format!("read {}: {error}", package.manifest()))?;
-    complete(
-        package,
-        &paths,
-        &manifest,
-        &cargo_metadata(package)?,
-        cmake_before,
-    )?;
+    complete(package, &paths, &manifest, &cargo_metadata(package)?)?;
     Ok(paths)
-}
-
-/// The two `CMake` package files of `package` in its installation.
-fn cmake_files(package: Package, paths: &Paths) -> [PathBuf; 2] {
-    let directory = paths.staged_libdir().join("cmake").join(package.name());
-    [
-        directory.join(format!("{}-config.cmake", package.name())),
-        directory.join(format!("{}-config-version.cmake", package.name())),
-    ]
-}
-
-/// When the installed `CMake` configuration was last modified, taken before
-/// `cargo cinstall`: a configuration modified after it was written by that
-/// cargo-c run. Nothing is removed beforehand, so a failed install leaves
-/// the earlier package usable.
-fn cmake_snapshot(package: Package, paths: &Paths) -> Option<std::time::SystemTime> {
-    let [config, _] = cmake_files(package, paths);
-    std::fs::metadata(config).and_then(|m| m.modified()).ok()
 }
 
 /// The `cargo metadata` arguments describing `package`'s workspace.
@@ -541,97 +376,52 @@ fn cargo_metadata(package: Package) -> Result<Value, Failure> {
         .map_err(|error| format!("parse cargo metadata: {error}"))?)
 }
 
-/// Completes what `cargo cinstall` installed in `paths`: the configured
-/// consumer flags in the pkg-config file, the `CMake` package when cargo-c
-/// did not write one, and the license notices.
+/// Completes what `cargo cinstall` installed in `paths`: the definition the
+/// static `CMake` target needs and the license notices.
 fn complete(
     package: Package,
     paths: &Paths,
     manifest: &str,
     metadata: &Value,
-    cmake_before: Option<std::time::SystemTime>,
 ) -> Result<(), Failure> {
-    let pc_path = paths
+    let (namespace, target) = cmake_identity(package, manifest)?;
+    let [_, (_, static_target)] = cmake_variants(&namespace, &target);
+    let path = paths
         .staged_libdir()
-        .join("pkgconfig")
-        .join(format!("{}.pc", package.name()));
-    let mut pc = std::fs::read_to_string(&pc_path)
-        .map_err(|error| format!("read {}: {error}", pc_path.display()))?;
-    if let Some(cflags) = c_package::consumer_cflags(manifest)? {
-        let completed = completed_pc(&pc, &cflags)?;
-        if completed != pc {
-            std::fs::write(&pc_path, &completed)
-                .map_err(|error| format!("write {}: {error}", pc_path.display()))?;
-            pc = completed;
-        }
-    }
-    if cmake_snapshot(package, paths).is_none_or(|now| Some(now) == cmake_before) {
-        // Absent, or not touched by this cargo-c run: an earlier
-        // installation's files (ours or an older cargo-c's) are replaced.
-        write_cmake(package, paths, &pc, manifest)?;
-    }
+        .join("cmake")
+        .join(package.name())
+        .join(format!("{}-config.cmake", package.name()));
+    let config = std::fs::read_to_string(&path)
+        .map_err(|error| format!("read {}: {error}\n{CARGO_C_NEEDED}", path.display()))?;
+    let completed = completed_config(&config, &static_target, package.static_define())?;
+    std::fs::write(&path, completed)
+        .map_err(|error| format!("write {}: {error}", path.display()))?;
     write_notices(package, paths, metadata)
 }
 
-fn write_cmake(package: Package, paths: &Paths, pc: &str, manifest: &str) -> Result<(), Failure> {
-    let [config, version] = cmake_files(package, paths);
-    let directory = config.parent().expect("the CMake package directory");
-    let (namespace, target) = cmake_identity(package, manifest)?;
-    let staged_libdir = paths.staged_libdir();
-    let name = package.name();
-    let windows = cfg!(windows);
-    let files = listing(&staged_libdir);
-    let shared = if windows {
-        let bindir = paths.staged.join(BINDIR);
-        let dll = format!("{name}.dll");
-        let import_library = [format!("{name}.dll.lib"), format!("{name}.dll.a")]
-            .into_iter()
-            .find(|file| staged_libdir.join(file).is_file());
-        match import_library {
-            Some(import_library) if bindir.join(&dll).is_file() => Some(cmake::Shared::Windows {
-                dll,
-                import_library,
-            }),
-            _ => None,
-        }
-    } else {
-        let install_name_dir =
-            cfg!(target_os = "macos").then(|| forward(&paths.prefix.join(&paths.libdir)));
-        unix_shared(name, &files, install_name_dir.as_deref())
-    };
-    let static_file = [format!("lib{name}.a"), format!("{name}.lib")]
-        .into_iter()
-        .find(|file| files.iter().any(|(listed, _)| listed == file));
-    let cmake = cmake::Package {
-        name: name.into(),
-        namespace,
-        target,
-        version: pc_field(pc, "Version").to_owned(),
-        libdir: paths.libdir.replace('\\', "/"),
-        bindir: BINDIR.into(),
-        includedir: format!("{INCLUDEDIR}/{name}"),
-        // Passed whole; refused when its shell syntax is broken, as
-        // pkg-config would refuse it.
-        compile_flags: match c_package::consumer_cflags(manifest)? {
-            Some(flags) => {
-                shell_words(&flags)?;
-                Some(flags)
-            }
-            None => None,
-        },
-        shared,
-        static_file,
-        static_defines: package.static_defines(),
-        link_libraries: cmake::link_libraries(pc_field(pc, "Libs.private")),
-        pointer_bytes: std::mem::size_of::<usize>(),
-    };
-    std::fs::create_dir_all(directory)
-        .map_err(|error| format!("create {}: {error}", directory.display()))?;
-    std::fs::write(&config, cmake.render_config())
-        .map_err(|error| format!("write {}: {error}", config.display()))?;
-    std::fs::write(&version, cmake.render_version())
-        .map_err(|error| format!("write {}: {error}", version.display()))?;
-    Ok(())
+const CARGO_C_NEEDED: &str = "cargo-c 0.10.29 or later writes the CMake package";
+
+/// The `CMake` configuration `config` cargo-c wrote, with `define` on its
+/// target `static_target`: cargo-c gives both targets the same flags.
+pub(crate) fn completed_config(
+    config: &str,
+    static_target: &str,
+    define: Option<&str>,
+) -> Result<String, String> {
+    if !config.starts_with("# Generated by cargo-c")
+        || !config.contains(&format!("add_library({static_target} STATIC IMPORTED)"))
+    {
+        return Err(format!(
+            "the CMake package has no {static_target} of cargo-c's; {CARGO_C_NEEDED}"
+        ));
+    }
+    Ok(match define {
+        None => config.to_owned(),
+        Some(define) => format!(
+            "{config}\nset_target_properties({static_target} PROPERTIES\n  \
+             INTERFACE_COMPILE_DEFINITIONS \"{define}\"\n)\n"
+        ),
+    })
 }
 
 fn write_notices(package: Package, paths: &Paths, metadata: &Value) -> Result<(), Failure> {

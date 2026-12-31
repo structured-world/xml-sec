@@ -1,5 +1,10 @@
 //! Typed operation errors. Invalid signature evidence is not a processing error.
 
+#[cfg(feature = "xmldsig")]
+mod refusal;
+#[cfg(feature = "xmldsig")]
+pub use refusal::account_refusal;
+
 /// Processing failures retain their original typed cause, without string conversion.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]

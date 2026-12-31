@@ -1407,6 +1407,15 @@ impl SignatureEvidence {
         &self.result
     }
 
+    /// The individual outcome itself, for a caller that returns its error as
+    /// the cause of its own.
+    ///
+    /// # Errors
+    /// The failure that [`Self::result`] shows.
+    pub fn into_result(self) -> Result<VerifyResult, DsigError> {
+        self.result
+    }
+
     /// What the policy decided while verifying this Signature, whatever the
     /// outcome. A failure the policy caused is its last decision, recorded as
     /// [`crate::policy::PolicyDecision::Rejected`]: the operation went on to
@@ -1598,6 +1607,12 @@ impl<V: core::ops::Deref<Target = [SignatureEvidence]>> VerifyEvidence<V> {
     #[must_use]
     pub fn signatures(&self) -> &[SignatureEvidence] {
         &self.signatures
+    }
+
+    /// The outcomes themselves, in the order of [`Self::signatures`].
+    #[must_use]
+    pub fn into_signatures(self) -> V {
+        self.signatures
     }
 
     /// Whether a nonempty set of signatures and their processed Manifests passed.
@@ -2717,7 +2732,7 @@ pub enum DsigError {
 
     /// `<SignedInfo>` parsing failed.
     #[error("failed to parse SignedInfo: {0}")]
-    ParseSignedInfo(super::parse::ParseError),
+    ParseSignedInfo(#[source] super::parse::ParseError),
 
     /// `<KeyInfo>` parsing failed.
     #[error("failed to parse KeyInfo: {0}")]
@@ -2733,7 +2748,7 @@ pub enum DsigError {
 
     /// Reference processing failed.
     #[error("reference processing failed: {0}")]
-    Reference(ReferenceProcessingError),
+    Reference(#[source] ReferenceProcessingError),
 
     /// `SignedInfo` canonicalization failed.
     #[error("SignedInfo canonicalization failed: {0}")]

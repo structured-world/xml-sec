@@ -688,7 +688,7 @@ pub enum ProviderError {
     /// The operation's account or the allocator refused storage. This is a
     /// spent ceiling, never a finding about the document.
     #[error("provider resource refusal: {0}")]
-    Resource(structured_asn1::memory::MemoryError),
+    Resource(#[source] structured_asn1::memory::MemoryError),
     /// The storage lent to the provider failed or refused more. The operation
     /// that lent it knows the cause and reports that.
     #[cfg(feature = "xmlenc")]

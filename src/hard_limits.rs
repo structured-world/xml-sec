@@ -111,8 +111,10 @@ pub(crate) const KEY_CANDIDATE_CEILING: usize = 64;
 #[cfg(feature = "xmldsig")]
 pub(crate) const X509_WORK_CEILING: usize = 256 * 1024 * 1024;
 /// Maximum live allocation capacity retained by shared certificate decoding.
+/// The CRLs of large public CAs that published documents embed list tens of
+/// thousands of certificates, each entry decoded to several times its DER.
 #[cfg(feature = "xmldsig")]
-pub(crate) const X509_WORKSPACE_BYTE_CEILING: usize = 32 * 1024 * 1024;
+pub(crate) const X509_WORKSPACE_BYTE_CEILING: usize = 256 * 1024 * 1024;
 /// Absolute ASN.1 nesting bound; operational budgets may only tighten it.
 #[cfg(feature = "xmldsig")]
 pub(crate) const ASN1_DEPTH_CEILING: u32 = 64;

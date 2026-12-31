@@ -12,14 +12,14 @@ For every signature xml-sec passes, the expectations record until when it keeps 
 
 | Profile | Inputs | DSS passes | xml-sec passes | Same indication | Agreement | Classes |
 | --- | --- | --- | --- | --- | --- | --- |
-| `xades` | 251 | 40 | 9 | 163 | 97 | agreement 97, dss-deviation 30, no-usable-anchor 6, normative-difference 25, not-a-signature 52, policy-refusal 38, unsupported 3 |
-| `xades-extended` | 251 | 40 | 11 | 165 | 99 | agreement 99, dss-deviation 30, no-usable-anchor 6, normative-difference 25, not-a-signature 52, policy-refusal 36, unsupported 3 |
-| `xades-conformant` | 251 | 43 | 41 | 193 | 114 | agreement 114, dss-deviation 30, no-usable-anchor 6, normative-difference 43, not-a-signature 52, policy-refusal 3, unsupported 3 |
+| `xades` | 251 | 40 | 9 | 163 | 92 | agreement 92, dss-deviation 30, no-usable-anchor 6, normative-difference 30, not-a-signature 52, policy-refusal 38, unsupported 3 |
+| `xades-extended` | 251 | 40 | 11 | 165 | 94 | agreement 94, dss-deviation 30, no-usable-anchor 6, normative-difference 30, not-a-signature 52, policy-refusal 36, unsupported 3 |
+| `xades-conformant` | 251 | 43 | 41 | 193 | 108 | agreement 108, dss-deviation 30, no-usable-anchor 6, normative-difference 49, not-a-signature 52, policy-refusal 3, unsupported 3 |
 
 ## Pass `signing-time`
 
 | Profile | Inputs | DSS passes | xml-sec passes | Same indication | Agreement | Classes |
 | --- | --- | --- | --- | --- | --- | --- |
-| `xades` | 178 | 55 | 15 | 133 | 71 | agreement 71, dss-deviation 8, no-usable-anchor 5, normative-difference 68, policy-refusal 21, unsupported 5 |
-| `xades-extended` | 178 | 55 | 28 | 147 | 83 | agreement 83, dss-deviation 8, no-usable-anchor 5, normative-difference 70, policy-refusal 7, unsupported 5 |
-| `xades-conformant` | 147 | 30 | 6 | 119 | 64 | agreement 64, dss-deviation 8, no-usable-anchor 5, normative-difference 62, policy-refusal 3, unsupported 5 |
+| `xades` | 176 | 53 | 13 | 131 | 68 | agreement 68, dss-deviation 8, no-usable-anchor 5, normative-difference 69, policy-refusal 21, unsupported 5 |
+| `xades-extended` | 176 | 53 | 26 | 145 | 80 | agreement 80, dss-deviation 8, no-usable-anchor 5, normative-difference 71, policy-refusal 7, unsupported 5 |
+| `xades-conformant` | 145 | 28 | 4 | 117 | 61 | agreement 61, dss-deviation 8, no-usable-anchor 5, normative-difference 63, policy-refusal 3, unsupported 5 |
