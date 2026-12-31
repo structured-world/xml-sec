@@ -164,8 +164,8 @@ fn the_runner_preserves_every_source_and_merges_every_object_for_the_85_percent_
     execute(&actions, Some(&coverage), &mut recorder).unwrap();
     let calls = &recorder.calls;
     for expected in [
-        "cargo deny --all-features check --config deny.toml advisories sources licenses",
-        "cargo deny --manifest-path fuzz/Cargo.toml --all-features check --config deny.toml advisories sources licenses",
+        "cargo deny --all-features --config deny.toml check advisories sources licenses",
+        "cargo deny --manifest-path fuzz/Cargo.toml --all-features --config deny.toml check advisories sources licenses",
         "cargo clippy --workspace --lib --all-features -- -D warnings -D unsafe_code",
         "tokens /test/module --workspace --all-features",
         "cargo llvm-cov report --package * --json --summary-only --output-path /evidence/coverage-llvm.json -v",
