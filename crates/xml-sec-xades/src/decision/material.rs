@@ -63,14 +63,42 @@ pub(super) fn hash_of(digest: DigestAlgorithm) -> Hash {
         .map_or(Hash::Other, |(.., hash)| *hash)
 }
 
-/// The family and message hash of a fixed asymmetric signature method, which
-/// has none for `EdDSA`. A method the shared vocabulary cannot describe
-/// (HMAC, parameterized RSA-PSS, prehashed `EdDSA`, post-quantum) has no entry.
-pub(super) fn suite_of(algorithm: SignatureAlgorithm) -> Option<(Family, Option<Hash>)> {
+/// What an asymmetric signature method is made of.
+#[derive(Clone, Copy)]
+pub(super) struct Suite {
+    pub(super) family: Family,
+    /// The hash of the message, which pure `EdDSA` does not select.
+    pub(super) hash: Option<Hash>,
+    /// The hash of the RSA-PSS mask (RFC 8017 §B.2.1) where it is another one.
+    pub(super) mask: Option<Hash>,
+}
+
+/// The suite of `algorithm`. A method the shared vocabulary cannot describe
+/// (HMAC, `EdDSA` with a context or prehash, post-quantum, one with SHA3-224)
+/// has none.
+pub(super) fn suite_of(algorithm: SignatureAlgorithm) -> Option<Suite> {
     use SignatureAlgorithm as S;
+    let pure = |family| Suite {
+        family,
+        hash: None,
+        mask: None,
+    };
     let (family, hash) = match algorithm {
-        S::Ed25519 => return Some((Family::Ed25519, None)),
-        S::Ed448 => return Some((Family::Ed448, None)),
+        S::Ed25519 => return Some(pure(Family::Ed25519)),
+        S::Ed448 => return Some(pure(Family::Ed448)),
+        S::RsaPss(parameters) => {
+            let hash = hash_of(parameters.digest);
+            let mask = hash_of(parameters.mgf_digest);
+            // One without a name must not pass for another without one.
+            if hash == Hash::Other || mask == Hash::Other {
+                return None;
+            }
+            return Some(Suite {
+                family: Family::RsaPss,
+                hash: Some(hash),
+                mask: (mask != hash).then_some(mask),
+            });
+        }
         S::DsaSha1 => (Family::Dsa, Hash::Sha1),
         S::DsaSha256 => (Family::Dsa, Hash::Sha256),
         S::RsaSha1 => (Family::RsaPkcs1, Hash::Sha1),
@@ -96,7 +124,11 @@ pub(super) fn suite_of(algorithm: SignatureAlgorithm) -> Option<(Family, Option<
         S::EcdsaSha3_512 => (Family::Ecdsa, Hash::Sha3_512),
         _ => return None,
     };
-    Some((family, Some(hash)))
+    Some(Suite {
+        family,
+        hash: Some(hash),
+        mask: None,
+    })
 }
 
 /// The hash of a timestamp token's message imprint.
@@ -269,32 +301,51 @@ pub(super) fn signed_objects(result: &VerifyResult) -> impl Iterator<Item = &Ref
         .chain(&result.manifest_references)
 }
 
-/// The signature value's suite with the signer's key, then the digest of each
-/// signed reference(EN 319 102-1 V1.4.1 §5.2.7, §5.2.8.4.1).
+/// What a signature rests on.
+pub(super) struct SignatureMaterials {
+    pub(super) all: OwnedVec<Material>,
+    /// How many of them, from the first, are of the signature value. The
+    /// others are the digests of the references.
+    pub(super) of_value: usize,
+}
+
+/// The signature value's suite with the signer's key and the hash of its mask,
+/// then the digest of each signed reference (EN 319 102-1 V1.4.1 §5.2.7,
+/// §5.2.8.4.1).
 pub(super) fn signature_materials(
     method: Option<SignatureAlgorithm>,
     result: &VerifyResult,
     signer: &Certificate<'_>,
     admitted: &[Hash],
     memory: &Memory,
-) -> Result<OwnedVec<Material>, Error> {
+) -> Result<SignatureMaterials, Error> {
     let suite = method.and_then(suite_of);
-    let family = suite.map_or(Family::Other, |(family, _)| family);
+    let family = suite.map_or(Family::Other, |suite| suite.family);
     let mut materials = memory.vector();
     materials.try_push(Material {
-        hash: suite.and_then(|(_, hash)| hash),
+        hash: suite.and_then(|suite| suite.hash),
         scheme: Some(Scheme {
             family,
             ..scheme_of(signer, family, memory)?
         }),
     })?;
+    if let Some(mask) = suite.and_then(|suite| suite.mask) {
+        materials.try_push(Material {
+            hash: Some(mask),
+            scheme: None,
+        })?;
+    }
+    let of_value = materials.len();
     for reference in signed_objects(result) {
         materials.try_push(Material {
             hash: Some(reference_hash(reference.digest_algorithm, admitted)),
             scheme: None,
         })?;
     }
-    Ok(materials.into_owned())
+    Ok(SignatureMaterials {
+        all: materials.into_owned(),
+        of_value,
+    })
 }
 
 /// What verification found about each signed data object (EN 319 102-1 V1.4.1

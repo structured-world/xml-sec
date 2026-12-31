@@ -27,7 +27,9 @@ use crate::{
 use catalogue::{Catalogue, Distinct, Placed, distinct};
 use chains::{Evidence, PathFacts, path_facts};
 use long_term::{LongTerm, past};
-use material::{reference_state, signature_materials, signed_objects, value_state};
+use material::{
+    SignatureMaterials, reference_state, signature_materials, signed_objects, value_state,
+};
 use reading::{Signed, Sources, Timestamps, Values, declares_signed_properties, leave_out};
 use signer::Candidates;
 use stamps::{Stamps, TokenScope};
@@ -476,15 +478,15 @@ struct Unread<'u> {
 }
 
 /// Those of a signature's `materials` whose use can be proven to precede the
-/// failure of an algorithm: the first, of its value. The others are the
-/// digests of its references. The data they are of is no catalogued object,
-/// so once one of them is not reliable at `now`, nothing is provable.
+/// failure of an algorithm: those of its value. The others are the digests of
+/// its references. The data they are of is no catalogued object, so once one
+/// of them is not reliable at `now`, nothing is provable.
 fn provable<'m>(
-    materials: &'m [Material],
+    materials: &'m SignatureMaterials,
     requirements: &Requirements<'_>,
     now: Instant,
 ) -> &'m [Material] {
-    let (value, digests) = materials.split_at(1);
+    let (value, digests) = materials.all.split_at(materials.of_value);
     let reliable = |material: &Material| {
         requirements.crypto.hashes.iter().any(|rule| {
             material.hash == Some(rule.hash) && rule.until.is_none_or(|until| now < until)
@@ -1019,7 +1021,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             signer: Some(deciding.signer),
             references: &references,
             value: value_state(&self.result.status),
-            materials: &materials,
+            materials: &materials.all,
             signed_attribute_materials: &[],
             elements,
             time: Time {

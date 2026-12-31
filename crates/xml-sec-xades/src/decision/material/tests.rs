@@ -4,10 +4,14 @@ use alloc::sync::Arc;
 
 use structured_asn1::Parser;
 use structured_asn1::memory::{Memory, MemoryAccount};
-use structured_ltv::validation::Family;
+use structured_ltv::validation::{
+    Constraints, Elements, Family, Hash, HashRule, Material, Requirements,
+};
 use structured_pkix::Certificate;
+use structured_pkix::temporal::Instant;
 
-use super::{certificate_material, octet_bits};
+use super::super::provable;
+use super::{SignatureMaterials, certificate_material, octet_bits};
 
 /// Self-signed with RSASSA-PSS by a `rsaEncryption` key:
 /// `openssl req -x509 -newkey rsa:2048 -sigopt rsa_padding_mode:pss`.
@@ -31,6 +35,40 @@ fn a_certificate_is_judged_in_the_family_of_its_own_signature() {
         let scheme = material.scheme.unwrap();
         assert_eq!((scheme.family, scheme.bits), (family, 2048));
     }
+}
+
+#[test]
+fn a_mask_hash_that_expired_is_provable_with_the_value() {
+    // The hash of an RSA-PSS mask was used in the value, which is a
+    // catalogued object. A digest of a reference was used in none.
+    let memory = Memory::new(Arc::new(MemoryAccount::new(1 << 16, 1 << 16)));
+    let at = |seconds| Instant::new(seconds, 0).unwrap();
+    let rule = |hash, until| HashRule { hash, until };
+    let requirements = Requirements {
+        crypto: Constraints {
+            hashes: &[
+                rule(Hash::Sha256, None),
+                rule(Hash::Sha1, Some(at(1_000_000_000))),
+            ],
+            schemes: &[],
+            suites: &[],
+            rsa_exponent_bits: None,
+        },
+        elements: Elements::NONE,
+        timestamp_delay: None,
+    };
+    let provable = |of_value| {
+        let mut all = memory.vector();
+        for hash in [Hash::Sha256, Hash::Sha1, Hash::Sha256] {
+            let hash = Some(hash);
+            all.try_push(Material { hash, scheme: None }).unwrap();
+        }
+        let all = all.into_owned();
+        let materials = SignatureMaterials { all, of_value };
+        provable(&materials, &requirements, at(1_800_000_000)).len()
+    };
+    assert_eq!(provable(2), 2);
+    assert_eq!(provable(1), 0);
 }
 
 #[test]

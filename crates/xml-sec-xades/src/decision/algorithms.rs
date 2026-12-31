@@ -1,10 +1,10 @@
 //! A verification policy's algorithms as constraints of the ETSI process.
 
-use super::material::{hash_of, suite_of};
+use super::material::{Suite, hash_of, suite_of};
 use alloc::vec::Vec;
 use structured_ltv::validation::{Constraints, Family, Hash, HashRule, SchemeRule, SuiteRule};
 use xml_sec::policy::VerificationPolicy;
-use xml_sec::xmldsig::{DigestAlgorithm, SignatureAlgorithm};
+use xml_sec::xmldsig::{DigestAlgorithm, RsaPssParameters, SignatureAlgorithm};
 
 /// The cryptographic constraints (ETSI EN 319 102-1 V1.4.1 §5.2.8.4) that
 /// admit exactly what one verification policy admits, so the session and the
@@ -30,13 +30,38 @@ impl AlgorithmConstraints {
             .collect();
         let mut hashes = references.clone();
         let mut suites: Vec<(Family, Vec<Hash>)> = Vec::new();
+        // RSA-PSS with parameters (RFC 9231 §2.3.9) is one method for each set
+        // of them. The lists of a policy name exact sets; its permissions are
+        // for hashes with any salt length, so they are asked about one that
+        // no signature has and no list needs to name.
+        let listed = policy
+            .signature_algorithms
+            .iter()
+            .flatten()
+            .chain(&policy.key_trust.allowed_legacy_signature_algorithms)
+            .copied();
+        let permitted = DigestAlgorithm::ALL.into_iter().flat_map(|digest| {
+            DigestAlgorithm::ALL.into_iter().map(move |mgf_digest| {
+                SignatureAlgorithm::RsaPss(RsaPssParameters {
+                    digest,
+                    mgf_digest,
+                    salt_len: usize::MAX,
+                })
+            })
+        });
         let admitted = SignatureAlgorithm::ALL
             .into_iter()
+            .chain(listed)
+            .chain(permitted)
             .filter(|algorithm| policy.check_signature_algorithm(*algorithm).is_ok())
             .filter_map(suite_of);
-        for (family, hash) in admitted {
+        for Suite { family, hash, mask } in admitted {
             // The process has one hash list for every material.
-            hashes.extend(hash.filter(|hash| !hashes.contains(hash)));
+            for hash in hash.into_iter().chain(mask) {
+                if !hashes.contains(&hash) {
+                    hashes.push(hash);
+                }
+            }
             match suites.iter_mut().find(|(known, _)| *known == family) {
                 Some((_, known)) => known.extend(hash.filter(|hash| !known.contains(hash))),
                 None => suites.push((family, hash.into_iter().collect())),

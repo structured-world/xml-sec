@@ -18,12 +18,12 @@ use structured_pkix::temporal::{Instant, LeapTable};
 use xml_sec::XmlDocument;
 use xml_sec::error::account_refusal;
 use xml_sec::policy::{
-    Instant as PolicyInstant, ManifestProcessing, VerificationPolicy, XadesSyntax,
+    Instant as PolicyInstant, ManifestProcessing, RsaPssPermission, VerificationPolicy, XadesSyntax,
 };
 use xml_sec::xmldsig::{
     DefaultKeyResolver, DigestAlgorithm, DsigError, KeyInfo, KeyResolver, KeyResolverConfig,
-    RsaSigningKey, SignContext, SignatureAlgorithm, UriTypeSet, VerificationRequest, VerifyContext,
-    VerifyingKey, with_verified_request,
+    RsaPssParameters, RsaSigningKey, SignContext, SignatureAlgorithm, UriTypeSet,
+    VerificationRequest, VerifyContext, VerifyingKey, with_verified_request,
 };
 use xml_sec_xades::{
     AlgorithmConstraints, ChainDecision, ChainRejection, Conditions, SignatureDecision,
@@ -1012,9 +1012,13 @@ fn an_object_of_a_processed_manifest_is_a_signed_object() {
     );
 }
 
-/// A signature over a `Manifest` that names `detached.txt` by its SHA-512
-/// digest. Everything else in it uses SHA-256.
-fn over_a_sha512_manifest() -> String {
+/// `rsa-sha256` as a `SignatureMethod`.
+const RSA_SHA256: &str =
+    "<ds:SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\"/>";
+
+/// A signature by `method` over a `Manifest` that names `detached.txt` by its
+/// SHA-512 digest. Its own reference uses SHA-256.
+fn over_a_sha512_manifest(method: &str) -> String {
     let certificate = |der: &[u8]| {
         let text = structured_base64::STANDARD.encode(der);
         let text = text.expect("a short certificate");
@@ -1023,8 +1027,7 @@ fn over_a_sha512_manifest() -> String {
     let template = format!(
         "<doc xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:Signature><ds:SignedInfo>\
          <ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\
-         <ds:SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\"/>\
-         <ds:Reference URI=\"#manifest\" Type=\"http://www.w3.org/2000/09/xmldsig#Manifest\">\
+         {method}<ds:Reference URI=\"#manifest\" Type=\"http://www.w3.org/2000/09/xmldsig#Manifest\">\
          <ds:Transforms><ds:Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\
          </ds:Transforms><ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\
          <ds:DigestValue/></ds:Reference></ds:SignedInfo><ds:SignatureValue/>\
@@ -1044,7 +1047,7 @@ fn over_a_sha512_manifest() -> String {
 
 #[test]
 fn the_digest_of_a_manifest_object_answers_to_the_constraints() {
-    let xml = over_a_sha512_manifest();
+    let xml = over_a_sha512_manifest(RSA_SHA256);
     let anchors = [recognized(CONTENT_ROOT)];
     let unmet = |reference_hashes, hashes| {
         let mut case = Case {
@@ -1070,6 +1073,49 @@ fn the_digest_of_a_manifest_object_answers_to_the_constraints() {
     assert!(!unmet(&[Hash::Sha256, Hash::Sha512], &both));
     assert!(unmet(&[Hash::Sha256, Hash::Sha512], HASHES));
     assert!(unmet(&[Hash::Sha256], &both));
+}
+
+#[test]
+fn a_parameterized_pss_signature_answers_to_the_constraints() {
+    // RFC 9231 §2.3.9 names the method once for every set of parameters. The
+    // policy admits these, so constraints read from it have to as well.
+    let method = |parameters: &str| {
+        format!(
+            "<ds:SignatureMethod Algorithm=\"http://www.w3.org/2007/05/xmldsig-more#rsa-pss\">\
+             {parameters}</ds:SignatureMethod>"
+        )
+    };
+    let mixed = "<p:RSAPSSParams xmlns:p=\"http://www.w3.org/2007/05/xmldsig-more#\">\
+         <p:MaskGenerationFunction><ds:DigestMethod \
+         Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#sha384\"/>\
+         </p:MaskGenerationFunction><p:SaltLength>20</p:SaltLength></p:RSAPSSParams>";
+    let anchors = [recognized(CONTENT_ROOT)];
+    let rules = AlgorithmConstraints::from_policy(&VerificationPolicy::default());
+    let unmet = |parameters: &str, hashes: Option<&[HashRule]>| {
+        rules.with(|crypto| {
+            let crypto = match hashes {
+                Some(hashes) => Constraints { hashes, ..crypto },
+                None => crypto,
+            };
+            let axes = Case {
+                root: CONTENT_ROOT,
+                requirements: Requirements {
+                    crypto,
+                    ..REQUIREMENTS
+                },
+                ..Case::new(&over_a_sha512_manifest(&method(parameters)), &anchors)
+            }
+            .run(|found| found.current().map(|outcome| outcome.axes));
+            let axes = axes.expect("the decision completes").expect("it began");
+            assert_eq!(axes.integrity, Integrity::Intact);
+            axes.crypto.is_some()
+        })
+    };
+    assert!(!unmet("", None));
+    assert!(!unmet("", Some(HASHES)));
+    assert!(!unmet(mixed, None));
+    // The hash of the mask is part of what the value rests on.
+    assert!(unmet(mixed, Some(HASHES)));
 }
 
 #[test]
@@ -1344,6 +1390,59 @@ fn the_constraints_of_a_policy_admit_what_the_policy_admits() {
         assert_eq!(bits(Family::RsaPss), 3072);
         assert_eq!(bits(Family::Ecdsa), 256);
     });
+}
+
+#[test]
+fn the_constraints_admit_the_pss_parameters_a_policy_admits() {
+    // A policy admits parameters by listing the exact ones or by a permission
+    // for a class of them, whatever their salt length is.
+    let pss = |digest, mgf_digest| {
+        SignatureAlgorithm::RsaPss(RsaPssParameters {
+            digest,
+            mgf_digest,
+            salt_len: 20,
+        })
+    };
+    let admitted = |policy: &VerificationPolicy| {
+        AlgorithmConstraints::from_policy(policy).with(|crypto| {
+            let suites = crypto.suites.iter();
+            let pss: Vec<Hash> = suites
+                .filter(|rule| rule.family == Family::RsaPss)
+                .flat_map(|rule| rule.hashes.iter().copied())
+                .collect();
+            let hashes: Vec<Hash> = crypto.hashes.iter().map(|rule| rule.hash).collect();
+            (pss, hashes)
+        })
+    };
+    let mut policy = VerificationPolicy {
+        digest_algorithms: Some([DigestAlgorithm::Sha256].into()),
+        signature_algorithms: Some([pss(DigestAlgorithm::Sha384, DigestAlgorithm::Sha512)].into()),
+        ..VerificationPolicy::default()
+    };
+    assert_eq!(
+        admitted(&policy),
+        (
+            vec![Hash::Sha384],
+            vec![Hash::Sha256, Hash::Sha384, Hash::Sha512]
+        )
+    );
+    // A hash without a name in the constraints stands for no other.
+    policy.signature_algorithms = Some(
+        [
+            pss(DigestAlgorithm::Sha3_224, DigestAlgorithm::Sha256),
+            pss(DigestAlgorithm::Sha256, DigestAlgorithm::Sha3_224),
+        ]
+        .into(),
+    );
+    assert_eq!(admitted(&policy), (vec![], vec![Hash::Sha256]));
+    policy.signature_algorithms = Some([].into());
+    policy.parameterized_rsa_pss = RsaPssPermission::SecureSupported;
+    let (secure, hashes) = admitted(&policy);
+    assert!(secure.contains(&Hash::Sha512) && secure.contains(&Hash::Sha3_256));
+    assert!(!hashes.contains(&Hash::Sha1) && !hashes.contains(&Hash::Other));
+    policy.parameterized_rsa_pss = RsaPssPermission::Sha1Supported;
+    policy.key_trust.parameterized_rsa_pss = RsaPssPermission::Sha1Supported;
+    assert!(admitted(&policy).0.contains(&Hash::Sha1));
 }
 
 #[test]
