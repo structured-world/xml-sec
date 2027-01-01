@@ -547,6 +547,43 @@ fn a_token_answers_to_the_constraints_on_its_own_hash() {
 }
 
 #[test]
+#[cfg(feature = "produce")]
+fn a_token_answers_to_the_constraints_on_the_hash_of_its_imprint() {
+    // The imprint alone ties a token to what it stamps (RFC 3161 §2.4.2). The
+    // session admits SHA-512, and the policy that judges algorithms may not.
+    let stamping = issued::der(issued::STAMPING);
+    let anchors = [recognized(ROOT), recognized(&stamping)];
+    let open = "<xades:EncapsulatedTimeStamp>";
+    let (before, rest) = B_LT.split_once(open).expect("a token");
+    let after = &rest[rest.find('<').expect("a closed token")..];
+    let xml = format!("{before}{open}{}{after}", issued::SHA512_IMPRINT);
+    let both = Admitted {
+        digests: &[DigestAlgorithm::Sha256, DigestAlgorithm::Sha512],
+        ..ADMITTED
+    };
+    let refused = Decision::Finding(SubIndication::CryptoConstraintsFailureNoPoe);
+    for (algorithms, expected, is_proven) in
+        [(both, Decision::Passed, true), (ADMITTED, refused, false)]
+    {
+        let case = Case {
+            algorithms,
+            ..Case::new(&xml, &anchors)
+        };
+        let (integrity, current, best) = case
+            .run(|found| {
+                let token = found.tokens()[0];
+                let best = found.best_signature_time();
+                (token.integrity(), token.current(), best)
+            })
+            .expect("the decision completes");
+        assert_eq!(integrity, TokenIntegrity::Intact);
+        assert_eq!(current, Some(expected), "{algorithms:?}");
+        let before = best.is_some_and(|best| best < instant(AT));
+        assert_eq!(before, is_proven, "{algorithms:?}");
+    }
+}
+
+#[test]
 fn certificates_and_revocation_data_answer_to_the_list_of_their_methods() {
     // EN 319 102-1 V1.4.1 §5.2.8.4 judges the algorithms of every certificate
     // and revocation status used. All of the fixture are `sha256WithRSA`,

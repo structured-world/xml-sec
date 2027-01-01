@@ -152,9 +152,13 @@ fn reference(error: &ReferenceProcessingError) -> Option<SubIndication> {
 fn transform(error: &TransformError, otherwise: SubIndication) -> Option<SubIndication> {
     match error {
         TransformError::Policy(violation) => policy(violation),
-        // The caller's own transform stopped, for a reason of its own, or its
-        // implementation broke the contract of such a step.
-        TransformError::Caller(_) | TransformError::CallerShape { .. } => None,
+        // The caller's own transform stopped, for a reason of its own, its
+        // implementation broke the contract of such a step, or it cannot run
+        // on this element or this representation of the document.
+        TransformError::Caller(_)
+        | TransformError::CallerShape { .. }
+        | TransformError::CallerUnavailable { .. }
+        | TransformError::CallerNodeSetUnavailable { .. } => None,
         TransformError::UnsupportedTransform(_)
         | TransformError::AccountedUnsupportedTransform(_)
         | TransformError::C14n(C14nError::UnsupportedAlgorithm(_)) => Some(UNSUPPORTED),

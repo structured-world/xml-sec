@@ -191,7 +191,7 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
                 current: None,
                 decision: None,
             };
-            let (mut past, mut current_path) = (None, None);
+            let (mut past, mut current_path, mut imprint) = (None, None, None);
             match checked {
                 Checked::Failed(_) => {
                     decision.current = token_finding(integrity).map(Decision::Finding);
@@ -218,7 +218,10 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
                         truncated |= paths.truncated;
                         let signer = self.check.tokens.readings()[ordinal].token().signer();
                         let admitted = self.evidence.admitted_methods;
-                        let materials = token_materials(signer, sound.signer, admitted, memory)?;
+                        let hash = self.imprint(ordinal)?;
+                        imprint = Some(hash);
+                        let materials =
+                            token_materials(hash, signer, sound.signer, admitted, memory)?;
                         let outcome = self.authority(&materials, &paths)?;
                         decision.current = Some(Decision::from(outcome));
                         current_path = outcome.path;
@@ -241,13 +244,15 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
             if is_content(source.role()) && decision.current == Some(Decision::Passed) {
                 content = content.max(decision.generated.map(|generated| generated.earliest));
             }
-            if let (Some(current), Some(generated)) = (decision.current, decision.generated) {
+            if let (Some(current), Some(generated), Some(imprint)) =
+                (decision.current, decision.generated, imprint)
+            {
                 tokens
                     .try_push(Token {
                         ordinal,
                         generated: generated.latest,
                         not_before: Some(generated.earliest),
-                        imprint: self.imprint(ordinal)?,
+                        imprint,
                         current,
                         current_path,
                         covered: self.covered(ordinal)?,

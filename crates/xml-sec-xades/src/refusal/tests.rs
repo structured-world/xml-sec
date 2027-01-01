@@ -96,6 +96,18 @@ fn a_limit_a_provider_or_an_account_says_nothing_about_the_signature() {
                 algorithm: "urn:caller".into(),
             },
         )),
+        // The caller's own transform cannot run on this element or on this
+        // representation of the document.
+        DsigError::Reference(ReferenceProcessingError::Transform(
+            TransformError::CallerUnavailable {
+                algorithm: "urn:caller".into(),
+            },
+        )),
+        DsigError::Reference(ReferenceProcessingError::Transform(
+            TransformError::CallerNodeSetUnavailable {
+                algorithm: "urn:caller".into(),
+            },
+        )),
         DsigError::InvalidRequest { reason: "none" },
     ] {
         assert_eq!(refusal_finding(&error), None, "{error:?}");

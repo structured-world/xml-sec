@@ -43,8 +43,8 @@ cargo run -p xml-sec-tools -- hardening safety
 cargo nextest run -p xml-sec-tools
 ```
 
-cargo-deny 0.19.0 checks both the production and fuzz graphs, including optional
-features and development dependencies. Vulnerable, unsound and notice advisories
+The current cargo-deny, which takes `--config` before `check`, checks both the
+production and fuzz graphs, including optional features and development dependencies. Vulnerable, unsound and notice advisories
 fail under the tool's policy; yanked crates and unapproved git/registry sources
 are refused. Every crate must satisfy the licence allow-list in `deny.toml`.
 There is no blanket ignore list. Refresh an ignored local lockfile when it

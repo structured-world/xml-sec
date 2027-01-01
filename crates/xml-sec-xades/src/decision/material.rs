@@ -206,15 +206,17 @@ fn method_hashes(
     Ok(hashes.unwrap_or([Some(Hash::Other), None]))
 }
 
-/// What the signature of a timestamp token rests on: the hashes its signer
-/// names (RFC 5652 §5.3) and the key of `authority`, in the family its method
-/// uses the key in.
+/// What the proof by a timestamp token rests on: the hash of its `imprint`,
+/// which alone ties it to what it stamps (RFC 3161 §2.4.2), the hashes its
+/// signer names (RFC 5652 §5.3) and the key of `authority`, in the family its
+/// method uses the key in.
 ///
 /// They are separate materials, so that no suite is looked up for them: the suites
 /// of the constraints are the methods admitted for the signature itself, and
 /// those of tokens and certificates are in a list of their own, `admitted`. A
 /// method that one does not name has the hash no constraint admits.
 pub(super) fn token_materials(
+    imprint: Hash,
     signer: &SignerInfo<'_>,
     authority: &Certificate<'_>,
     admitted: Option<&CertificateSignatureAlgorithms>,
@@ -234,8 +236,10 @@ pub(super) fn token_materials(
         _ => false,
     };
     let refused = refused.then_some(Hash::Other);
+    let imprint = Some(imprint).filter(|imprint| *imprint != digest);
+    let hashes = [imprint, Some(digest), refused];
     let mut materials = memory.vector();
-    for hash in [Some(digest), refused].into_iter().chain(further).flatten() {
+    for hash in hashes.into_iter().chain(further).flatten() {
         materials.try_push(Material {
             hash: Some(hash),
             scheme: None,
