@@ -2493,6 +2493,30 @@ impl<'a> UriReferenceResolver<'a> {
         })
     }
 
+    /// Give `visit` the ID that `uri` names an element by, as dereference reads
+    /// it; none for a URI that names none or is of another form.
+    pub(crate) fn with_same_document_id_in<R>(
+        &self,
+        uri: &str,
+        budget: Option<&NodeSetMaterializationBudget>,
+        scratch: &impl UriScratch,
+        visit: impl FnOnce(Option<&str>) -> R,
+    ) -> Result<R, TransformError> {
+        let Some(fragment) = uri.strip_prefix('#') else {
+            return Ok(visit(None));
+        };
+        let semantics = self.same_document_id_semantics;
+        let normalized = match Self::normalize_fragment_in(fragment, budget, semantics, scratch) {
+            Ok(normalized) => normalized,
+            Err(TransformError::InvalidFragment) => return Ok(visit(None)),
+            Err(error) => return Err(error),
+        };
+        let fragment = normalized.view(scratch)?;
+        scratch.charge(fragment.len())?;
+        let id = Self::id_fragment(fragment, semantics);
+        Ok(visit(id.map(|(id, _)| id)))
+    }
+
     /// Borrowed association prefilter, sharing the normal URI grammar and ID
     /// index without constructing errors for unrelated or malformed references.
     #[cfg(feature = "xmlenc")]

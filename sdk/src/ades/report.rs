@@ -48,8 +48,8 @@ pub enum Object {
     Document,
     /// The part of the document the signature was checked against.
     Part {
-        /// Its identifier. `None` when the signature refers to it otherwise
-        /// and it has no `Id`.
+        /// The identifier the signature refers to it by, without the escapes
+        /// of a URI, else its `Id`. `None` when it has neither.
         id: Option<OwnedText>,
         /// Which element of the document it is, counted from 1 in document
         /// order: the one the `XPath` expression `(//*)[position]` selects.

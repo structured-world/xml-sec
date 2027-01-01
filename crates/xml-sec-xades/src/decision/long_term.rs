@@ -125,9 +125,7 @@ fn data(
     catalogue: &Catalogue<'_>,
     memory: &Memory,
 ) -> Result<OwnedVec<PastStatement>, Error> {
-    let crypto = |source: &SignedSource<'_>| {
-        crypto_of(catalogue.source(source.position), source.material, memory)
-    };
+    let crypto = |source: &SignedSource<'_>| relied_crypto(source, catalogue, memory);
     let mut found = memory.vector();
     for record in records.iter().filter(|record| !record.is_partial) {
         let signer = record.source.signer;

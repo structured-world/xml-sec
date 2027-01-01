@@ -138,6 +138,31 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         })
     }
 
+    /// Give `visit` the ID that a same-document `uri` names an element by: a
+    /// bare name, or `#xpointer(id('name'))`, unescaped and read under this
+    /// operation's ID semantics as its references were. `None` for a URI of
+    /// another form. Whether an element has the ID is not looked up.
+    /// <https://www.w3.org/TR/2003/REC-xptr-framework-20030325/#escaping>
+    ///
+    /// # Errors
+    /// Returns an error for exhausted query work or storage.
+    pub fn with_same_document_id_in<Q: Work, R>(
+        &self,
+        uri: &str,
+        work: &Q,
+        visit: impl FnOnce(Option<&str>) -> R,
+    ) -> Result<R, DsigError> {
+        work.charge_work(1)?;
+        self.resolver
+            .with_same_document_id_in(
+                uri,
+                Some(self.budgets.transforms.node_set_materialization()),
+                &crate::c14n::scratch::Accounted(work),
+                visit,
+            )
+            .map_err(|error| DsigError::Reference(ReferenceProcessingError::UriDereference(error)))
+    }
+
     /// Interpret an original `DigestMethod` element. A recognized algorithm
     /// that the operation policy forbids is a policy error, not `Unsupported`.
     ///

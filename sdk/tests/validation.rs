@@ -16,6 +16,7 @@ use structured_signature::{
 };
 
 use xml_sec::policy::{SigningPolicy, XadesSyntax};
+use xml_sec::xmldsig::uri::HeldResource;
 use xml_sec::xmldsig::{RsaSigningKey, SignContext, UriTypeSet};
 
 macro_rules! fixture {
@@ -343,11 +344,13 @@ fn part(object: &Object) -> (Option<&str>, usize) {
 
 #[test]
 fn two_parts_are_told_apart_however_they_are_named() {
-    // Both are reached by an expression, and neither has the attribute `Id`:
-    // what tells them apart is where they are. The comment of the second is
-    // not covered, and it is whole all the same.
+    // Neither has the attribute `Id`. Each has the identifier it was found by,
+    // however the reference writes that (XPointer Framework §§3-4), and its
+    // place. The comment of the second is not covered, and it is whole all
+    // the same.
+    // https://www.w3.org/TR/2003/REC-xptr-framework-20030325/#escaping
     let content = "<a xml:id=\"one\">1</a><b><c xml:id=\"two\">2<!-- no --></c></b>";
-    let uris = ["#xpointer(id('one'))", "#xpointer(id('two'))", "#two"];
+    let uris = ["#xpointer(id('one'))", "#xpointer(id('two'))", "#t%77o"];
     let references: String = uris.iter().map(|uri| reference(uri, "")).collect();
     let document = signed(content, &references, &carried_certificate(), "");
     let found = report(document.as_bytes());
@@ -358,7 +361,8 @@ fn two_parts_are_told_apart_however_they_are_named() {
         .iter()
         .map(|covered| part(&covered.object))
         .collect();
-    assert_eq!(parts, [(None, 2), (None, 4), (Some("two"), 4)]);
+    let two = (Some("two"), 4);
+    assert_eq!(parts, [(Some("one"), 2), two, two]);
     for covered in signature.covered() {
         assert_eq!(covered.coverage, Some(Coverage::Whole), "{covered:?}");
     }
@@ -821,8 +825,11 @@ fn supplied_certificates_are_paid_for_before_they_are_copied() {
 
 #[test]
 fn the_index_of_the_detached_objects_is_paid_for() {
-    // No object is read, and the document needs a fraction of the account.
-    let names: Vec<String> = (0..1 << 16).map(|index| index.to_string()).collect();
+    // No object is read, and the document needs a fraction of the account. The
+    // index alone exceeds it, whatever the width of a pointer.
+    let limit = 1 << 21;
+    let count = limit / size_of::<HeldResource<'_>>() + 1;
+    let names: Vec<String> = (0..count).map(|index| index.to_string()).collect();
     let objects: Vec<Detached<'_>> = names
         .iter()
         .map(|name| Detached { name, bytes: &[] })
@@ -832,7 +839,7 @@ fn the_index_of_the_detached_objects_is_paid_for() {
             .validate(B_LT)
             .at(AT)
             .with_detached(objects)
-            .execute(&account(1 << 21, usize::MAX))
+            .execute(&account(limit, usize::MAX))
             .map(drop)
     };
     run(&objects[..8]).expect("the validation completes");

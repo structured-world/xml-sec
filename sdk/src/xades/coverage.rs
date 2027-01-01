@@ -1,6 +1,6 @@
 //! What a signature refers to, by its authenticated references.
 
-use structured_asn1::memory::{Memory, MemoryError, OwnedText, OwnedVec, Work};
+use structured_asn1::memory::{Memory, OwnedText, OwnedVec, Work};
 use xml_sec::document::NodeIdentity;
 use xml_sec::xmldsig::{
     AuthenticatedReference, CatalogueError, DsigStatus, FailureReason, ReferenceCoverage,
@@ -50,11 +50,12 @@ pub(crate) fn of<W: Work>(
                     .filter(|_| compared)
                     .map(|result| coverage(result.coverage)),
                 state,
-            })
+            })?;
+            Ok(())
         })
         .map_err(|error| match error {
             CatalogueError::Processing(error) => incomplete(error),
-            CatalogueError::Visitor(refusal) => Error::Resource(refusal),
+            CatalogueError::Visitor(error) => error,
         })?;
     Ok(covered)
 }
@@ -105,7 +106,7 @@ fn is_own_properties<W: Work>(
 fn object<W: Work>(
     session: &VerifiedSession<'_, '_, '_, W>,
     reference: &AuthenticatedReference<'_>,
-) -> Result<Object, MemoryError> {
+) -> Result<Object, Error> {
     let work = session.execution();
     let memory: &Memory = work.memory();
     let named = |name: Option<&str>| {
@@ -138,19 +139,13 @@ fn object<W: Work>(
             break;
         }
     }
-    // The name the signature resolved comes first: which attribute is an
-    // identifier is for the document and the policy to say.
-    let id = reference.uri.and_then(bare_name);
-    Ok(Object::Part {
-        id: named(id.or_else(|| node.attribute("Id")))?,
-        position,
-    })
-}
-
-/// The identifier of a same-document `uri` that is no `XPointer` expression.
-fn bare_name(uri: &str) -> Option<&str> {
-    uri.strip_prefix('#')
-        .filter(|name| !name.is_empty() && !name.contains('('))
+    // The identifier it was found by comes first: which attribute is one is for
+    // the document and the policy to say.
+    let uri = reference.uri.unwrap_or_default();
+    let id = session
+        .with_same_document_id_in(uri, work, |id| named(id.or_else(|| node.attribute("Id"))))
+        .map_err(incomplete)??;
+    Ok(Object::Part { id, position })
 }
 
 fn coverage(proven: ReferenceCoverage) -> Coverage {

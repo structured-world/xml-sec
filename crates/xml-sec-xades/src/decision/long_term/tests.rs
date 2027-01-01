@@ -9,7 +9,9 @@ use alloc::sync::Arc;
 use structured_asn1::Parser;
 use structured_asn1::memory::{Memory, MemoryAccount, OwnedVec};
 use structured_ltv::pki::status::{ExpiryEvidence, Status};
-use structured_ltv::validation::long_term::{Covered, Decision, Horizon, Object, ValidityModel};
+use structured_ltv::validation::long_term::{
+    Covered, CryptoObject, Decision, Horizon, Object, ValidityModel,
+};
 use structured_ltv::validation::{
     Anchor, Chain, Changes, Constraints, Context, Custom, Elements, Facts, Family, Format, Hash,
     HashRule, Material, Order, Recognition, Requirements, RevocationRetry, Scheme, SchemeRule,
@@ -157,13 +159,23 @@ fn a_status_keeps_the_limit_of_a_signer_on_a_path_of_its_own() {
             };
             let found = data(&[record], catalogue, memory).unwrap();
             let delta = found[0].view();
-            let found = [delta.delegated, delta.base.unwrap().delegated];
+            let complete = delta.base.unwrap();
             assert_eq!(
-                found,
+                [delta.delegated, complete.delegated],
                 limits.map(|has| has.then_some(Horizon::Through(until)))
             );
-            let relied = relied_crypto(&source, catalogue, memory).unwrap();
-            assert_eq!(relied.len(), if limits[0] { 2 } else { 1 });
+            let objects = |crypto: &[CryptoObject]| -> Vec<Object> {
+                crypto.iter().map(|used| used.object).collect()
+            };
+            let certificate = |signer| catalogue.certificate(signer, memory).unwrap().unwrap().0;
+            let signers = [(&source, delta.crypto), (&base, complete.crypto)];
+            for ((source, crypto), has) in signers.into_iter().zip(limits) {
+                let mut expected = vec![catalogue.source(source.position)];
+                expected.extend(has.then(|| certificate(source.signer)));
+                assert_eq!(objects(crypto), expected);
+                let relied = relied_crypto(source, catalogue, memory).unwrap();
+                assert_eq!(objects(&relied), expected);
+            }
         }
     });
 }
