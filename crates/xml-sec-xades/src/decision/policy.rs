@@ -77,7 +77,8 @@ impl ValidationPolicy {
     /// timestamp tokens. The methods of all but the value are those of
     /// [`certificate_signature_algorithms`](xml_sec::policy::KeyTrustPolicy::certificate_signature_algorithms)
     /// where `narrower` lists them; without a list their hashes answer to the
-    /// same constraints as those of the value and the references.
+    /// same constraints as those of the value and the references. The hash of
+    /// a token's imprint always does: no signature method names it.
     #[must_use]
     pub fn judging_algorithms_by(mut self, narrower: Arc<VerificationPolicy>) -> Self {
         self.algorithms = AlgorithmConstraints::from_policy(&narrower);

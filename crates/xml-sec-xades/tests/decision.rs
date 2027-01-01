@@ -561,10 +561,26 @@ fn a_token_answers_to_the_constraints_on_the_hash_of_its_imprint() {
         digests: &[DigestAlgorithm::Sha256, DigestAlgorithm::Sha512],
         ..ADMITTED
     };
+    // The token is signed over SHA-256. A list of methods that names its own
+    // admits that one, whatever hashes are admitted elsewhere, and says
+    // nothing of the imprint.
+    let sha512 = Admitted {
+        digests: &[DigestAlgorithm::Sha512],
+        signatures: &[SignatureAlgorithm::RsaSha512],
+        ..ADMITTED
+    };
+    let listing = |algorithms| Admitted {
+        certificates: Some(&[X509SignatureAlgorithm::RsaPkcs1v15(DigestAlgorithm::Sha256)]),
+        ..algorithms
+    };
     let refused = Decision::Finding(SubIndication::CryptoConstraintsFailureNoPoe);
-    for (algorithms, expected, is_proven) in
-        [(both, Decision::Passed, true), (ADMITTED, refused, false)]
-    {
+    for (algorithms, expected, is_proven) in [
+        (both, Decision::Passed, true),
+        (ADMITTED, refused, false),
+        (sha512, refused, false),
+        (listing(sha512), Decision::Passed, true),
+        (listing(ADMITTED), refused, false),
+    ] {
         let case = Case {
             algorithms,
             ..Case::new(&xml, &anchors)

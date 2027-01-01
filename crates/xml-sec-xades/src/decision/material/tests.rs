@@ -22,7 +22,7 @@ use xml_sec::xmldsig::{
 };
 
 use super::super::{issued, provable, reading::is_token_readable};
-use super::{SignatureMaterials, issued_material, method_hashes, octet_bits};
+use super::{SignatureMaterials, hash_beside_list, issued_material, method_hashes, octet_bits};
 use crate::Document;
 
 /// Signed with `sha256WithRSAEncryption`.
@@ -140,6 +140,33 @@ fn a_token_rests_on_every_hash_its_signer_names() {
     ] {
         let found = method_hashes(method, digest, &memory).unwrap();
         assert_eq!(found, further, "{digest:?}");
+    }
+}
+
+#[test]
+fn a_listed_method_answers_for_the_hash_it_names_alone() {
+    // RFC 5652 §5.3 does not have the hash of the message be that of the
+    // method, so a list that admits the method says nothing of another one.
+    use CertificateSignatureAlgorithms::{AllSupported, Allowlist};
+    use DigestAlgorithm::{Sha1, Sha256};
+    let rsa = X509SignatureAlgorithm::RsaPkcs1v15;
+    let pss = |mgf_digest| X509SignatureAlgorithm::RsaPss {
+        digest: Sha256,
+        mgf_digest,
+        salt_len: 32,
+    };
+    let listed = Allowlist([rsa(Sha256), pss(Sha1)].into());
+    for (used, digest, admitted, judged) in [
+        (Some(rsa(Sha256)), Hash::Sha256, &listed, None),
+        (Some(rsa(Sha256)), Hash::Sha1, &listed, Some(Hash::Sha1)),
+        (Some(pss(Sha1)), Hash::Sha256, &listed, None),
+        (Some(pss(Sha256)), Hash::Sha256, &listed, Some(Hash::Other)),
+        (Some(rsa(Sha1)), Hash::Sha1, &listed, Some(Hash::Other)),
+        (Some(rsa(Sha1)), Hash::Sha1, &AllSupported, None),
+        (None, Hash::Sha256, &AllSupported, Some(Hash::Other)),
+    ] {
+        let found = hash_beside_list(used, digest, admitted);
+        assert_eq!(found, judged, "{used:?} {digest:?} {admitted:?}");
     }
 }
 

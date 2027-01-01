@@ -213,8 +213,10 @@ fn method_hashes(
 ///
 /// They are separate materials, so that no suite is looked up for them: the suites
 /// of the constraints are the methods admitted for the signature itself, and
-/// those of tokens and certificates are in a list of their own, `admitted`. A
-/// method that one does not name has the hash no constraint admits.
+/// those of tokens and certificates are in a list of their own, `admitted`. Where
+/// there is one it decides on the method and the hashes that names, as for
+/// [`issued_material`]. The imprint, and a message hashed with another hash than
+/// the method names, are no part of the method: the constraints judge them.
 pub(super) fn token_materials(
     imprint: Hash,
     signer: &SignerInfo<'_>,
@@ -224,22 +226,19 @@ pub(super) fn token_materials(
 ) -> Result<OwnedVec<Material>, Error> {
     let method = signer.signature_algorithm();
     let digest = named_hash(signer.digest_algorithm().algorithm());
-    let further = match method.identifier() {
-        Some(method) => method_hashes(method, digest, memory)?,
-        None => [Some(Hash::Other), None],
+    let hashes = if let Some(admitted) = admitted {
+        let used = token_method(signer, digest, memory)?;
+        [hash_beside_list(used, digest, admitted), None, None]
+    } else {
+        let [further, mask] = match method.identifier() {
+            Some(method) => method_hashes(method, digest, memory)?,
+            None => [Some(Hash::Other), None],
+        };
+        [Some(digest), further, mask]
     };
-    let refused = match admitted {
-        Some(CertificateSignatureAlgorithms::Allowlist(listed)) => {
-            let used = token_method(signer, digest, memory)?;
-            !used.is_some_and(|used| listed.contains(&used))
-        }
-        _ => false,
-    };
-    let refused = refused.then_some(Hash::Other);
-    let imprint = Some(imprint).filter(|imprint| *imprint != digest);
-    let hashes = [imprint, Some(digest), refused];
+    let hashes = hashes.into_iter().flatten().filter(|hash| *hash != imprint);
     let mut materials = memory.vector();
-    for hash in hashes.into_iter().chain(further).flatten() {
+    for hash in core::iter::once(imprint).chain(hashes) {
         materials.try_push(Material {
             hash: Some(hash),
             scheme: None,
@@ -270,6 +269,35 @@ fn token_method(
         return Ok(named.map(|(digest, ..)| X509SignatureAlgorithm::RsaPkcs1v15(*digest)));
     }
     certificate_method(method, memory)
+}
+
+/// Whether the policy's own list names exactly `method`.
+fn is_listed(admitted: &CertificateSignatureAlgorithms, method: &X509SignatureAlgorithm) -> bool {
+    match admitted {
+        CertificateSignatureAlgorithms::AllSupported => true,
+        CertificateSignatureAlgorithms::Allowlist(listed) => listed.contains(method),
+    }
+}
+
+/// What the constraints on hashes still judge of a token signed with `used`
+/// over a message hashed with `digest`: nothing where the list names the method
+/// and the method that hash, and the hash none admits where it does not name it.
+fn hash_beside_list(
+    used: Option<X509SignatureAlgorithm>,
+    digest: Hash,
+    admitted: &CertificateSignatureAlgorithms,
+) -> Option<Hash> {
+    use X509SignatureAlgorithm as M;
+    match used.filter(|used| is_listed(admitted, used)) {
+        Some(
+            M::Dsa(named)
+            | M::RsaPkcs1v15(named)
+            | M::Ecdsa(named)
+            | M::RsaPss { digest: named, .. },
+        ) if hash_of(named) == digest => None,
+        Some(_) => Some(digest),
+        None => Some(Hash::Other),
+    }
 }
 
 /// The method `identifier` names, as the verification of certificates, CRLs
@@ -324,12 +352,7 @@ pub(super) fn issued_material(
 ) -> Result<IssuedMaterial, Error> {
     use X509SignatureAlgorithm as M;
     let hashes = match (certificate_method(method, memory)?, admitted) {
-        (Some(_), Some(CertificateSignatureAlgorithms::AllSupported)) => [None, None],
-        (Some(used), Some(CertificateSignatureAlgorithms::Allowlist(listed)))
-            if listed.contains(&used) =>
-        {
-            [None, None]
-        }
+        (Some(used), Some(admitted)) if is_listed(admitted, &used) => [None, None],
         (None, _) | (_, Some(_)) => [Some(Hash::Other), None],
         (Some(M::Dsa(hash) | M::RsaPkcs1v15(hash) | M::Ecdsa(hash)), None) => {
             [Some(hash_of(hash)), None]
