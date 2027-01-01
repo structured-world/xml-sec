@@ -7,7 +7,7 @@ use super::{
     VerificationOperationBudgets, VerifyingKey, XMLDSIG_NS,
 };
 use crate::xmldsig::DigestOutput;
-use crate::xmldsig::parse::{KeyInfoSource, KeyValueInfo};
+use crate::xmldsig::parse::{KeyInfoSource, KeyValueInfo, SignedInfo};
 use crate::xmldsig::transforms::ReferenceDigest;
 use alloc::{string::String, vec::Vec};
 use structured_asn1::memory::{MemoryError, MemoryReservation, OwnedMap, OwnedVec, Work};
@@ -19,6 +19,9 @@ pub struct SelectedSignatureMethod {
     pub identity: NodeIdentity,
     /// Parsed signature algorithm, including effective RSA-PSS parameters.
     pub algorithm: SignatureAlgorithm,
+    /// Whether it carries a nonempty RFC 8032 context. One URI names pure
+    /// Ed448 with and without one.
+    pub has_context: bool,
 }
 
 pub(super) trait VerificationCapture {
@@ -39,8 +42,8 @@ pub(super) trait VerificationCapture {
     fn method(
         &self,
         _view: DocumentView<'_>,
-        _signed_info: Node<'_, '_>,
-        _algorithm: SignatureAlgorithm,
+        _node: Node<'_, '_>,
+        _signed_info: &SignedInfo,
     ) -> Result<(), MemoryError> {
         Ok(())
     }
@@ -517,16 +520,17 @@ impl<W: Work> VerificationCapture for ScopedCapture<'_, W> {
     fn method(
         &self,
         view: DocumentView<'_>,
-        signed_info: Node<'_, '_>,
-        algorithm: SignatureAlgorithm,
+        node: Node<'_, '_>,
+        signed_info: &SignedInfo,
     ) -> Result<(), MemoryError> {
         self.retain_failure((|| {
-            for child in signed_info.children() {
+            for child in node.children() {
                 self.work.charge_work(64)?;
                 if child.has_tag_name((XMLDSIG_NS, "SignatureMethod")) {
                     self.method.set(Some(SelectedSignatureMethod {
                         identity: view.node_identity(child),
-                        algorithm,
+                        algorithm: signed_info.signature_method,
+                        has_context: !signed_info.signature_context.as_bytes().is_empty(),
                     }));
                     break;
                 }

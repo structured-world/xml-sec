@@ -77,8 +77,16 @@ impl PqAlgorithm {
         pkcs8::der::asn1::ObjectIdentifier::new_unwrap(self.oid())
     }
 
-    /// Parameter set named by the contents octets of an OBJECT IDENTIFIER.
-    pub(crate) fn from_oid(oid: &[u8]) -> Option<Self> {
+    /// Parameter set named by the contents octets of an OBJECT IDENTIFIER, which
+    /// identifies the key and the signature alike.
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::PqAlgorithm;
+    /// let oid = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11];
+    /// assert_eq!(PqAlgorithm::from_oid(&oid), Some(PqAlgorithm::MlDsa44));
+    /// ```
+    #[must_use]
+    pub fn from_oid(oid: &[u8]) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|algorithm| algorithm.object_oid().as_bytes() == oid)

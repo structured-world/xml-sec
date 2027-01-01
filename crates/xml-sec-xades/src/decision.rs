@@ -30,7 +30,8 @@ use catalogue::{Catalogue, Distinct, Placed, distinct, position};
 use chains::{Evidence, PathFacts, path_facts};
 use long_term::{LongTerm, past};
 use material::{
-    SignatureMaterials, reference_state, signature_materials, signed_objects, value_state,
+    SignatureMaterials, Suite, reference_state, signature_materials, signed_objects, suite_of,
+    value_state,
 };
 use reading::{
     Carried, Signed, Sources, Timestamps, Values, Withheld, declares_signed_properties, leave_out,
@@ -56,10 +57,9 @@ use structured_xades::timestamp::{TokenProfile, TokenView};
 use structured_xades::xml::{Access, Xml as _};
 use xml_sec::document::{DocumentIdentity, NodeIdentity};
 use xml_sec::policy::TimestampTokenEncoding;
-use xml_sec::xmldsig::{
-    DsigError, DsigStatus, FailureReason, SignatureAlgorithm, VerifiedSession, VerifyResult,
-};
+use xml_sec::xmldsig::{DsigError, DsigStatus, FailureReason, VerifiedSession, VerifyResult};
 
+pub(crate) use catalogue::is_same;
 pub use chains::ChainRejection;
 pub(crate) use chains::refuses_chain;
 use policy::Rules;
@@ -1140,7 +1140,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         let views = paths.views(conditions.anchors, memory)?;
         let requirements = &self.rules.requirements;
         let materials = signature_materials(
-            self.admitted_method()?,
+            self.admitted_suite()?,
             self.result,
             key,
             self.rules.reference_hashes,
@@ -1252,8 +1252,8 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         Ok(references.into_owned())
     }
 
-    /// The method of the verified signature, if the rules admit it.
-    fn admitted_method(&self) -> Result<Option<SignatureAlgorithm>, ValidationError> {
+    /// The suite of the verified signature, if the rules admit its method.
+    fn admitted_suite(&self) -> Result<Option<Suite>, ValidationError> {
         if !is_authenticated(self.result) {
             return Ok(None);
         }
@@ -1262,6 +1262,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             .select_signature(self.signature)
             .map_err(Error::from)?;
         let method = selected.signature_method().map_err(Error::from)?;
-        Ok(Some(method.algorithm).filter(|method| self.rules.admits_method(*method)))
+        Ok(suite_of(method.algorithm, method.has_context)
+            .filter(|_| self.rules.admits_method(method.algorithm)))
     }
 }

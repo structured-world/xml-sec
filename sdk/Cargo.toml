@@ -43,6 +43,8 @@ std = [
 xades = ["dep:structured-cms", "dep:xml-sec", "dep:xml-sec-xades"]
 # The built-in cryptographic provider. Without it the caller passes its own.
 rustcrypto = ["xml-sec?/rustcrypto", "xml-sec-xades?/rustcrypto"]
+# ML-DSA and SLH-DSA in that provider, which a policy still has to list.
+experimental-pq = ["xml-sec?/experimental-pq", "xml-sec-xades?/experimental-pq"]
 # XSLT reference transforms, which a policy still has to admit.
 xslt = ["xml-sec?/xslt", "xml-sec-xades?/xslt"]
 

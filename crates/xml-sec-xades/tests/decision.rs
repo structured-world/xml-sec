@@ -64,6 +64,9 @@ const CONTENT_KEY: &str = include_str!("fixtures/content/signer.key");
 #[cfg(feature = "produce")]
 #[path = "support/issued.rs"]
 mod issued;
+#[cfg(feature = "produce")]
+#[path = "decision/methods.rs"]
+mod methods;
 
 /// Unix time `1_800_000_000`, inside every fixture certificate and CRL window.
 const AT: i64 = 1_800_000_000;
@@ -146,6 +149,8 @@ struct Case<'a> {
     session_time: Option<i64>,
     /// The smallest RSA key the session itself admits.
     session_rsa_bits: usize,
+    /// The methods the session itself admits, if not the default ones.
+    session_signatures: Option<&'a [SignatureAlgorithm]>,
     responders: &'a [ConfiguredResponder<'a>],
     now: i64,
     /// The position of the signature in document order.
@@ -193,6 +198,7 @@ impl<'a> Case<'a> {
             is_verified_apart: false,
             session_time: Some(AT),
             session_rsa_bits: 2048,
+            session_signatures: None,
             responders: &[],
             now: AT,
             signature: 0,
@@ -233,6 +239,9 @@ impl<'a> Case<'a> {
             .session_time
             .map(|at| PolicyInstant::new(at, 0).expect("a whole second"));
         policy.key_trust.rsa_keys.minimum_modulus_bits = self.session_rsa_bits;
+        policy.signature_algorithms = self
+            .session_signatures
+            .map(|methods| methods.iter().copied().collect());
         if !self.judges_chains {
             policy.key_trust.verify_x509_chains = false;
             policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
@@ -1352,6 +1361,12 @@ fn over_a_manifest_by(method: &str, certificates: [&[u8]; 2]) -> String {
 /// The same with a key of its own.
 #[cfg(feature = "produce")]
 fn over_a_manifest_with(key: &dyn SigningKey, method: &str, certificates: [&[u8]; 2]) -> String {
+    over_a_manifest_in(&SignContext::new(key), method, certificates)
+}
+
+/// The same under the policy of `signing`.
+#[cfg(feature = "produce")]
+fn over_a_manifest_in(signing: &SignContext<'_>, method: &str, certificates: [&[u8]; 2]) -> String {
     let certificate = |der: &[u8]| {
         let text = structured_base64::STANDARD.encode(der);
         let text = text.expect("a short certificate");
@@ -1373,8 +1388,16 @@ fn over_a_manifest_with(key: &dyn SigningKey, method: &str, certificates: [&[u8]
         certificate(certificates[0]),
         certificate(certificates[1]),
     );
-    let signed = SignContext::new(key).sign_template(&template);
+    let signed = signing.sign_template(&template);
     signed.expect("the template signs").output
+}
+
+/// The DER of each block of a PEM file, in order.
+#[cfg(feature = "produce")]
+fn pem_blocks(file: &str) -> Vec<Vec<u8>> {
+    let blocks = file.split("-----BEGIN ").skip(1);
+    let bodies = blocks.map(|block| block.split_once('\n').expect("a body").1);
+    bodies.map(issued::der).collect()
 }
 
 /// A document signed by the key of [`issued::DSA_SIGNER`], with that
@@ -1494,6 +1517,35 @@ fn a_superseded_list_does_not_hold_the_decision_to_its_issuer() {
     let alone = rolled_over(&[ROLLOVER_ENDED_LIST], &[ROLLOVER_ENDED]);
     let ended = SubIndication::RevocationOutOfBoundsNoPoe;
     assert_eq!(alone, Decision::Finding(ended));
+}
+
+#[cfg(feature = "produce")]
+#[test]
+fn the_complete_list_of_a_delta_holds_the_decision_to_its_own_issuer() {
+    // RFC 5280 §5.2.4 has one key sign both lists. An authority that renewed
+    // its certificate with that key signed the complete list under the former
+    // certificate and the delta under the next one. EN 319 102-1 V1.4.1
+    // §5.2.6.4 step 8 is about the issuer of each of the data used.
+    let blocks = pem_blocks(include_str!("fixtures/renewal.pem"));
+    let [root, ended, next, lasting, signer, of_root, complete, delta] =
+        [0, 1, 2, 3, 4, 5, 6, 7].map(|at| blocks[at].as_slice());
+    let xml = over_a_manifest_by(RSA_SHA256, [signer, next]);
+    let decided = |former, lists: &[&[u8]]| {
+        Case {
+            root,
+            held: [&[former], lists, &[]],
+            ..Case::new(&xml, &[recognized(root)])
+        }
+        .decision()
+    };
+    let both = [of_root, complete, delta];
+    // The former certificate ended before the decision, or has not.
+    assert_eq!(decided(lasting, &both), Decision::Passed);
+    let out_of_bounds = Decision::Finding(SubIndication::RevocationOutOfBoundsNoPoe);
+    assert_eq!(decided(ended, &both), out_of_bounds);
+    // A delta says nothing without its complete list (RFC 5280 §5.2.4).
+    let missing = Decision::Finding(SubIndication::CertificateChainGeneralFailure);
+    assert_eq!(decided(lasting, &[of_root, delta]), missing);
 }
 
 #[cfg(feature = "produce")]
@@ -2160,15 +2212,17 @@ fn the_constraints_admit_the_pss_parameters_a_policy_admits() {
             vec![Hash::Sha256, Hash::Sha384, Hash::Sha512]
         )
     );
-    // A hash without a name in the constraints stands for no other.
-    policy.signature_algorithms = Some(
-        [
-            pss(DigestAlgorithm::Sha3_224, DigestAlgorithm::Sha256),
-            pss(DigestAlgorithm::Sha256, DigestAlgorithm::Sha3_224),
-        ]
-        .into(),
-    );
-    assert_eq!(admitted(&policy), (vec![], vec![Hash::Sha256]));
+    // A hash without a name in the constraints stands for no other. Only a
+    // build of the core with the older algorithms has such a one.
+    let md5 = "http://www.w3.org/2001/04/xmldsig-more#md5";
+    if let Some(md5) = DigestAlgorithm::from_uri(md5) {
+        let methods = [
+            pss(md5, DigestAlgorithm::Sha256),
+            pss(DigestAlgorithm::Sha256, md5),
+        ];
+        policy.signature_algorithms = Some(methods.into());
+        assert_eq!(admitted(&policy), (vec![], vec![Hash::Sha256]));
+    }
     policy.signature_algorithms = Some([].into());
     policy.parameterized_rsa_pss = RsaPssPermission::SecureSupported;
     let (secure, hashes) = admitted(&policy);

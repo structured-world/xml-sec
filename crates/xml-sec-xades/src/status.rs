@@ -5,6 +5,7 @@
 //! authority paths), then the receipts binding those selections to the paths.
 
 use crate::Error;
+use crate::decision::is_same;
 use crate::path::{self, Authorities, PathFailure};
 use structured_asn1::memory::{Memory, OwnedVec, Work};
 use structured_ltv::pki::{
@@ -332,8 +333,10 @@ impl<'e, 'x, W: Work> Engine<'e, 'x, '_, '_, '_, W> {
         roots: usize,
         extra: &mut OwnedVec<CheckedPath<'x>, structured_asn1::memory::Memory>,
     ) -> Result<Result<usize, PathFailure>, StatusError> {
+        let memory = self.authorities.memory;
         for (index, path) in extra.iter().enumerate() {
-            if path.target().certificate().as_bytes() == target.as_bytes() {
+            let known = path.target().certificate();
+            if is_same(known.as_bytes(), target.as_bytes(), memory).map_err(Error::from)? {
                 return Ok(Ok(roots + index));
             }
         }
@@ -354,9 +357,9 @@ impl<'e, 'x, W: Work> Engine<'e, 'x, '_, '_, '_, W> {
         roots: usize,
         extra: &mut OwnedVec<CheckedPath<'x>, structured_asn1::memory::Memory>,
     ) -> Result<Result<Signer, PathFailure>, StatusError> {
-        if anchor
-            .certificate()
-            .is_some_and(|certificate| certificate.as_bytes() == issuer.as_bytes())
+        let memory = self.authorities.memory;
+        if let Some(certificate) = anchor.certificate()
+            && is_same(certificate.as_bytes(), issuer.as_bytes(), memory).map_err(Error::from)?
         {
             return Ok(Ok(Signer::Anchor));
         }
@@ -392,6 +395,20 @@ impl<'e, 'x, W: Work> Engine<'e, 'x, '_, '_, '_, W> {
         Ok(false)
     }
 
+    /// Whether the caller configured `responder` for the certificates of
+    /// `issuer`.
+    fn is_configured(&self, responder: &[u8], issuer: &Certificate<'_>) -> Result<bool, Error> {
+        let memory = self.authorities.memory;
+        for entry in self.authorities.responders {
+            if is_same(entry.responder, responder, memory)?
+                && is_same(entry.issuer, issuer.as_bytes(), memory)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// An OCSP response for `target` its issuer, a delegate of that issuer or a
     /// responder the caller configured for it signed, stating the target
     /// revoked when `revoked` is set. Configured trust is never inferred from
@@ -407,12 +424,9 @@ impl<'e, 'x, W: Work> Engine<'e, 'x, '_, '_, '_, W> {
     ) -> Result<Selection<'e, 'x>, StatusError> {
         let memory = self.authorities.memory;
         for signed in self.responses {
-            let delegated = signed.signer().as_bytes() != issuer.as_bytes();
-            let configured = delegated
-                && self.authorities.responders.iter().any(|entry| {
-                    entry.responder == signed.signer().as_bytes()
-                        && entry.issuer == issuer.as_bytes()
-                });
+            let signer = signed.signer().as_bytes();
+            let delegated = !is_same(signer, issuer.as_bytes(), memory).map_err(Error::from)?;
+            let configured = delegated && self.is_configured(signer, issuer)?;
             let (binding, no_check) = if configured {
                 // RFC 6960 §4.2.2.2: local configuration, the branch that needs
                 // neither a delegation certificate nor the responder's own path.
