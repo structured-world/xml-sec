@@ -1155,6 +1155,75 @@ fn a_historical_vocabulary_is_read_only_where_the_policy_admits_it() {
     }
 }
 
+/// An enveloped signature whose signed properties claim `time`.
+#[cfg(feature = "produce")]
+fn claiming(time: &str) -> String {
+    let [signer, issuer] = [CONTENT_SIGNER, CONTENT_INTERMEDIATE].map(|der| {
+        let text = structured_base64::STANDARD.encode(der);
+        text.expect("a short certificate")
+    });
+    let template = format!(
+        "<doc xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:Signature Id=\"sig\">\
+         <ds:SignedInfo>\
+         <ds:CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\
+         {RSA_SHA256}<ds:Reference URI=\"\"><ds:Transforms><ds:Transform \
+         Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/></ds:Transforms>\
+         <ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\
+         <ds:DigestValue/></ds:Reference><ds:Reference URI=\"#signed\" \
+         Type=\"http://uri.etsi.org/01903#SignedProperties\"><ds:Transforms>\
+         <ds:Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/></ds:Transforms>\
+         <ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\
+         <ds:DigestValue/></ds:Reference></ds:SignedInfo><ds:SignatureValue/>\
+         <ds:KeyInfo><ds:X509Data><ds:X509Certificate>{signer}</ds:X509Certificate>\
+         <ds:X509Certificate>{issuer}</ds:X509Certificate></ds:X509Data></ds:KeyInfo>\
+         <ds:Object><xades:QualifyingProperties \
+         xmlns:xades=\"http://uri.etsi.org/01903/v1.3.2#\" Target=\"#sig\">\
+         <xades:SignedProperties Id=\"signed\"><xades:SignedSignatureProperties>\
+         <xades:SigningTime>{time}</xades:SigningTime><xades:SigningCertificateV2><xades:Cert>\
+         <xades:CertDigest><ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\
+         <ds:DigestValue>MjAKJI2xvz9+Im/QHwtBQMfRr7NvXdI2UanV9ElJF/Q=</ds:DigestValue>\
+         </xades:CertDigest></xades:Cert></xades:SigningCertificateV2>\
+         </xades:SignedSignatureProperties>\
+         </xades:SignedProperties></xades:QualifyingProperties></ds:Object>\
+         </ds:Signature></doc>",
+    );
+    let key = RsaSigningKey::from_pkcs8_pem(CONTENT_KEY).expect("the fixture key");
+    let output = SignContext::new(&key).sign_template(&template);
+    output.expect("the template signs").output
+}
+
+#[test]
+#[cfg(feature = "produce")]
+fn a_claimed_signing_time_keeps_its_calendar_label() {
+    // XML Schema 1.0 Part 2 §3.2.7 and appendix D.1: an hour of 24 ends the
+    // day, a second of 60 is its own label and not the next minute, a year has
+    // four digits or more, and a time without a timezone names no instant.
+    let anchors = [recognized(CONTENT_ROOT)];
+    let inserted = Instant::leap_after(1_798_761_599, 500_000_000);
+    for (written, expected) in [
+        ("2026-10-18T22:00:00Z", Some(instant(1_792_360_800))),
+        ("2026-10-18T24:00:00+02:00", Some(instant(1_792_360_800))),
+        (
+            "1969-12-31T23:59:59.1234567899Z",
+            Instant::new(-1, 123_456_789),
+        ),
+        ("2026-12-31T23:59:60.5Z", inserted),
+        ("2027-01-01T01:59:60.5+02:00", inserted),
+        ("2026-10-18T22:00:60Z", None),
+        ("2026-10-18T22:00:00", None),
+        ("10000-01-01T00:00:00Z", Some(instant(253_402_300_800))),
+        ("9223372036854775807-01-01T00:00:00Z", None),
+    ] {
+        let claimed = Case {
+            root: CONTENT_ROOT,
+            ..Case::new(&claiming(written), &anchors)
+        }
+        .run(|found| (found.signer().is_some(), found.claimed_time()));
+        let claimed = claimed.expect("the decision completes");
+        assert_eq!(claimed, (true, expected), "{written}");
+    }
+}
+
 #[test]
 fn a_changed_signed_object_fails_its_hash() {
     // XMLDSig core §3.2: the value still verifies, a reference does not.

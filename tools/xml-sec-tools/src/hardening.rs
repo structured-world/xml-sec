@@ -363,7 +363,8 @@ fn drop_leftovers(metadata: &Value) -> Result<(), String> {
         .as_str()
         .or_else(|| metadata["target_directory"].as_str())
         .ok_or("cargo metadata names no target directory")?;
-    // One directory for each package, under its name.
+    // One directory for each package, under its name. Older cargo has one for
+    // each build, with the hash of that build after the name.
     let build = Path::new(target).join("debug").join("build");
     let failed = |error| format!("clean {}: {error}", build.display());
     let entries = match std::fs::read_dir(&build) {
@@ -373,12 +374,21 @@ fn drop_leftovers(metadata: &Value) -> Result<(), String> {
     };
     for entry in entries {
         let entry = entry.map_err(failed)?;
-        let name = entry.file_name();
+        let directory = entry.file_name();
+        let directory = directory.to_string_lossy();
+        let package = match directory.rsplit_once('-') {
+            Some((package, hash))
+                if hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+            {
+                package
+            }
+            _ => &*directory,
+        };
         let listed = packages
             .iter()
-            .any(|package| package["name"].as_str().is_some_and(|known| name == known));
+            .any(|known| known["name"].as_str() == Some(package));
         if !listed && entry.file_type().map_err(failed)?.is_dir() {
-            println!("remove the build left by {}", name.display());
+            println!("remove the build left by {directory}");
             std::fs::remove_dir_all(entry.path()).map_err(failed)?;
         }
     }

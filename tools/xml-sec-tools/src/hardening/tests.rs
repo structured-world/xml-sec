@@ -387,6 +387,16 @@ fn the_build_of_a_package_that_left_the_graph_is_removed() {
     left.sort();
     assert_eq!(left, ["kept", "kept-too"]);
 
+    // Older cargo names a directory for each build of a package instead.
+    let hashed = tempfile::tempdir().unwrap();
+    let builds = ["kept-0123456789abcdef", "kept-sdk-0123456789abcdef"]
+        .map(|name| hashed.path().join("debug/build").join(name));
+    for directory in &builds {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    drop_leftovers(&json!({ "packages": packages, "target_directory": hashed.path() })).unwrap();
+    assert_eq!(builds.map(|directory| directory.exists()), [true, false]);
+
     // Intermediate output may have a directory of its own.
     let apart = tempfile::tempdir().unwrap();
     let old = apart.path().join("debug/build/kept-sdk");
