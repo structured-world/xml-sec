@@ -191,7 +191,7 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
                 current: None,
                 decision: None,
             };
-            let mut past = None;
+            let (mut past, mut current_path) = (None, None);
             match checked {
                 Checked::Failed(_) => {
                     decision.current = token_finding(integrity).map(Decision::Finding);
@@ -219,14 +219,14 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
                         let signer = self.check.tokens.readings()[ordinal].token().signer();
                         let admitted = self.evidence.admitted_methods;
                         let materials = token_materials(signer, sound.signer, admitted, memory)?;
-                        let (outcome, deciding) = self.authority(&materials, &paths)?;
+                        let outcome = self.authority(&materials, &paths)?;
                         decision.current = Some(Decision::from(outcome));
+                        current_path = outcome.path;
                         past = Some(super::long_term::past(
                             Catalogue::token(ordinal),
                             &materials,
                             sound.signer,
                             &paths,
-                            deciding,
                             self.catalogue,
                             memory,
                         )?);
@@ -249,6 +249,7 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
                         not_before: Some(generated.earliest),
                         imprint: self.imprint(ordinal)?,
                         current,
+                        current_path,
                         covered: self.covered(ordinal)?,
                         past,
                     })
@@ -299,21 +300,18 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
 
     /// The basic validation of a sound token (§5.4 over §5.3.4): the X.509
     /// building block and the constraints on what its signature rests on
-    /// decide it. Beside the outcome, the position of the chain it is of.
+    /// decide it.
     fn authority(
         &self,
         materials: &[Material],
         paths: &PathFacts<'_>,
-    ) -> Result<(Outcome, Option<usize>), ValidationError> {
+    ) -> Result<Outcome, ValidationError> {
         let memory = self.evidence.memory;
         let views = paths.views(self.anchors, memory)?;
-        let deciding = paths
-            .deciding(&views, self.requirements.crypto, self.evidence.now, memory)
-            .map_err(Error::from)?;
         let facts = Facts {
             format: Format::Conformant,
             context: Context::Ready,
-            signer: Some(deciding.signer),
+            signer: Some(paths.signer()),
             references: &[],
             value: Value::Verified,
             materials,
@@ -324,7 +322,7 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
                 before: None,
             },
             content_timestamp: None,
-            paths: deciding.paths,
+            paths: &views,
             truncated: paths.truncated,
             order: Order::Coherent,
             signature_timestamp: false,
@@ -339,9 +337,8 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
             elements: Elements::NONE,
             ..*self.requirements
         };
-        let outcome = structured_ltv::validation::validate(&facts, &requirements, memory)
-            .map_err(Error::from)?;
-        Ok((outcome, deciding.position))
+        let outcome = structured_ltv::validation::validate(&facts, &requirements, memory);
+        Ok(outcome.map_err(Error::from)?)
     }
 
     fn imprint(&self, ordinal: usize) -> Result<Hash, ValidationError> {

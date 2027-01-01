@@ -37,7 +37,7 @@ fn chosen(xml: &str, counters: &[usize]) -> Vec<usize> {
                 .map(xml_sec::xmldsig::SignatureEvidence::identity)
                 .collect();
             let counters: Vec<_> = counters.iter().map(|index| all[*index]).collect();
-            let found = signers(&session, all[0], &counters, &[], &work).unwrap();
+            let found = signers(&session, all[0], &counters, &work).unwrap();
             Ok(found
                 .iter()
                 .map(|(identity, _)| all.iter().position(|each| each == identity).unwrap())

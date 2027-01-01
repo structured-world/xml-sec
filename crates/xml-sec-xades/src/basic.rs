@@ -468,7 +468,7 @@ pub(crate) fn with_stage<W: Work, R>(
 
     let parser = session.certificate_parser();
     let x509 = parser.memory();
-    let signers = path::signers(session, signature, &incorporated, supplied.paths, x509)?;
+    let signers = path::signers_on(session, signature, &incorporated, supplied.paths, x509)?;
     let decoded = path::key_info_certificates(session, signers.iter().map(|(id, _)| *id), x509)?;
     let candidates = path::candidates(&decoded, supplied.certificates, x509)?;
     let anchors = supplied.certificates[0];

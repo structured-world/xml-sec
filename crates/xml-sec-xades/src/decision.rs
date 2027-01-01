@@ -7,7 +7,9 @@
 
 mod catalogue;
 mod chains;
-mod deciding;
+#[cfg(test)]
+#[path = "../tests/support/issued.rs"]
+mod issued;
 mod long_term;
 mod material;
 mod policy;
@@ -41,7 +43,7 @@ use structured_ltv::pki::status::Status;
 use structured_ltv::validation::long_term::{Decision, Stage};
 use structured_ltv::validation::{
     Anchor as Recognized, Chain, Changes, Context, Element, Elements, Facts, Format, Material,
-    Order, Outcome, Path, Reference, Requirements, SubIndication, Time,
+    Order, Outcome, Path, Reference, Requirements, Signer, SubIndication, Time,
 };
 use structured_pkix::Certificate;
 use structured_pkix::crl::CertificateList;
@@ -227,6 +229,7 @@ impl<'a> SignatureDecision<'a> {
 
     /// The signing certificate's own revocation status, by the sources the
     /// chain decided on authorizes: another chain may read it differently.
+    /// None without a chain.
     #[must_use]
     pub fn signer_status(&self) -> Option<Status> {
         self.signer_status
@@ -294,6 +297,14 @@ impl<'a> SignatureDecision<'a> {
 }
 
 impl PathFacts<'_> {
+    /// The signer as the shared process reads it.
+    fn signer(&self) -> Signer {
+        Signer {
+            not_before: self.validity.not_before,
+            not_after: self.validity.not_after,
+        }
+    }
+
     /// These chains as the shared process reads them.
     fn views(
         &self,
@@ -305,6 +316,8 @@ impl PathFacts<'_> {
             views.try_push(Path {
                 chain: chain.chain,
                 anchor: anchors[chain.route.anchor].recognition,
+                signer_revocation: chain.signer_status,
+                expiry_evidence: chain.expiry_evidence,
                 authorities: &chain.statuses,
                 materials: &chain.materials,
                 revocation_issuers: &chain.issuers,
@@ -1115,9 +1128,6 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             .map_err(|error| ValidationError::Status(Box::new(error)))?;
         let views = paths.views(conditions.anchors, memory)?;
         let requirements = &self.rules.requirements;
-        let deciding = paths
-            .deciding(&views, requirements.crypto, conditions.now, memory)
-            .map_err(Error::from)?;
         let materials = signature_materials(
             self.admitted_method()?,
             self.result,
@@ -1130,7 +1140,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         let facts = Facts {
             format: Format::Conformant,
             context: Context::Ready,
-            signer: Some(deciding.signer),
+            signer: Some(paths.signer()),
             references: &references,
             value: value_state(&self.result.status),
             materials: &materials.all,
@@ -1141,7 +1151,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
                 before: None,
             },
             content_timestamp: stamps.content,
-            paths: deciding.paths,
+            paths: &views,
             truncated: paths.truncated,
             order: Order::Coherent,
             signature_timestamp: stamps.has_signature_timestamp(unread.timestamps),
@@ -1152,8 +1162,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             now: conditions.now,
         };
         let proven = provable(&materials, requirements, conditions.now);
-        let (value, position) = (Catalogue::VALUE, deciding.position);
-        let own = past(value, proven, signer, &paths, position, catalogue, memory)?;
+        let own = past(Catalogue::VALUE, proven, signer, &paths, catalogue, memory)?;
         let report = LongTerm {
             requirements,
             anchors: conditions.anchors,
@@ -1176,9 +1185,9 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         let chains = paths.decisions(memory)?;
         found.decision = report.decision;
         found.stage = Some(report.stage);
-        found.current = Some(deciding.placed(report.current));
+        found.current = Some(report.current);
         found.best_signature_time = Some(report.best_signature_time);
-        found.signer_status = Some(deciding.signer.revocation);
+        found.signer_status = report.current.axes.revocation;
         found.chains = &chains;
         found.tokens = &stamps.decisions;
         found.truncated |= paths.truncated;

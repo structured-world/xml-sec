@@ -28,8 +28,9 @@ const B_LTA: &str = include_str!("fixtures/levels/b-lta.xml");
 /// A signer valid from May 2026 to 2045 below an authority that ended in June
 /// 2026, itself below one that ended in March 2026.
 const EXPIRED_AUTHORITIES: &str = include_str!("fixtures/levels/expired-authorities.xml");
-const EXPIRED_AUTHORITIES_ROOT: &[u8] =
-    include_bytes!("fixtures/levels/expired-authorities-root.der");
+
+#[path = "support/issued.rs"]
+mod issued;
 
 /// Unix time `1_800_000_000`, inside every fixture certificate and CRL window.
 const AT: i64 = 1_800_000_000;
@@ -248,7 +249,8 @@ fn the_validity_model_says_when_an_authority_has_to_be_valid() {
     ] {
         in_session_under(model, EXPIRED_AUTHORITIES, |session, policy| {
             let signature = session.evidence().signatures()[0].identity();
-            let found = under_conditions(EXPIRED_AUTHORITIES_ROOT, |conditions| {
+            let root = issued::der(issued::EXPIRED_AUTHORITIES_ROOT);
+            let found = under_conditions(&root, |conditions| {
                 decide(session, signature, policy, conditions, |found| {
                     let [chain] = found.chains() else {
                         panic!("one chain: {:?}", found.chains());

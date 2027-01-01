@@ -16,17 +16,17 @@ include = ["/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE", "/src/**"]
 all-features = true
 
 [dependencies]
-structured-asn1 = { version = "0.35", default-features = false, features = ["alloc"] }
-structured-ltv = { version = "0.35", default-features = false, features = ["alloc"] }
-structured-pkix = { version = "0.35", default-features = false, features = ["alloc"] }
+structured-asn1 = { version = "0.37", default-features = false, features = ["alloc"] }
+structured-ltv = { version = "0.37", default-features = false, features = ["alloc"] }
+structured-pkix = { version = "0.37", default-features = false, features = ["alloc"] }
 thiserror = { version = "2", default-features = false }
-structured-cms = { version = "0.35", default-features = false, features = ["alloc"], optional = true }
+structured-cms = { version = "0.37", default-features = false, features = ["alloc"], optional = true }
 xml-sec = { version = "0.12.0", path = "..", default-features = false, features = ["xmldsig", "c14n", "cms", "xml-backend-xmloxide"], optional = true }
 xml-sec-xades = { version = "0.12.0", path = "../crates/xml-sec-xades", default-features = false, optional = true }
 
 [dev-dependencies]
 xml-sec = { path = "..", default-features = false, features = ["xmldsig-sign", "xml-backend-xmloxide"] }
-structured-base64 = { version = "0.35", features = ["alloc"] }
+structured-base64 = { version = "0.37", features = ["alloc"] }
 
 [features]
 default = ["std", "xades", "rustcrypto"]
@@ -45,10 +45,6 @@ xades = ["dep:structured-cms", "dep:xml-sec", "dep:xml-sec-xades"]
 rustcrypto = ["xml-sec?/rustcrypto", "xml-sec-xades?/rustcrypto"]
 # XSLT reference transforms, which a policy still has to admit.
 xslt = ["xml-sec?/xslt", "xml-sec-xades?/xslt"]
-
-[[test]]
-name = "formats"
-required-features = ["xades", "rustcrypto"]
 
 [[test]]
 name = "validation"

@@ -125,9 +125,19 @@ impl SignerTrust<'_> {
 }
 
 /// The root and each incorporated countersignature whose path verification
-/// validated or `decided` brings. Other signatures of the document, including
-/// ones nested inside signed content, are not actors of this root.
+/// validated. Other signatures of the document, including ones nested inside
+/// signed content, are not actors of this root.
 pub(crate) fn signers<'e, W: Work, Q: Work>(
+    session: &'e VerifiedSession<'_, '_, '_, W>,
+    root: NodeIdentity,
+    counters: &[NodeIdentity],
+    work: &Q,
+) -> Result<OwnedVec<(NodeIdentity, SignerTrust<'e>)>, Error> {
+    signers_on(session, root, counters, &[], work)
+}
+
+/// [`signers`], with those whose path `decided` brings.
+pub(crate) fn signers_on<'e, W: Work, Q: Work>(
     session: &'e VerifiedSession<'_, '_, '_, W>,
     root: NodeIdentity,
     counters: &[NodeIdentity],

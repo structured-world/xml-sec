@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
 use structured_ltv::pki::status::Status;
-#[cfg(feature = "produce")]
-use structured_ltv::validation::Integrity;
 use structured_ltv::validation::long_term::{Decision, Stage};
 use structured_ltv::validation::{
     Anchor, Chain, Element, Elements, Family, Hash, Recognition, SubIndication,
 };
+#[cfg(feature = "produce")]
+use structured_ltv::validation::{Custom, Integrity};
 use structured_pkix::temporal::{Instant, LeapTable};
 use xml_sec::XmlDocument;
 use xml_sec::error::account_refusal;
@@ -60,6 +60,9 @@ const CONTENT_INTERMEDIATE: &[u8] = include_bytes!("fixtures/content/intermediat
 const CONTENT_SIGNER: &[u8] = include_bytes!("fixtures/content/signer.der");
 #[cfg(feature = "produce")]
 const CONTENT_KEY: &str = include_str!("fixtures/content/signer.key");
+#[cfg(feature = "produce")]
+#[path = "support/issued.rs"]
+mod issued;
 
 /// Unix time `1_800_000_000`, inside every fixture certificate and CRL window.
 const AT: i64 = 1_800_000_000;
@@ -1197,6 +1200,12 @@ const RSA_SHA256: &str =
 /// SHA-512 digest. Its own reference uses SHA-256.
 #[cfg(feature = "produce")]
 fn over_a_sha512_manifest(method: &str) -> String {
+    over_a_manifest_by(method, [CONTENT_SIGNER, CONTENT_INTERMEDIATE])
+}
+
+/// The same with these certificates, where the first one is of the same key.
+#[cfg(feature = "produce")]
+fn over_a_manifest_by(method: &str, certificates: [&[u8]; 2]) -> String {
     let certificate = |der: &[u8]| {
         let text = structured_base64::STANDARD.encode(der);
         let text = text.expect("a short certificate");
@@ -1215,12 +1224,49 @@ fn over_a_sha512_manifest(method: &str) -> String {
          <ds:DigestValue>ihMagMmK8hAzA+28fMYKxTyNDPKqnQINKF39EuClVKR+BQQOTRF5SQ9KKu4wml22\
          Lttwu29G4hYY2bMA/B3Cdw==</ds:DigestValue></ds:Reference></ds:Manifest></ds:Object>\
          </ds:Signature></doc>",
-        certificate(CONTENT_SIGNER),
-        certificate(CONTENT_INTERMEDIATE),
+        certificate(certificates[0]),
+        certificate(certificates[1]),
     );
     let key = RsaSigningKey::from_pkcs8_pem(CONTENT_KEY).expect("the fixture key");
     let signed = SignContext::new(&key).sign_template(&template);
     signed.expect("the template signs").output
+}
+
+#[cfg(feature = "produce")]
+#[test]
+fn every_list_that_clears_the_signer_answers_to_the_constraints() {
+    // RFC 5280 §6.3.3: each of the two lists is for some of the revocation
+    // reasons, and only together do they clear the signer. The decision rests
+    // on both (EN 319 102-1 V1.4.1 §5.5.4 step 10), and the second one is
+    // signed with SHA-384.
+    use issued::{AUTHORITY, FIRST_LIST, SECOND_LIST, SIGNER};
+    let [authority, signer, first, second] =
+        [AUTHORITY, SIGNER, FIRST_LIST, SECOND_LIST].map(issued::der);
+    let xml = over_a_manifest_by(RSA_SHA256, [&signer, &authority]);
+    let anchors = [recognized(&authority)];
+    let judged = |lists: &[&[u8]], signatures: &[_]| {
+        Case {
+            root: &authority,
+            held: [&[], lists, &[]],
+            algorithms: Admitted {
+                signatures,
+                ..ADMITTED
+            },
+            ..Case::new(&xml, &anchors)
+        }
+        .decision()
+    };
+    let (sha256, sha384) = (SignatureAlgorithm::RsaSha256, SignatureAlgorithm::RsaSha384);
+    for lists in [[&first[..], &second[..]], [&second[..], &first[..]]] {
+        assert_eq!(judged(&lists, &[sha256, sha384]), Decision::Passed);
+        let refused = SubIndication::CryptoConstraintsFailureNoPoe;
+        assert_eq!(judged(&lists, &[sha256]), Decision::Finding(refused));
+    }
+    for alone in [&first, &second] {
+        let found = judged(&[alone], &[sha256, sha384]);
+        let uncovered = SubIndication::Custom(Custom::RevocationReasonsUncovered);
+        assert_eq!(found, Decision::Finding(uncovered));
+    }
 }
 
 #[cfg(feature = "produce")]

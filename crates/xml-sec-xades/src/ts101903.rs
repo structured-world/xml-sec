@@ -225,7 +225,7 @@ fn bes<'d, 'v, 's, 'i, W: Work, R>(
 
     let parser = session.certificate_parser();
     let x509 = parser.memory();
-    let signers = path::signers(session, signature, &[], &[], x509)?;
+    let signers = path::signers(session, signature, &[], x509)?;
     let decoded = path::key_info_certificates(session, signers.iter().map(|(id, _)| *id), x509)?;
     let candidates = path::candidates(&decoded, [certificates, &[]], x509)?;
     let selection = path::select(&signers, &candidates, certificates, &parser, x509)?;

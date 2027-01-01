@@ -1439,7 +1439,8 @@ fn dss_family(family: Family) -> &'static str {
         Family::Dsa => "DSA",
         Family::Ecdsa => "ECDSA",
         Family::Ed25519 | Family::Ed448 => "EdDSA",
-        Family::Other => "other",
+        // No policy of a profile lists the rest.
+        _ => "other",
     }
 }
 
@@ -1452,6 +1453,7 @@ fn dss_hash(hash: Hash) -> &'static str {
         Hash::Sha256 => "SHA256",
         Hash::Sha384 => "SHA384",
         Hash::Sha512 => "SHA512",
+        Hash::Sha3_224 => "SHA3-224",
         Hash::Sha3_256 => "SHA3-256",
         Hash::Sha3_384 => "SHA3-384",
         Hash::Sha3_512 => "SHA3-512",

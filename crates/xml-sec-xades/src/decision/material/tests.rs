@@ -20,13 +20,10 @@ use xml_sec::xmldsig::{
     with_verified_request,
 };
 
-use super::super::{provable, reading::is_token_readable};
+use super::super::{issued, provable, reading::is_token_readable};
 use super::{SignatureMaterials, issued_material, method_hashes, octet_bits};
 use crate::Document;
 
-/// Self-signed with RSASSA-PSS by a `rsaEncryption` key:
-/// `openssl req -x509 -newkey rsa:2048 -sigopt rsa_padding_mode:pss`.
-const PSS: &[u8] = include_bytes!("../../../tests/fixtures/rsa-pss.der");
 /// Signed with `sha256WithRSAEncryption`.
 const PKCS1: &[u8] = include_bytes!("../../../tests/fixtures/levels/root.der");
 
@@ -36,7 +33,8 @@ fn a_certificate_is_judged_in_the_family_of_its_own_signature() {
     // the key signed, whatever the issuer's own certificate is signed with.
     let memory = Memory::new(Arc::new(MemoryAccount::new(1 << 20, 1 << 24)));
     let parser = Parser::der(memory.clone());
-    let [pss, pkcs1] = [PSS, PKCS1].map(|der| Certificate::read(&parser, der, 0).unwrap());
+    let pss = issued::der(issued::PSS);
+    let [pss, pkcs1] = [&pss, PKCS1].map(|der| Certificate::read(&parser, der, 0).unwrap());
     for (certificate, issuer, family) in [
         (&pss, &pss, Family::RsaPss),
         (&pss, &pkcs1, Family::RsaPss),
@@ -60,7 +58,8 @@ fn the_method_of_issued_data_is_judged_by_the_list_of_the_policy() {
     use DigestAlgorithm::{Sha1, Sha256};
     let memory = Memory::new(Arc::new(MemoryAccount::new(1 << 20, 1 << 24)));
     let parser = Parser::der(memory.clone());
-    let [pss, pkcs1] = [PSS, PKCS1].map(|der| Certificate::read(&parser, der, 0).unwrap());
+    let pss = issued::der(issued::PSS);
+    let [pss, pkcs1] = [&pss, PKCS1].map(|der| Certificate::read(&parser, der, 0).unwrap());
     let mut reader = parser.read(&DEFAULT_MASK, 0).unwrap();
     let element = reader.next_element().unwrap().unwrap();
     let read = algorithm::read_inspection(&reader, &element, "signatureAlgorithm").unwrap();
@@ -125,7 +124,8 @@ fn a_token_rests_on_every_hash_its_signer_names() {
     // §3.1).
     let memory = Memory::new(Arc::new(MemoryAccount::new(1 << 20, 1 << 24)));
     let parser = Parser::der(memory.clone());
-    let [pss, pkcs1] = [PSS, PKCS1].map(|der| Certificate::read(&parser, der, 0).unwrap());
+    let pss = issued::der(issued::PSS);
+    let [pss, pkcs1] = [&pss, PKCS1].map(|der| Certificate::read(&parser, der, 0).unwrap());
     let [pss, pkcs1] = [&pss, &pkcs1].map(Certificate::signature_algorithm);
     let mut reader = parser.read(&DEFAULT_MASK, 0).unwrap();
     let element = reader.next_element().unwrap().unwrap();

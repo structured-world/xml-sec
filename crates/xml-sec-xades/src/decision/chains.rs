@@ -15,7 +15,7 @@ use structured_ltv::pki::status::{
 use structured_ltv::pki::{CheckedPath, CrlAuthority};
 use structured_ltv::validation::long_term::{Validity, ValidityModel};
 use structured_ltv::validation::{Chain, Material, RevocationIssuer, RevocationRetry};
-use structured_pkix::crl::{CertificateList, Reason};
+use structured_pkix::crl::{CertificateList, Reason, Reasons};
 use structured_pkix::ocsp::{AuthoritySource, BasicResponse};
 use structured_pkix::path::{
     Anchor, Bounds, EffectiveKey, Interval, Policy, ValidationContext, prospective,
@@ -91,11 +91,13 @@ pub(super) struct SignedSource<'d> {
 /// member of the chain nor its anchor.
 #[derive(Clone, Copy)]
 pub(super) struct Delegation {
-    /// The last instant that path is valid at.
-    pub(super) until: Instant,
-    /// What the signature on the signer's certificate rests on. Its issuer is
-    /// on the chain, which has the rest.
+    /// When that path is valid.
+    pub(super) validity: Validity,
+    /// What the signature on the signer's certificate rests on.
     pub(super) material: IssuedMaterial,
+    /// How many members of the chain, from its anchor down, are above the
+    /// signer: they are the rest of its path.
+    pub(super) issuers: usize,
 }
 
 /// The chain a status is read for, and who may state one.
@@ -138,8 +140,9 @@ impl<'d> Authorities<'_, 'd> {
             return Ok(None);
         };
         Ok(Some(Delegation {
-            until: valid.not_after,
+            validity: valid,
             material: evidence.certified(signer, issuer)?,
+            issuers: above.len(),
         }))
     }
 }
@@ -182,9 +185,9 @@ pub(super) struct Record<'d> {
     /// The exclusive end of the statement's freshness (§5.2.5.4).
     pub(super) fresh_before: Option<Instant>,
     pub(super) revoked: Option<(Instant, Option<Reason>)>,
-    /// Whether it clears for some of the revocation reasons only (RFC 5280
-    /// §6.3.3), so that it does not clear the member by itself.
-    pub(super) is_partial: bool,
+    /// The revocation reasons it speaks of (RFC 5280 §6.3.3). One that clears
+    /// for some of them only does not clear the member by itself.
+    pub(super) reasons: Reasons,
 }
 
 /// One chain member and the statements about it.
@@ -498,7 +501,8 @@ fn chain_facts<'d, W: Work>(
         for material in material.materials() {
             materials.try_push(material).map_err(Error::from)?;
         }
-        if let Some(record) = assessed.relied.map(|relied| &assessed.records[relied]) {
+        for record in &assessed.relied {
+            let record = &assessed.records[*record];
             for source in [record.source].into_iter().chain(record.base) {
                 relied.try_push(source).map_err(Error::from)?;
             }
@@ -605,9 +609,9 @@ struct MemberStatus<'d> {
     expiry: ExpiryEvidence,
     issuers: OwnedVec<RevocationIssuer>,
     records: OwnedVec<Record<'d>>,
-    /// Which of `records` says that the member is not revoked, if that is its
-    /// status.
-    relied: Option<usize>,
+    /// Which of `records` say together that the member is not revoked, if that
+    /// is its status.
+    relied: OwnedVec<usize>,
     retry: Option<Retry>,
 }
 
@@ -700,13 +704,16 @@ fn member_status<'d, W: Work>(
     };
     let position = |source: usize| kept.as_ref().map_or(source, |kept| kept[source]);
     let status = assessment.status();
+    let clears = matches!(status, Status::NotRevoked { .. });
+    // At most one for each of the eight reasons.
+    let decides = |index| clears && assessment.deciding().any(|deciding| deciding == index);
     let Stated {
         issuers,
         records,
         relied,
     } = records(
         assessment.statements(),
-        status,
+        decides,
         authorities,
         evidence,
         position,
@@ -786,22 +793,23 @@ fn usable<'d>(
 struct Stated<'d> {
     issuers: OwnedVec<RevocationIssuer>,
     records: OwnedVec<Record<'d>>,
-    relied: Option<usize>,
+    relied: OwnedVec<usize>,
 }
 
 /// The validity of the issuer of every authenticated statement and of the
 /// complete CRL a delta was read with, and the statements that clear or
-/// revoke, whose sources are at `position`. They make the `status`.
+/// revoke, whose sources are at `position`. Those at the indices that `decides`
+/// accepts clear the member.
 fn records<'d>(
     statements: &[Statement<'d>],
-    status: Status,
+    decides: impl Fn(usize) -> bool,
     authorities: &Authorities<'_, 'd>,
     evidence: &Evidence<'d>,
     position: impl Fn(usize) -> usize,
 ) -> Result<Stated<'d>, Error> {
     let memory = evidence.memory;
     let (mut issuers, mut records) = (memory.vector(), memory.vector());
-    let mut relied = None;
+    let mut relied = memory.vector();
     for (index, statement) in statements.iter().enumerate() {
         let Some(authentication) = statement.authentication else {
             continue;
@@ -816,9 +824,12 @@ fn records<'d>(
                 not_after: own.not_after,
             })?;
         }
-        let (revoked, is_partial) = match statement.finding {
-            Finding::NotRevoked(reasons) => (None, !reasons.is_complete()),
-            Finding::Revoked(revoked) => (Some((revoked.at.instant(), revoked.reason)), false),
+        let (revoked, reasons) = match statement.finding {
+            Finding::NotRevoked(reasons) => (None, reasons),
+            Finding::Revoked(revoked) => {
+                let revoked = (revoked.at.instant(), revoked.reason);
+                (Some(revoked), statement.reasons)
+            }
             _ => continue,
         };
         let delegation = |signer| match authentication {
@@ -832,8 +843,8 @@ fn records<'d>(
         let source = |index, signer| {
             SignedSource::new(position(index), signer, delegation(signer)?, evidence)
         };
-        if matches!(status, Status::NotRevoked { basis, .. } if basis == index) {
-            relied = Some(records.len());
+        if decides(index) {
+            relied.try_push(records.len())?;
         }
         // A delta's finding stands only with its complete CRL.
         let base = match statement.sources.base.zip(base_signer) {
@@ -846,13 +857,13 @@ fn records<'d>(
             issued: statement.issued.instant(),
             fresh_before: fresh_before(statement, evidence.max_freshness_seconds),
             revoked,
-            is_partial,
+            reasons,
         })?;
     }
     Ok(Stated {
         issuers: issuers.into_owned(),
         records: records.into_owned(),
-        relied,
+        relied: relied.into_owned(),
     })
 }
 

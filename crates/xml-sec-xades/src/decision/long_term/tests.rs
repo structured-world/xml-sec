@@ -4,21 +4,28 @@ use crate::decision::catalogue::{Distinct, Placed, distinct};
 use crate::decision::chains::{
     ChainFacts, Delegation, History, MemberRecords, PathFacts, Retry, Route, SignedSource, validity,
 };
+use crate::decision::issued;
 use crate::decision::material::IssuedMaterial;
 use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::convert::Infallible;
 use structured_asn1::Parser;
 use structured_asn1::memory::{Memory, MemoryAccount, OwnedVec};
 use structured_ltv::pki::status::{ExpiryEvidence, Status};
 use structured_ltv::validation::long_term::{
-    Covered, CryptoObject, Decision, Horizon, Object, ValidityModel,
+    Covered, CryptoObject, Decision, Object, Validity, ValidityModel,
 };
 use structured_ltv::validation::{
     Anchor, Chain, Changes, Constraints, Context, Custom, Elements, Facts, Family, Format, Hash,
     HashRule, Material, Order, Recognition, Requirements, RevocationRetry, Scheme, SchemeRule,
     SubIndication, Time, Value,
 };
-use structured_pkix::Certificate;
+use structured_pkix::crl::{Authentication, CertificateList, Reasons, ScopeOutcome};
+use structured_pkix::path::{EffectiveKey, Verified, Verify};
+use structured_pkix::signature::SignatureValue;
 use structured_pkix::temporal::Instant;
+use structured_pkix::{AlgorithmIdentifier, Certificate};
 
 const ISSUER: &[u8] = include_bytes!("../../../tests/fixtures/levels/issuer.der");
 const ROOT: &[u8] = include_bytes!("../../../tests/fixtures/levels/root.der");
@@ -76,9 +83,10 @@ fn a_delta_crl_finding_keeps_its_complete_crl_as_provenance() {
                 issued: at(1_700_000_000),
                 fresh_before: None,
                 revoked: None,
-                is_partial: false,
+                reasons: Reasons::ALL,
             };
-            data(&[record], catalogue, memory).unwrap()
+            let mut delegates = owned(memory, []);
+            data(&[record], &mut delegates, catalogue, memory).unwrap()
         };
 
         let short = Scheme {
@@ -86,7 +94,7 @@ fn a_delta_crl_finding_keeps_its_complete_crl_as_provenance() {
             ..RSA_2048
         };
         let found = read(Some(signed(0, root, short)));
-        let delta = found[0].view();
+        let delta = found[0].view(&[], ValidityModel::Shell);
         let base = delta.base.expect("the delta keeps its complete CRL");
         assert_eq!(base.object, catalogue.source(0));
         assert_eq!(delta.object, catalogue.source(1));
@@ -102,7 +110,9 @@ fn a_delta_crl_finding_keeps_its_complete_crl_as_provenance() {
             assert_eq!(crypto.object, object);
             assert_eq!(crypto.material.scheme, Some(scheme));
         }
-        assert!(read(None)[0].view().base.is_none());
+        let complete = read(None);
+        let complete = complete[0].view(&[], ValidityModel::Shell);
+        assert!(complete.base.is_none());
         assert_eq!(read(Some(signed(0, unknown, RSA_2048))).len(), 0);
     });
 }
@@ -125,19 +135,28 @@ fn made_by(key: Scheme) -> IssuedMaterial {
     }
 }
 
+/// The path of a signer of status data below the anchor itself, until `until`.
+fn apart(until: i64) -> Delegation {
+    Delegation {
+        validity: Validity {
+            not_before: at(1_700_000_000),
+            not_after: at(until),
+        },
+        material: made_by(RSA_2048),
+        issuers: 0,
+    }
+}
+
 #[test]
-fn a_status_keeps_the_limit_of_a_signer_on_a_path_of_its_own() {
+fn a_status_keeps_the_path_of_a_signer_that_is_not_on_the_chain() {
     // §5.6.2.2.4 step 2(d) and NOTE 5: a signer that is not on the chain is
-    // trusted no longer than its own path holds, so the status has to be
-    // proven by that time, and so has each of the two lists of a delta. The
-    // signature on the signer's certificate is relied on with the status.
+    // trusted no longer than its own path holds, so each of the two lists of
+    // a delta keeps the path of its signer. What the signature on the
+    // signer's certificate rests on belongs to that path and, with the
+    // status, to what the chain relies on.
     with_catalogue(|memory, [issuer, root, _], catalogue| {
-        let until = at(1_750_000_000);
         let apart = |position, signer| SignedSource {
-            delegation: Some(Delegation {
-                until,
-                material: made_by(RSA_2048),
-            }),
+            delegation: Some(apart(1_750_000_000)),
             ..signed(position, signer, RSA_2048)
         };
         for (source, base, limits) in [
@@ -155,26 +174,34 @@ fn a_status_keeps_the_limit_of_a_signer_on_a_path_of_its_own() {
                 issued: at(1_700_000_000),
                 fresh_before: None,
                 revoked: None,
-                is_partial: false,
+                reasons: Reasons::ALL,
             };
-            let found = data(&[record], catalogue, memory).unwrap();
-            let delta = found[0].view();
-            let complete = delta.base.unwrap();
-            assert_eq!(
-                [delta.delegated, complete.delegated],
-                limits.map(|has| has.then_some(Horizon::Through(until)))
-            );
+            let mut delegates = owned(memory, []);
+            // Two statements by one signer have one path.
+            let records = [record, record];
+            let found = data(&records, &mut delegates, catalogue, memory).unwrap();
+            assert_eq!(delegates.len(), usize::from(limits.contains(&true)));
             let objects = |crypto: &[CryptoObject]| -> Vec<Object> {
                 crypto.iter().map(|used| used.object).collect()
             };
             let certificate = |signer| catalogue.certificate(signer, memory).unwrap().unwrap().0;
-            let signers = [(&source, delta.crypto), (&base, complete.crypto)];
-            for ((source, crypto), has) in signers.into_iter().zip(limits) {
-                let mut expected = vec![catalogue.source(source.position)];
-                expected.extend(has.then(|| certificate(source.signer)));
-                assert_eq!(objects(crypto), expected);
-                let relied = relied_crypto(source, catalogue, memory).unwrap();
-                assert_eq!(objects(&relied), expected);
+            for statement in &found {
+                let complete = statement.base.as_ref().unwrap();
+                let signers = [(&source, &statement.primary), (&base, complete)];
+                for ((source, kept), has) in signers.into_iter().zip(limits) {
+                    let mut expected = vec![catalogue.source(source.position)];
+                    assert_eq!(objects(&kept.crypto), expected);
+                    assert_eq!(kept.delegate, has.then_some(0));
+                    if has {
+                        let signer = certificate(source.signer);
+                        assert_eq!(delegates[0].signer, signer);
+                        assert_eq!(delegates[0].validity.not_after, at(1_750_000_000));
+                        assert_eq!(objects(&delegates[0].crypto), [signer]);
+                        expected.push(signer);
+                    }
+                    let relied = relied_crypto(source, catalogue, memory).unwrap();
+                    assert_eq!(objects(&relied), expected);
+                }
             }
         }
     });
@@ -188,10 +215,7 @@ fn a_status_proven_after_the_path_of_its_signer_ended_is_not_used() {
         let decided = |until| {
             let mut chain = one_chain(memory, issuer, root, (0, None));
             let source = &mut chain.history.as_mut().unwrap().members[0].records[0].source;
-            source.delegation = Some(Delegation {
-                until: at(until),
-                material: made_by(RSA_2048),
-            });
+            source.delegation = Some(apart(until));
             let paths = paths(owned(memory, [chain]), issuer);
             let ended = Some(at(1_795_000_000));
             let every = (&VALUE[..], catalogue.count());
@@ -202,40 +226,79 @@ fn a_status_proven_after_the_path_of_its_signer_ended_is_not_used() {
     });
 }
 
-#[test]
-fn a_list_for_some_reasons_alone_clears_nothing_in_the_past() {
-    // RFC 5280 §6.3.3: a CRL for some of the reasons leaves the others
-    // undetermined. Two of them may clear a certificate together now; taken
-    // alone, either would clear it for reasons it says nothing of.
-    with_catalogue(|memory, [issuer, root, _], catalogue| {
-        let record = |position, is_partial| Record {
-            source: signed(position, root, RSA_2048),
-            base: None,
-            issued: at(1_789_000_000),
-            fresh_before: None,
-            revoked: None,
-            is_partial,
-        };
-        let parts = [record(0, true), record(1, true)];
-        assert_eq!(data(&parts, catalogue, memory).unwrap().len(), 0);
-        let found = data(&[record(0, true), record(1, false)], catalogue, memory).unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].view().object, catalogue.source(1));
+/// Takes every signature for a good one.
+struct Trusting;
 
-        // So what the two say now is not proven for an earlier time.
+impl Verify for Trusting {
+    type Error = Infallible;
+
+    fn verify(
+        &self,
+        _: &AlgorithmIdentifier<'_>,
+        _: EffectiveKey<'_>,
+        _: &[u8],
+        _: SignatureValue<'_>,
+        _: &Memory,
+    ) -> Result<Verified, Infallible> {
+        Ok(Verified::Yes)
+    }
+}
+
+/// The revocation reasons each of the two partial lists speaks of. The
+/// decision verifies their signatures in `tests/decision.rs`.
+fn partial_reasons(memory: &Memory) -> [Reasons; 2] {
+    let parser = Parser::der(memory.clone());
+    let certificates = [issued::AUTHORITY, issued::SIGNER].map(issued::der);
+    let [authority, signer] = [0, 1].map(|index| {
+        let der = &certificates[index];
+        Certificate::read(&parser, der, 0).unwrap()
+    });
+    [issued::FIRST_LIST, issued::SECOND_LIST].map(|list| {
+        let list = issued::der(list);
+        let list = CertificateList::read(&parser, &list, 0).unwrap();
+        let key = EffectiveKey::standing(authority.tbs().public_key());
+        let proof = list.authenticate(&authority, key, &Trusting, memory);
+        let Ok(Authentication::Authenticated(proof)) = proof else {
+            panic!("the authority signed the list");
+        };
+        match proof.scope(&signer, memory).unwrap() {
+            ScopeOutcome::Applicable(reasons) => reasons,
+            other @ ScopeOutcome::NotApplicable(_) => panic!("{other:?}"),
+        }
+    })
+}
+
+#[test]
+fn lists_for_some_reasons_clear_the_past_together_alone() {
+    // RFC 5280 §6.3.3: a CRL for some of the reasons leaves the others
+    // undetermined, so that two of them clear a certificate together and
+    // neither does by itself, at an earlier time as now.
+    with_catalogue(|memory, [issuer, root, _], catalogue| {
+        let [first, second] = partial_reasons(memory);
+        assert!(!first.is_complete() && !second.is_complete());
+        assert!(first.union(second).is_complete());
         let ended = Some(at(1_795_000_000));
-        let decided = |records: [Record<'_>; 2]| {
+        let decided = |reasons: [Reasons; 2]| {
+            let record = |position| Record {
+                source: signed(position, root, RSA_2048),
+                base: None,
+                issued: at(1_789_000_000),
+                fresh_before: None,
+                revoked: None,
+                reasons: reasons[position],
+            };
             let mut chain = one_chain(memory, issuer, root, (0, None));
-            chain.history.as_mut().unwrap().members[0].records = owned(memory, records);
+            let history = chain.history.as_mut().unwrap();
+            history.members[0].records = owned(memory, [0, 1].map(record));
             let paths = paths(owned(memory, [chain]), issuer);
             let every = (&VALUE[..], catalogue.count());
             decide(memory, catalogue, issuer, &paths, ended, every).1
         };
-        assert_eq!(
-            decided([record(0, false), record(1, true)]),
-            Decision::Passed
-        );
-        assert_ne!(decided(parts), Decision::Passed);
+        assert_eq!(decided([first, second]), Decision::Passed);
+        assert_eq!(decided([second, Reasons::ALL]), Decision::Passed);
+        for alone in [first, second] {
+            assert_ne!(decided([alone; 2]), Decision::Passed);
+        }
     });
 }
 
@@ -261,7 +324,7 @@ fn one_chain<'d>(
         issued: at(1_789_000_000),
         fresh_before,
         revoked: None,
-        is_partial: false,
+        reasons: Reasons::ALL,
     };
     let member = MemberRecords {
         certificate: target,
@@ -352,13 +415,10 @@ fn decide(
     });
     let now = at(1_800_000_000);
     let views = paths.views(&anchors, memory).unwrap();
-    let deciding = paths
-        .deciding(&views, requirements.crypto, now, memory)
-        .unwrap();
     let facts = Facts {
         format: Format::Conformant,
         context: Context::Ready,
-        signer: Some(deciding.signer),
+        signer: Some(paths.signer()),
         references: &[],
         value: Value::Verified,
         materials: &VALUE,
@@ -369,7 +429,7 @@ fn decide(
             before: None,
         },
         content_timestamp: None,
-        paths: deciding.paths,
+        paths: &views,
         truncated: false,
         order: Order::Coherent,
         signature_timestamp: false,
@@ -379,15 +439,14 @@ fn decide(
         changes: Changes::NotApplicable,
         now,
     };
-    let chain = deciding.position;
-    let value = Catalogue::VALUE;
-    let own = past(value, named, target, paths, chain, catalogue, memory).unwrap();
+    let own = past(Catalogue::VALUE, named, target, paths, catalogue, memory).unwrap();
     let token = Token {
         ordinal: 0,
         generated: at(1_790_000_000),
         not_before: None,
         imprint: Hash::Sha384,
         current: Decision::Passed,
+        current_path: None,
         covered: owned(memory, (0..covered).map(|n| Covered::Direct(Object(n)))),
         past: None,
     };
@@ -479,9 +538,9 @@ fn a_chain_that_is_no_candidate_in_the_past_leaves_the_others_provable() {
 }
 
 #[test]
-fn the_status_data_of_the_signer_is_that_of_the_chain_decided_on_alone() {
-    // A chain that was never valid has no past, and then there is none: what
-    // the next one says of the signer was read for another path.
+fn a_chain_without_a_past_leaves_its_place_among_the_others() {
+    // A chain that was never valid has no past. What the next one says of the
+    // signer was read for another path and does not take its place.
     with_catalogue(|memory, [issuer, root, _], catalogue| {
         let lost = ChainFacts {
             chain: Chain::GeneralFailure,
@@ -490,12 +549,10 @@ fn the_status_data_of_the_signer_is_that_of_the_chain_decided_on_alone() {
         };
         let chains = owned(memory, [lost, one_chain(memory, issuer, root, (0, None))]);
         let paths = paths(chains, issuer);
-        for (deciding, chain) in [(None, None), (Some(0), None), (Some(1), Some(0))] {
-            let value = Catalogue::VALUE;
-            let own = past(value, &VALUE, issuer, &paths, deciding, catalogue, memory).unwrap();
-            assert_eq!(own.chains.len(), 1);
-            assert_eq!(own.status_chain, chain, "{deciding:?}");
-        }
+        let value = Catalogue::VALUE;
+        let own = past(value, &VALUE, issuer, &paths, catalogue, memory).unwrap();
+        assert_eq!(own.chains.len(), 1);
+        assert_eq!(own.current[..], [None, Some(0)]);
     });
 }
 
