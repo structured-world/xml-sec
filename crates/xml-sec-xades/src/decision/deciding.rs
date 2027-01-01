@@ -148,6 +148,7 @@ fn ends_search(outcome: &Outcome) -> bool {
                 Custom::RevocationUnknown
                     | Custom::RevocationReasonsUncovered
                     | Custom::RevocationConflict
+                    | Custom::RevocationHeldOrRevoked
                     | Custom::TimeUncertain
             ))
         ),

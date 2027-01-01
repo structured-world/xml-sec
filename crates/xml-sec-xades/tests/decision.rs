@@ -19,8 +19,10 @@ use structured_pkix::temporal::{Instant, LeapTable};
 use xml_sec::XmlDocument;
 use xml_sec::error::account_refusal;
 use xml_sec::policy::{
-    Instant as PolicyInstant, ManifestProcessing, RsaPssPermission, VerificationPolicy, XadesSyntax,
+    CertificateSignatureAlgorithms, Instant as PolicyInstant, ManifestProcessing, RsaPssPermission,
+    VerificationPolicy, XadesSyntax,
 };
+use xml_sec::provider::X509SignatureAlgorithm;
 use xml_sec::xmldsig::{
     DefaultKeyResolver, DigestAlgorithm, DsigError, KeyInfo, KeyResolver, KeyResolverConfig,
     RsaPssParameters, SignatureAlgorithm, UriTypeSet, VerificationRequest, VerifyContext,
@@ -72,6 +74,9 @@ struct Admitted<'a> {
     digests: &'a [DigestAlgorithm],
     signatures: &'a [SignatureAlgorithm],
     rsa_bits: usize,
+    /// The RSA methods of certificates and revocation data, where the policy
+    /// lists them.
+    certificates: Option<&'a [DigestAlgorithm]>,
 }
 
 /// What the fixtures use.
@@ -79,6 +84,7 @@ const ADMITTED: Admitted<'static> = Admitted {
     digests: &[DigestAlgorithm::Sha256],
     signatures: &[SignatureAlgorithm::RsaSha256],
     rsa_bits: 2048,
+    certificates: None,
 };
 
 impl Admitted<'_> {
@@ -89,6 +95,12 @@ impl Admitted<'_> {
             ..VerificationPolicy::default()
         };
         policy.key_trust.rsa_keys.minimum_modulus_bits = self.rsa_bits;
+        if let Some(digests) = self.certificates {
+            let methods = digests.iter().copied();
+            let methods = methods.map(X509SignatureAlgorithm::RsaPkcs1v15);
+            policy.key_trust.certificate_signature_algorithms =
+                Some(CertificateSignatureAlgorithms::Allowlist(methods.collect()));
+        }
         policy
     }
 }
@@ -516,6 +528,30 @@ fn a_token_answers_to_the_constraints_on_its_own_hash() {
             .run(|found| found.tokens()[0].current())
             .expect("the decision completes");
         assert_eq!(current, Some(expected), "{algorithms:?}");
+    }
+}
+
+#[test]
+fn certificates_and_revocation_data_answer_to_the_list_of_their_methods() {
+    // EN 319 102-1 V1.4.1 §5.2.8.4 judges the algorithms of every certificate
+    // and revocation status used. All of the fixture are `sha256WithRSA`,
+    // which a policy can refuse there and admit in the signature itself.
+    let anchors = [recognized(ROOT)];
+    let refused = Decision::Finding(SubIndication::CryptoConstraintsFailureNoPoe);
+    let (sha256, sha384) = (DigestAlgorithm::Sha256, DigestAlgorithm::Sha384);
+    for (certificates, expected) in [
+        (&[sha256][..], Decision::Passed),
+        (&[sha384], refused),
+        (&[], refused),
+    ] {
+        let case = Case {
+            algorithms: Admitted {
+                certificates: Some(certificates),
+                ..ADMITTED
+            },
+            ..Case::new(B_LT, &anchors)
+        };
+        assert_eq!(case.decision(), expected, "{certificates:?}");
     }
 }
 

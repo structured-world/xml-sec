@@ -8,7 +8,7 @@ use core::time::Duration;
 use structured_ltv::validation::{
     Constraints, Elements, Family, Hash, HashRule, Requirements, SchemeRule, SuiteRule,
 };
-use xml_sec::policy::VerificationPolicy;
+use xml_sec::policy::{CertificateSignatureAlgorithms, VerificationPolicy};
 use xml_sec::xmldsig::{DigestAlgorithm, RsaPssParameters, SignatureAlgorithm};
 
 /// What ETSI EN 319 102-1 V1.4.1 lets a policy require beyond which
@@ -72,9 +72,12 @@ impl ValidationPolicy {
     /// and fails the constraints on algorithms alone (§5.2.8), verify it under
     /// a policy that admits it and judge it by the narrower one.
     ///
-    /// The key sizes are those of every signature a decision rests on: the
-    /// value, the certificates of each path, the revocation statuses used and
-    /// the timestamp tokens.
+    /// That covers every signature a decision rests on: the value, the
+    /// certificates of each path, the revocation statuses used and the
+    /// timestamp tokens. The methods of all but the value are those of
+    /// [`certificate_signature_algorithms`](xml_sec::policy::KeyTrustPolicy::certificate_signature_algorithms)
+    /// where `narrower` lists them; without a list their hashes answer to the
+    /// same constraints as those of the value and the references.
     #[must_use]
     pub fn judging_algorithms_by(mut self, narrower: Arc<VerificationPolicy>) -> Self {
         self.algorithms = AlgorithmConstraints::from_policy(&narrower);
@@ -114,10 +117,10 @@ impl ValidationPolicy {
 
 /// A [`ValidationPolicy`] in the form the process takes.
 pub(super) struct Rules<'a> {
-    /// Its hashes and key schemes apply to timestamp tokens too, its suites to
-    /// the signature alone: they name the algorithms of `XMLDSig` signatures.
-    /// Those of tokens and certificates are the
-    /// `certificate_signature_algorithms` of the session's policy.
+    /// Its hashes and key schemes apply to tokens, certificates and revocation
+    /// statuses too, its suites to the signature alone: they name the
+    /// algorithms of `XMLDSig` signatures. The methods of the others are
+    /// [`Self::certificate_methods`].
     pub(super) requirements: Requirements<'a>,
     judging: &'a VerificationPolicy,
     /// The hashes admitted for a signed reference. `requirements` has one hash
@@ -128,7 +131,14 @@ pub(super) struct Rules<'a> {
     pub(super) max_freshness_seconds: Option<u64>,
 }
 
-impl Rules<'_> {
+impl<'a> Rules<'a> {
+    /// The methods admitted for the signatures of certificates, CRLs, OCSP
+    /// responses and timestamp tokens, where they are listed.
+    pub(super) fn certificate_methods(&self) -> Option<&'a CertificateSignatureAlgorithms> {
+        let trust = &self.judging.key_trust;
+        trust.certificate_signature_algorithms.as_ref()
+    }
+
     /// Whether a signature by exactly `method` is admitted. The suites of
     /// `requirements` have no place for the salt length of RSA-PSS nor for
     /// which hash goes with which mask (RFC 9231 §2.3.9).

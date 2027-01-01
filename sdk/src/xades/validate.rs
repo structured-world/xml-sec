@@ -6,7 +6,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use structured_asn1::OwnedOid;
-use structured_asn1::memory::{MemoryError, MemoryReservation, OwnedVec, Work};
+use structured_asn1::memory::{MemoryError, MemoryReservation, OwnedVec, SortError, Work};
 use structured_cms::timestamp::{Accuracy, PolicyAccuracy};
 use xml_sec::XmlDocument;
 use xml_sec::document::NodeIdentity;
@@ -14,7 +14,8 @@ use xml_sec::error::account_refusal;
 use xml_sec::policy::VerificationPolicy;
 use xml_sec::xmldsig::{
     DefaultKeyResolver, DsigError, DsigStatus, FailureReason, KeyResolverConfig,
-    VerificationRequest, VerifiedSession, VerifyContext, uri::LazyExternalResources,
+    VerificationRequest, VerifiedSession, VerifyContext,
+    uri::{HeldResource, LazyExternalResources},
     with_verified_request,
 };
 use xml_sec_xades::{
@@ -156,7 +157,9 @@ pub(crate) fn document<W: Work>(
         let none = operation.work().memory().vector();
         return Ok(Report::new(XADES, none));
     }
-    let (resources, _index) = detached(request.detached, operation.work())?;
+    let objects = detached(request.detached, operation.work())?;
+    let resources = LazyExternalResources::held(&objects)
+        .ok_or(Error::Invalid("two detached objects have the same name"))?;
     // A `KeyInfo` may name the signer's certificate without carrying it.
     let anchors = trusted.anchors.iter().map(|anchor| anchor.certificate);
     let evidence = request.evidence.certificates.iter().copied();
@@ -205,29 +208,28 @@ fn policy_at(policy: &ValidationPolicy, now: Instant) -> Cow<'_, ValidationPolic
     Cow::Owned(ValidationPolicy::new(verification, policy.constraints()))
 }
 
-/// What the account holds for the index entry of one detached object, whose
-/// name and bytes stay with the caller. The entry takes up to eight words,
-/// twice: in the list the ordered map is sorted in, which grows by doubling,
-/// and in a node of the map, which may be half full.
-const DETACHED_ENTRY: usize = 4 * size_of::<[usize; 8]>();
-
-/// The detached `objects` by name, read where the caller has them, and what
-/// the account holds for their index. The account pays before it is built.
-fn detached<'r, W: Work>(
+/// The detached `objects` in the order of their names, read where the caller
+/// has them. The list is the index itself and lives on the account.
+pub(super) fn detached<'r, W: Work>(
     objects: &[Detached<'r>],
     work: &W,
-) -> Result<(LazyExternalResources<'r>, MemoryReservation), Error> {
-    let bytes = objects.len().checked_mul(DETACHED_ENTRY);
-    let bytes = bytes.ok_or(MemoryError::CapacityOverflow)?;
-    let held = work.memory().reserve(bytes)?;
-    let named = objects.iter().map(|each| (each.name, each.bytes));
-    let resources = LazyExternalResources::held(named);
-    if resources.len() != objects.len() {
-        return Err(Error::Invalid("two detached objects have the same name"));
+) -> Result<OwnedVec<HeldResource<'r>>, MemoryError> {
+    let mut held = work.memory().vector();
+    held.try_reserve_exact(objects.len())?;
+    for object in objects {
+        held.try_push(HeldResource::new(object.name, object.bytes))?;
     }
-    Ok((resources, held))
+    held.try_sort_unstable_by(|one, other| {
+        let compared = one.key().len().min(other.key().len());
+        let compared = u64::try_from(compared).map_err(|_| MemoryError::WorkExceeded)?;
+        work.charge_work(compared)?;
+        Ok(one.key().cmp(other.key()))
+    })
+    .map_err(|error| match error {
+        SortError::Resource(cause) | SortError::Comparison(cause) => cause,
+    })?;
+    Ok(held.into_owned())
 }
-
 /// Why there is no report.
 enum Stop {
     Operation(Error),

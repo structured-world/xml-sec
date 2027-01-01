@@ -4,13 +4,14 @@
 use super::TrustedAnchor;
 use super::catalogue::{Catalogue, sort};
 use super::chains::{ChainFacts, MemberRecords, PathFacts, Record, SignedSource, validity};
+use super::material::IssuedMaterial;
 use crate::Error;
 use structured_asn1::memory::{Memory, OwnedVec};
 use structured_ltv::pki::status::Status;
 use structured_ltv::validation::long_term::{
-    self, BaseCrl, Candidate, Covered, CryptoObject, Decision, Inputs, Member, Object, Report,
-    RetryCause, Revocation, RevocationCheck, RevocationData, Signature, Timestamp, Validity,
-    ValidityModel,
+    self, BaseCrl, Candidate, Covered, CryptoObject, Decision, Horizon, Inputs, Member, Object,
+    Report, RetryCause, Revocation, RevocationCheck, RevocationData, Signature, Timestamp,
+    Validity, ValidityModel,
 };
 use structured_ltv::validation::{Chain, Facts, Hash, Material, Requirements, RevocationRetry};
 use structured_pkix::Certificate;
@@ -23,14 +24,14 @@ mod tests;
 /// the complete CRL of a delta rest on, which the statement itself is without.
 struct PastStatement {
     statement: RevocationData<'static>,
-    crypto: [CryptoObject; 1],
-    base_crypto: Option<[CryptoObject; 1]>,
+    crypto: OwnedVec<CryptoObject>,
+    base_crypto: Option<OwnedVec<CryptoObject>>,
 }
 
 impl PastStatement {
     fn view(&self) -> RevocationData<'_> {
         let base = self.statement.base.map(|base| BaseCrl {
-            crypto: self.base_crypto.as_ref().map_or(&[], |crypto| crypto),
+            crypto: self.base_crypto.as_ref().map_or(&[][..], |crypto| crypto),
             ..base
         });
         RevocationData {
@@ -44,7 +45,8 @@ impl PastStatement {
 /// One member of a historical chain: what its signature rests on and the
 /// statements about it.
 struct PastMember {
-    crypto: [CryptoObject; 1],
+    object: Object,
+    crypto: OwnedVec<CryptoObject>,
     data: OwnedVec<PastStatement>,
 }
 
@@ -64,9 +66,9 @@ pub(super) struct Past {
     validity: Validity,
     chains: OwnedVec<PastChain>,
     /// The position among `chains` of the one that says what the signer's
-    /// status is: the chain the current process decided on, or the first
-    /// where that one has no past.
-    status_chain: usize,
+    /// status is: the chain the current process decided on, where that one has
+    /// a past. What another says of the signer is not the current chain's.
+    status_chain: Option<usize>,
     /// When a CA of the chain decided on was revoked.
     revoked_authority: Option<Instant>,
     /// What the value itself rests on. None where the failure may be in what
@@ -77,23 +79,57 @@ pub(super) struct Past {
     retry: Option<(RevocationRetry, Object)>,
 }
 
-/// What the signature of `source` rests on.
-fn crypto_of(source: &SignedSource<'_>, catalogue: &Catalogue<'_>) -> CryptoObject {
-    CryptoObject {
-        object: catalogue.source(source.position),
-        material: source.material,
+/// What the signature on `object` rests on.
+fn crypto_of(
+    object: Object,
+    material: IssuedMaterial,
+    memory: &Memory,
+) -> Result<OwnedVec<CryptoObject>, Error> {
+    let mut found = memory.vector();
+    for material in material.materials() {
+        found.try_push(CryptoObject { object, material })?;
     }
+    Ok(found.into_owned())
+}
+
+/// Every signature `source` is relied on by: its own, and the one on the
+/// certificate of a delegated signer.
+fn relied_crypto(
+    source: &SignedSource<'_>,
+    catalogue: &Catalogue<'_>,
+    memory: &Memory,
+) -> Result<OwnedVec<CryptoObject>, Error> {
+    let mut found = crypto_of(catalogue.source(source.position), source.material, memory)?;
+    if let Some(delegation) = source.delegation {
+        let signer = catalogue.certificate(source.signer, memory)?;
+        let (signer, _) = signer.expect("a certificate with a path is catalogued");
+        found.try_extend_from_slice(&crypto_of(signer, delegation.material, memory)?)?;
+    }
+    Ok(found)
+}
+
+/// The limit a signer on a path of its own sets. Evidence by one on the chain
+/// itself has those of the chain.
+fn delegated(source: &SignedSource<'_>) -> Option<Horizon> {
+    source
+        .delegation
+        .map(|delegation| Horizon::Through(delegation.until))
 }
 
 /// The statements about one member. One whose signer has no object cannot be
-/// proven in the past, and a delta stands only with its complete CRL.
+/// proven in the past, and a delta stands only with its complete CRL. One that
+/// clears for some reasons only clears nothing by itself, and the process
+/// takes each statement as a whole answer.
 fn data(
     records: &[Record<'_>],
     catalogue: &Catalogue<'_>,
     memory: &Memory,
 ) -> Result<OwnedVec<PastStatement>, Error> {
+    let crypto = |source: &SignedSource<'_>| {
+        crypto_of(catalogue.source(source.position), source.material, memory)
+    };
     let mut found = memory.vector();
-    for record in records {
+    for record in records.iter().filter(|record| !record.is_partial) {
         let signer = record.source.signer;
         let Some((issuer, issuer_validity)) = catalogue.certificate(signer, memory)? else {
             continue;
@@ -109,7 +145,7 @@ fn data(
                     issuer,
                     issuer_validity,
                     crypto: &[],
-                    delegated: None,
+                    delegated: delegated(base),
                 })
             }
             None => None,
@@ -127,10 +163,10 @@ fn data(
                     Some((at, reason)) => Revocation::Revoked { at, reason },
                 },
                 crypto: &[],
-                delegated: None,
+                delegated: delegated(&record.source),
             },
-            crypto: [crypto_of(&record.source, catalogue)],
-            base_crypto: record.base.map(|base| [crypto_of(&base, catalogue)]),
+            crypto: crypto(&record.source)?,
+            base_crypto: record.base.as_ref().map(crypto).transpose()?,
         })?;
     }
     Ok(found.into_owned())
@@ -138,18 +174,15 @@ fn data(
 
 fn members(
     records: &[MemberRecords<'_>],
-    materials: &[Material],
     catalogue: &Catalogue<'_>,
     memory: &Memory,
 ) -> Result<OwnedVec<PastMember>, Error> {
     let mut found = memory.vector();
-    for (member, material) in records.iter().zip(materials) {
+    for member in records {
         if let Some((object, _)) = catalogue.certificate(member.certificate, memory)? {
             found.try_push(PastMember {
-                crypto: [CryptoObject {
-                    object,
-                    material: *material,
-                }],
+                object,
+                crypto: crypto_of(object, member.material, memory)?,
                 data: data(&member.records, catalogue, memory)?,
             })?;
         }
@@ -181,17 +214,17 @@ pub(super) fn past(
     let own = validity(target);
     let current = deciding.and_then(|position| paths.chains.get(position));
     let mut chains = memory.vector();
-    let mut status_chain = 0;
+    let mut status_chain = None;
     for (position, chain) in paths.chains.iter().enumerate() {
         let Some(history) = &chain.history else {
             continue;
         };
         if deciding == Some(position) {
-            status_chain = chains.len();
+            status_chain = Some(chains.len());
         }
         let mut relied = memory.vector();
         for source in &chain.relied {
-            relied.try_push(crypto_of(source, catalogue))?;
+            relied.try_extend_from_slice(&relied_crypto(source, catalogue, memory)?)?;
         }
         chains.try_push(PastChain {
             relied: relied.into_owned(),
@@ -200,7 +233,7 @@ pub(super) fn past(
             chain: Chain::Valid,
             anchor: chain.route.anchor,
             validity: history.validity,
-            members: members(&history.members, &chain.materials, catalogue, memory)?,
+            members: members(&history.members, catalogue, memory)?,
         })?;
     }
     let mut of_value = memory.vector();
@@ -281,7 +314,7 @@ impl LongTerm<'_> {
             let mut members = self.memory.vector();
             for (member, statements) in chain.members.iter().zip(statements) {
                 members.try_push(Member {
-                    object: member.crypto[0].object,
+                    object: member.object,
                     crypto: &member.crypto,
                     revocations: RevocationCheck::Required(statements),
                 })?;
@@ -340,8 +373,9 @@ impl LongTerm<'_> {
         affected: &'m [CryptoObject],
     ) -> Signature<'m> {
         // Those about the signer itself.
-        let own = statements
-            .get(past.status_chain)
+        let own = past
+            .status_chain
+            .and_then(|chain| statements.get(chain))
             .and_then(|members| members.last())
             .map_or(&[][..], |own| own);
         let retry = match past.retry {

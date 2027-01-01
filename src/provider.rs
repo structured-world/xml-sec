@@ -512,6 +512,22 @@ pub enum X509SignatureAlgorithm {
 
 #[cfg(feature = "xmldsig")]
 impl X509SignatureAlgorithm {
+    /// The method `identifier` names, with its parameters, as the verification
+    /// of certificates, CRLs and OCSP responses reads it. `None` for one that
+    /// verification does not know. Whether it is permitted is for the
+    /// [`certificate_signature_algorithms`](crate::policy::KeyTrustPolicy::certificate_signature_algorithms)
+    /// of a policy to say.
+    ///
+    /// # Errors
+    /// Returns the cause when `identifier` is malformed or `execution` has not
+    /// enough left to read it.
+    pub fn from_identifier<W: structured_asn1::memory::Work>(
+        identifier: structured_pkix::algorithm::AlgorithmIdentifier<'_>,
+        execution: &W,
+    ) -> Result<Option<Self>, crate::xmldsig::X509ChainError> {
+        crate::xmldsig::pkix::known_signature_algorithm(identifier, execution)
+    }
+
     /// Return the assigned `AlgorithmIdentifier` OID, or `None` for unsupported combinations.
     #[must_use]
     pub const fn oid(self) -> Option<&'static str> {

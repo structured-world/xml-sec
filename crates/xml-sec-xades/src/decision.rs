@@ -916,6 +916,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             configured,
             utc: conditions.utc,
             max_freshness_seconds: self.rules.max_freshness_seconds,
+            admitted_methods: self.rules.certificate_methods(),
             now: conditions.now,
             memory,
         };

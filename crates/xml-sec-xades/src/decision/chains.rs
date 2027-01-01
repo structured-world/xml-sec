@@ -1,7 +1,7 @@
 //! Every prospective chain of one signer and what the available status
 //! evidence says about its members (EN 319 102-1 V1.4.1 §5.2.6.4).
 
-use super::material::{issued_material, readable};
+use super::material::{IssuedMaterial, issued_material, readable};
 use crate::Error;
 use crate::fault::is_status_unusable;
 use crate::level::ConfiguredResponder;
@@ -15,13 +15,13 @@ use structured_ltv::pki::{CheckedPath, CrlAuthority};
 use structured_ltv::validation::long_term::{Validity, ValidityModel};
 use structured_ltv::validation::{Chain, Material, RevocationIssuer, RevocationRetry};
 use structured_pkix::crl::{CertificateList, Reason};
-use structured_pkix::ocsp::BasicResponse;
+use structured_pkix::ocsp::{AuthoritySource, BasicResponse};
 use structured_pkix::path::{
     Anchor, Bounds, EffectiveKey, Interval, Policy, ValidationContext, prospective,
 };
 use structured_pkix::temporal::{Instant, LeapTable};
 use structured_pkix::{Certificate, Time};
-use xml_sec::policy::{PolicyViolation, TrustAnchorSigner};
+use xml_sec::policy::{CertificateSignatureAlgorithms, PolicyViolation, TrustAnchorSigner};
 use xml_sec::provider::ProviderError;
 use xml_sec::xmldsig::cms::CmsProviderError;
 use xml_sec::xmldsig::{VerifiedSession, X509ChainError};
@@ -42,8 +42,23 @@ pub(super) struct Evidence<'d> {
     pub(super) configured: &'d [Certificate<'d>],
     pub(super) utc: &'d LeapTable<'d>,
     pub(super) max_freshness_seconds: Option<u64>,
+    /// The methods the signatures of certificates, CRLs, OCSP responses and
+    /// tokens are judged by, where they are listed.
+    pub(super) admitted_methods: Option<&'d CertificateSignatureAlgorithms>,
     pub(super) now: Instant,
     pub(super) memory: &'d Memory,
+}
+
+impl Evidence<'_> {
+    /// What the signature `issuer` made on `certificate` rests on.
+    fn certified(
+        &self,
+        certificate: &Certificate<'_>,
+        issuer: &Certificate<'_>,
+    ) -> Result<IssuedMaterial, Error> {
+        let method = certificate.signature_algorithm();
+        issued_material(method, issuer, self.admitted_methods, self.memory)
+    }
 }
 
 /// Why a prospective chain was not accepted.
@@ -66,13 +81,70 @@ pub(super) struct SignedSource<'d> {
     pub(super) position: usize,
     pub(super) signer: &'d Certificate<'d>,
     /// What its signature rests on.
-    pub(super) material: Material,
+    pub(super) material: IssuedMaterial,
+    /// The path of a `signer` that is not on the chain the status is about.
+    pub(super) delegation: Option<Delegation>,
+}
+
+/// What a path of its own says of a CRL signer or responder that is neither a
+/// member of the chain nor its anchor.
+#[derive(Clone, Copy)]
+pub(super) struct Delegation {
+    /// The last instant that path is valid at.
+    pub(super) until: Instant,
+    /// What the signature on the signer's certificate rests on. Its issuer is
+    /// on the chain, which has the rest.
+    pub(super) material: IssuedMaterial,
+}
+
+/// The chain a status is read for, and who may state one.
+struct Authorities<'p, 'd> {
+    path: &'p CheckedPath<'d>,
+    /// As [`authority_paths`] found them.
+    others: &'p [CheckedPath<'d>],
+    model: ValidityModel,
+}
+
+impl<'d> Authorities<'_, 'd> {
+    /// The path of its own that `signer` has.
+    fn delegation(
+        &self,
+        signer: &Certificate<'_>,
+        evidence: &Evidence<'d>,
+    ) -> Result<Option<Delegation>, Error> {
+        let is_signer = |other: &Certificate<'_>| other.as_bytes() == signer.as_bytes();
+        let anchor = self.path.anchor().certificate();
+        let mut members = self.path.members().iter();
+        if anchor.is_some_and(is_signer) || members.any(|member| is_signer(member.certificate())) {
+            return Ok(None);
+        }
+        // The last member of a path is its target.
+        let own = self.others.iter().find_map(|path| {
+            let (target, above) = path.members().split_last()?;
+            is_signer(target.certificate()).then_some((path, above))
+        });
+        let Some((path, above)) = own else {
+            return Ok(None);
+        };
+        let issuer = above.last().map_or(path.anchor().certificate(), |issuer| {
+            Some(issuer.certificate())
+        });
+        let members = above.iter().map(|member| member.certificate());
+        let Some((valid, issuer)) = chain_validity(self.model, signer, members).zip(issuer) else {
+            return Ok(None);
+        };
+        Ok(Some(Delegation {
+            until: valid.not_after,
+            material: evidence.certified(signer, issuer)?,
+        }))
+    }
 }
 
 impl<'d> SignedSource<'d> {
     fn new(
         position: usize,
         signer: &'d Certificate<'d>,
+        delegation: Option<Delegation>,
         evidence: &Evidence<'d>,
     ) -> Result<Self, Error> {
         let (lists, responses) = (evidence.lists, evidence.responses);
@@ -83,8 +155,16 @@ impl<'d> SignedSource<'d> {
         Ok(Self {
             position,
             signer,
-            material: issued_material(method, signer, evidence.memory)?,
+            material: issued_material(method, signer, evidence.admitted_methods, evidence.memory)?,
+            delegation,
         })
+    }
+
+    /// What it rests on, the certificate of a delegated signer included.
+    fn materials(&self) -> impl Iterator<Item = Material> {
+        let delegated = self.delegation.map(|delegation| delegation.material);
+        let signed = [self.material].into_iter().chain(delegated);
+        signed.flat_map(IssuedMaterial::materials)
     }
 }
 
@@ -98,11 +178,16 @@ pub(super) struct Record<'d> {
     /// The exclusive end of the statement's freshness (§5.2.5.4).
     pub(super) fresh_before: Option<Instant>,
     pub(super) revoked: Option<(Instant, Option<Reason>)>,
+    /// Whether it clears for some of the revocation reasons only (RFC 5280
+    /// §6.3.3), so that it does not clear the member by itself.
+    pub(super) is_partial: bool,
 }
 
 /// One chain member and the statements about it.
 pub(super) struct MemberRecords<'d> {
     pub(super) certificate: &'d Certificate<'d>,
+    /// What the signature on `certificate` rests on.
+    pub(super) material: IssuedMaterial,
     pub(super) records: OwnedVec<Record<'d>>,
 }
 
@@ -166,7 +251,7 @@ pub(super) struct ChainFacts<'d> {
     pub(super) expiry_evidence: ExpiryEvidence,
     /// The status of each CA member.
     pub(super) statuses: OwnedVec<Status>,
-    /// What the members rest on, one each, then what `relied` does.
+    /// What the members rest on, then what `relied` does.
     pub(super) materials: OwnedVec<Material>,
     /// The sources that say a member is not revoked.
     pub(super) relied: OwnedVec<SignedSource<'d>>,
@@ -223,7 +308,7 @@ pub(super) fn validity(certificate: &Certificate<'_>) -> Validity {
 fn chain_validity<'c, 'd: 'c>(
     model: ValidityModel,
     first: &Certificate<'_>,
-    members: impl IntoIterator<Item = &'c &'d Certificate<'d>>,
+    members: impl IntoIterator<Item = &'c Certificate<'d>>,
 ) -> Option<Validity> {
     let mut joint = validity(first);
     if model == ValidityModel::Chain {
@@ -370,7 +455,7 @@ fn chain_facts<'d, W: Work>(
     // members are held to `now` below, and past certificate validation
     // (§5.6.2.1) needs the chain at the times it was valid.
     let model = session.certificate_path_validity().model;
-    let Some(valid) = chain_validity(model, signer, chain) else {
+    let Some(valid) = chain_validity(model, signer, chain.iter().copied()) else {
         return Ok(rejected(ChainRejection::NeverValidTogether, route));
     };
     let at = now.max(valid.not_before).min(valid.not_after);
@@ -393,7 +478,12 @@ fn chain_facts<'d, W: Work>(
     let mut retry = None;
     let (mut own, mut expiry) = (Status::NoEvidence, ExpiryEvidence::Unestablished);
     for member in 0..count {
-        let assessed = member_status(session, &path, member, &authorities, evidence)?;
+        let authorities = Authorities {
+            path: &path,
+            others: &authorities,
+            model,
+        };
+        let assessed = member_status(session, member, &authorities, evidence)?;
         for issuer in &assessed.issuers {
             issuers.try_push(*issuer).map_err(Error::from)?;
         }
@@ -408,10 +498,10 @@ fn chain_facts<'d, W: Work>(
         let issuer = member
             .checked_sub(1)
             .map_or(anchor, |issuer| path.members()[issuer].certificate());
-        let method = certificate.signature_algorithm();
-        materials
-            .try_push(issued_material(method, issuer, memory)?)
-            .map_err(Error::from)?;
+        let material = evidence.certified(certificate, issuer)?;
+        for material in material.materials() {
+            materials.try_push(material).map_err(Error::from)?;
+        }
         if let Some(record) = assessed.relied.map(|relied| &assessed.records[relied]) {
             for source in [record.source].into_iter().chain(record.base) {
                 relied.try_push(source).map_err(Error::from)?;
@@ -420,12 +510,13 @@ fn chain_facts<'d, W: Work>(
         members
             .try_push(MemberRecords {
                 certificate,
+                material,
                 records: assessed.records,
             })
             .map_err(Error::from)?;
     }
-    for source in &relied {
-        materials.try_push(source.material).map_err(Error::from)?;
+    for material in relied.iter().flat_map(SignedSource::materials) {
+        materials.try_push(material).map_err(Error::from)?;
     }
     Ok(ChainFacts {
         chain: if authorities_valid {
@@ -467,7 +558,7 @@ fn authority_paths<'d, W: Work>(
         let Some((first, others)) = members.split_first() else {
             return Ok(None);
         };
-        let Some(valid) = chain_validity(model, first, others) else {
+        let Some(valid) = chain_validity(model, first, others.iter().copied()) else {
             return Ok(None);
         };
         let interval = Interval::between_instants(valid.not_before, valid.not_after);
@@ -554,38 +645,17 @@ fn status_error(
 
 fn member_status<'d, W: Work>(
     session: &VerifiedSession<'_, '_, '_, W>,
-    path: &CheckedPath<'d>,
     member: usize,
-    authorities: &[CheckedPath<'d>],
+    authorities: &Authorities<'_, 'd>,
     evidence: &Evidence<'d>,
 ) -> Result<MemberStatus<'d>, StatusError> {
-    let memory = evidence.memory;
-    let lists = crl_authorities(path, authorities, evidence)?;
+    let (memory, path) = (evidence.memory, authorities.path);
+    let lists = crl_authorities(path, authorities.others, evidence)?;
     let issuer = match member.checked_sub(1) {
         Some(issuer) => Some(path.members()[issuer].certificate()),
         None => path.anchor().certificate(),
     };
-    let mut responders = memory.vector();
-    for (entry, certificate) in evidence.responders.iter().zip(evidence.configured) {
-        if issuer.is_some_and(|issuer| issuer.as_bytes() == entry.issuer) {
-            responders
-                .try_push(Responder::Configured {
-                    certificate,
-                    key: EffectiveKey::standing(certificate.tbs().public_key()),
-                })
-                .map_err(Error::from)?;
-        }
-    }
-    for path in authorities {
-        // A delegate without id-pkix-ocsp-nocheck and without an assessment
-        // of its own leaves its response unusable (RFC 6960 §4.2.2.2.1).
-        responders
-            .try_push(Responder::Delegate {
-                path,
-                revocation: None,
-            })
-            .map_err(Error::from)?;
-    }
+    let responders = responders(issuer, authorities.others, evidence)?;
     let mut sources = memory.vector();
     for (list, authorities) in evidence.lists.iter().zip(&lists) {
         sources
@@ -644,7 +714,13 @@ fn member_status<'d, W: Work>(
         issuers,
         records,
         relied,
-    } = records(assessment.statements(), status, evidence, position)?;
+    } = records(
+        assessment.statements(),
+        status,
+        authorities,
+        evidence,
+        position,
+    )?;
     let signer = member + 1 == path.members().len();
     let maximum = evidence.max_freshness_seconds;
     let retry = retry(status, assessment.statements(), signer, maximum);
@@ -660,6 +736,34 @@ fn member_status<'d, W: Work>(
             of_signer: signer,
         }),
     })
+}
+
+/// Who may sign an OCSP response about a certificate of `issuer`, besides the
+/// issuer: whom the caller configured for it, and the delegates with a path
+/// among `others`.
+fn responders<'p, 'd>(
+    issuer: Option<&Certificate<'_>>,
+    others: &'p [CheckedPath<'d>],
+    evidence: &Evidence<'d>,
+) -> Result<OwnedVec<Responder<'p, 'd>>, Error> {
+    let mut responders = evidence.memory.vector();
+    for (entry, certificate) in evidence.responders.iter().zip(evidence.configured) {
+        if issuer.is_some_and(|issuer| issuer.as_bytes() == entry.issuer) {
+            responders.try_push(Responder::Configured {
+                certificate,
+                key: EffectiveKey::standing(certificate.tbs().public_key()),
+            })?;
+        }
+    }
+    for path in others {
+        // A delegate without id-pkix-ocsp-nocheck and without an assessment
+        // of its own leaves its response unusable (RFC 6960 §4.2.2.2.1).
+        responders.try_push(Responder::Delegate {
+            path,
+            revocation: None,
+        })?;
+    }
+    Ok(responders.into_owned())
 }
 
 /// The positions of the `sources` that can be assessed at all. One the
@@ -692,12 +796,13 @@ struct Stated<'d> {
     relied: Option<usize>,
 }
 
-/// The validity of the issuer of every authenticated statement, and the
-/// statements that clear or revoke, whose sources are at `position`. They
-/// make the `status`.
+/// The validity of the issuer of every authenticated statement and of the
+/// complete CRL a delta was read with, and the statements that clear or
+/// revoke, whose sources are at `position`. They make the `status`.
 fn records<'d>(
     statements: &[Statement<'d>],
     status: Status,
+    authorities: &Authorities<'_, 'd>,
     evidence: &Evidence<'d>,
     position: impl Fn(usize) -> usize,
 ) -> Result<Stated<'d>, Error> {
@@ -705,33 +810,50 @@ fn records<'d>(
     let (mut issuers, mut records) = (memory.vector(), memory.vector());
     let mut relied = None;
     for (index, statement) in statements.iter().enumerate() {
-        let Some((signer, base_signer)) = signers(statement) else {
+        let Some(authentication) = statement.authentication else {
             continue;
         };
-        let own = validity(signer);
-        issuers.try_push(RevocationIssuer {
-            not_before: own.not_before,
-            not_after: own.not_after,
-        })?;
-        let revoked = match statement.finding {
-            Finding::NotRevoked(_) => None,
-            Finding::Revoked(revoked) => Some((revoked.at.instant(), revoked.reason)),
+        let (signer, base_signer) = signers(authentication);
+        // §5.2.6.4 step 8 is about the issuer of each of the data used, and
+        // the complete CRL of a delta is one of them.
+        for signer in [signer].into_iter().chain(base_signer) {
+            let own = validity(signer);
+            issuers.try_push(RevocationIssuer {
+                not_before: own.not_before,
+                not_after: own.not_after,
+            })?;
+        }
+        let (revoked, is_partial) = match statement.finding {
+            Finding::NotRevoked(reasons) => (None, !reasons.is_complete()),
+            Finding::Revoked(revoked) => (Some((revoked.at.instant(), revoked.reason)), false),
             _ => continue,
+        };
+        let delegation = |signer| match authentication {
+            // The caller trusts it by configuration, whatever path it has.
+            revocation::Authentication::Ocsp {
+                authority: AuthoritySource::Configured,
+                ..
+            } => Ok(None),
+            _ => authorities.delegation(signer, evidence),
+        };
+        let source = |index, signer| {
+            SignedSource::new(position(index), signer, delegation(signer)?, evidence)
         };
         if matches!(status, Status::NotRevoked { basis, .. } if basis == index) {
             relied = Some(records.len());
         }
         // A delta's finding stands only with its complete CRL.
         let base = match statement.sources.base.zip(base_signer) {
-            Some((base, signer)) => Some(SignedSource::new(position(base), signer, evidence)?),
+            Some((base, signer)) => Some(source(base, signer)?),
             None => None,
         };
         records.try_push(Record {
-            source: SignedSource::new(position(statement.sources.primary), signer, evidence)?,
+            source: source(statement.sources.primary, signer)?,
             base,
             issued: statement.issued.instant(),
             fresh_before: fresh_before(statement, evidence.max_freshness_seconds),
             revoked,
+            is_partial,
         })?;
     }
     Ok(Stated {
@@ -776,17 +898,17 @@ fn crl_authorities<'p, 'd>(
     Ok(lists.into_owned())
 }
 
-/// The authenticated signer of `statement`, and of its complete CRL when a
+/// The authenticated signer of a statement, and of its complete CRL when a
 /// delta made it.
-fn signers<'d>(
-    statement: &Statement<'d>,
-) -> Option<(&'d Certificate<'d>, Option<&'d Certificate<'d>>)> {
-    match statement.authentication? {
+fn signers(
+    authentication: revocation::Authentication<'_>,
+) -> (&Certificate<'_>, Option<&Certificate<'_>>) {
+    match authentication {
         revocation::Authentication::Crl {
             signer,
             base_signer,
-        } => Some((signer, base_signer)),
-        revocation::Authentication::Ocsp { signer, .. } => Some((signer, None)),
+        } => (signer, base_signer),
+        revocation::Authentication::Ocsp { signer, .. } => (signer, None),
     }
 }
 

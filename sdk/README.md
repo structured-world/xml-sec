@@ -79,7 +79,7 @@ A signature can be valid and still not be what you need. Check these apart:
 | Question | Read |
 | --- | --- |
 | Is it valid? | `indication()`, and `decision()` for the reason |
-| Is what I rely on signed? | `covered()`: the object, how much of it, and its state. `Unchecked` is an object of an XML `Manifest` that your policy does not process: a valid signature says nothing about it |
+| Is what I rely on signed? | `covered()`: the object, how much of it, and its state. A `Part` names the element that was checked by its position, `(//*)[position]`, so that two parts are never mistaken for one. Comments are never covered. `Unchecked` is an object of an XML `Manifest` that your policy does not process: a valid signature says nothing about it |
 | Is every signature valid? | each of `signatures()`; there is no answer for all of them together |
 | Does the document have signatures at all? | `signatures()` is empty when it has none |
 | Did a countersignature sign the signature around it? | `countersigns()` |

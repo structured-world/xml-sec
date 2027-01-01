@@ -217,7 +217,8 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
                             .map_err(|error| ValidationError::Status(Box::new(error)))?;
                         truncated |= paths.truncated;
                         let signer = self.check.tokens.readings()[ordinal].token().signer();
-                        let materials = token_materials(signer, sound.signer, memory)?;
+                        let admitted = self.evidence.admitted_methods;
+                        let materials = token_materials(signer, sound.signer, admitted, memory)?;
                         let (outcome, deciding) = self.authority(&materials, &paths)?;
                         decision.current = Some(Decision::from(outcome));
                         past = Some(super::long_term::past(

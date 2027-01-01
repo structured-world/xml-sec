@@ -266,7 +266,7 @@ fn what_is_covered_is_stated_without_the_signature_s_own_properties() {
     };
     assert_eq!(covered.state, ObjectState::Intact);
     assert_eq!(covered.object, Object::Document);
-    assert_eq!(covered.coverage, Coverage::WithoutSignature);
+    assert_eq!(covered.coverage, Some(Coverage::WithoutSignature));
 }
 
 /// `<doc>` with `content` and a signature without `XAdES` properties whose one
@@ -329,8 +329,49 @@ fn an_object_that_only_claims_to_be_the_properties_is_stated() {
         let [covered] = signature.covered() else {
             panic!("one object: {signature:?}");
         };
-        assert!(matches!(&covered.object, Object::Part(name) if &**name == "part"));
+        assert_eq!(part(&covered.object), (Some("part"), 2));
     }
+}
+
+/// The identifier and the position of an object that is a part.
+fn part(object: &Object) -> (Option<&str>, usize) {
+    match object {
+        Object::Part { id, position } => (id.as_deref(), *position),
+        other => panic!("a part: {other:?}"),
+    }
+}
+
+#[test]
+fn two_parts_are_told_apart_however_they_are_named() {
+    // Both are reached by an expression, and neither has the attribute `Id`:
+    // what tells them apart is where they are. The comment of the second is
+    // not covered, and it is whole all the same.
+    let content = "<a xml:id=\"one\">1</a><b><c xml:id=\"two\">2<!-- no --></c></b>";
+    let uris = ["#xpointer(id('one'))", "#xpointer(id('two'))", "#two"];
+    let references: String = uris.iter().map(|uri| reference(uri, "")).collect();
+    let document = signed(content, &references, &carried_certificate(), "");
+    let found = report(document.as_bytes());
+    let signature = only(&found);
+    assert_eq!(signature.integrity(), Some(Integrity::Intact));
+    let parts: Vec<_> = signature
+        .covered()
+        .iter()
+        .map(|covered| part(&covered.object))
+        .collect();
+    assert_eq!(parts, [(None, 2), (None, 4), (Some("two"), 4)]);
+    for covered in signature.covered() {
+        assert_eq!(covered.coverage, Some(Coverage::Whole), "{covered:?}");
+    }
+
+    let altered = document.replace(">2<", ">3<");
+    let altered = report(altered.as_bytes());
+    let states: Vec<_> = only(&altered)
+        .covered()
+        .iter()
+        .map(|covered| covered.state)
+        .collect();
+    let changed = ObjectState::Changed;
+    assert_eq!(states, [ObjectState::Intact, changed, changed]);
 }
 
 #[test]
@@ -378,23 +419,34 @@ fn application_data_inside_the_signature_is_not_its_properties() {
 #[test]
 fn an_unprocessed_manifest_entry_is_stated_whatever_it_claims() {
     // The policy does not process the Manifest, so nothing is known of the
-    // target. The type is the document's own claim.
+    // target: what it is, or how much of it was signed. The type is the
+    // document's own claim. A reference may have no URI at all (XMLDSig 1.1
+    // §4.4.3), which is not one that is empty.
     let kind = " Type=\"http://www.w3.org/2000/09/xmldsig#Manifest\"";
-    let entry = "<ds:Object><ds:Manifest Id=\"part\"><ds:Reference URI=\"#other\" \
-         Type=\"http://uri.etsi.org/01903#SignedProperties\">\
-         <ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\
-         <ds:DigestValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</ds:DigestValue>\
-         </ds:Reference></ds:Manifest></ds:Object>";
-    let document = plain_with_object("", kind, &carried_certificate(), entry);
-    let report = report(document.as_bytes());
-    let signature = only(&report);
-    assert_eq!(signature.integrity(), Some(Integrity::Intact));
-    let unchecked = signature
-        .covered()
-        .iter()
-        .find(|covered| covered.state == ObjectState::Unchecked)
-        .expect("the entry is stated");
-    assert!(matches!(&unchecked.object, Object::Part(name) if &**name == "other"));
+    for written in [Some("#other"), Some(""), Some("annex.pdf"), None] {
+        let uri = written.map_or(String::new(), |uri| format!("URI=\"{uri}\" "));
+        let entry = format!(
+            "<ds:Object><ds:Manifest Id=\"part\"><ds:Reference {uri}\
+             Type=\"http://uri.etsi.org/01903#SignedProperties\">\
+             <ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\
+             <ds:DigestValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</ds:DigestValue>\
+             </ds:Reference></ds:Manifest></ds:Object>"
+        );
+        let document = plain_with_object("", kind, &carried_certificate(), &entry);
+        let report = report(document.as_bytes());
+        let signature = only(&report);
+        assert_eq!(signature.integrity(), Some(Integrity::Intact));
+        let unchecked = signature
+            .covered()
+            .iter()
+            .find(|covered| covered.state == ObjectState::Unchecked)
+            .expect("the entry is stated");
+        let Object::Unresolved(uri) = &unchecked.object else {
+            panic!("nothing was resolved: {unchecked:?}");
+        };
+        assert_eq!(uri.as_deref(), written);
+        assert_eq!(unchecked.coverage, None);
+    }
 }
 
 #[test]
@@ -780,9 +832,10 @@ fn the_index_of_the_detached_objects_is_paid_for() {
             .validate(B_LT)
             .at(AT)
             .with_detached(objects)
-            .execute(&account(1 << 22, usize::MAX))
+            .execute(&account(1 << 21, usize::MAX))
+            .map(drop)
     };
-    drop(run(&objects[..8]).expect("the validation completes"));
+    run(&objects[..8]).expect("the validation completes");
     let error = run(&objects).expect_err("the account holds less");
     assert!(
         matches!(error, Error::Resource(MemoryError::LimitExceeded)),

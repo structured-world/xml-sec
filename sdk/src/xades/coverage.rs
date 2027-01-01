@@ -41,10 +41,15 @@ pub(crate) fn of<W: Work>(
             if is_own_properties(session, signature, &reference) {
                 return Ok(());
             }
+            let state = state(reference.result);
+            let compared = matches!(state, ObjectState::Intact | ObjectState::Changed);
             covered.try_push(Covered {
                 object: object(session, &reference)?,
-                coverage: coverage(reference.result),
-                state: state(reference.result),
+                coverage: reference
+                    .result
+                    .filter(|_| compared)
+                    .map(|result| coverage(result.coverage)),
+                state,
             })
         })
         .map_err(|error| match error {
@@ -101,31 +106,45 @@ fn object<W: Work>(
     session: &VerifiedSession<'_, '_, '_, W>,
     reference: &AuthenticatedReference<'_>,
 ) -> Result<Object, MemoryError> {
-    let memory: &Memory = session.execution().memory();
-    let named = |name| OwnedText::try_from_str(name, memory);
-    let uri = reference.uri.unwrap_or_default();
-    if let ReferenceLocation::SameDocument(target) = reference.location {
-        let view = session.view();
-        if target == view.root() || target == view.root_element() {
-            return Ok(Object::Document);
+    let work = session.execution();
+    let memory: &Memory = work.memory();
+    let named = |name: Option<&str>| {
+        name.map(|name| OwnedText::try_from_str(name, memory))
+            .transpose()
+    };
+    let target = match reference.location {
+        ReferenceLocation::SameDocument(target) => target,
+        ReferenceLocation::Detached(_) => {
+            let name = reference.uri.unwrap_or_default();
+            return Ok(Object::Detached(OwnedText::try_from_str(name, memory)?));
         }
-        let id = view
-            .node_of_identity(target)
-            .ok()
-            .and_then(|node| node.attribute("Id"));
-        return match id.or_else(|| bare_name(uri)) {
-            Some(id) => Ok(Object::Part(named(id)?)),
-            None => Ok(Object::UnnamedPart),
-        };
+        // How the reference is written does not tell what it would have
+        // resolved to.
+        ReferenceLocation::Unchecked => return Ok(Object::Unresolved(named(reference.uri)?)),
+    };
+    let view = session.view();
+    if target == view.root() || target == view.root_element() {
+        return Ok(Object::Document);
     }
-    match uri.strip_prefix('#') {
-        Some(_) => match bare_name(uri) {
-            Some(id) => Ok(Object::Part(named(id)?)),
-            None => Ok(Object::UnnamedPart),
-        },
-        None if reference.uri == Some("") => Ok(Object::Document),
-        None => Ok(Object::Detached(named(uri)?)),
+    // An identity of another generation names nothing in this document.
+    let Ok(node) = view.node_of_identity(target) else {
+        return Ok(Object::Unresolved(named(reference.uri)?));
+    };
+    let mut position = 0;
+    for other in node.document().descendants() {
+        work.charge_work(1)?;
+        position += usize::from(other.is_element());
+        if other == node {
+            break;
+        }
     }
+    // The name the signature resolved comes first: which attribute is an
+    // identifier is for the document and the policy to say.
+    let id = reference.uri.and_then(bare_name);
+    Ok(Object::Part {
+        id: named(id.or_else(|| node.attribute("Id")))?,
+        position,
+    })
 }
 
 /// The identifier of a same-document `uri` that is no `XPointer` expression.
@@ -134,10 +153,11 @@ fn bare_name(uri: &str) -> Option<&str> {
         .filter(|name| !name.is_empty() && !name.contains('('))
 }
 
-fn coverage(result: Option<&ReferenceResult>) -> Coverage {
-    match result.map(|result| result.coverage) {
-        Some(ReferenceCoverage::ElementContent) => Coverage::Whole,
-        Some(ReferenceCoverage::EnvelopedElementContent) => Coverage::WithoutSignature,
+fn coverage(proven: ReferenceCoverage) -> Coverage {
+    match proven {
+        ReferenceCoverage::ElementContent => Coverage::Whole,
+        ReferenceCoverage::EnvelopedElementContent => Coverage::WithoutSignature,
+        // `TransformedData`, and no more is known of what is added later.
         _ => Coverage::Transformed,
     }
 }

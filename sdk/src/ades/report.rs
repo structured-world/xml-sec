@@ -46,23 +46,33 @@ impl Report {
 pub enum Object {
     /// The document, or its whole root element.
     Document,
-    /// The part of the document with this identifier.
-    Part(OwnedText),
-    /// A part of the document without an identifier.
-    UnnamedPart,
+    /// The part of the document the signature was checked against.
+    Part {
+        /// Its identifier. `None` when the signature refers to it otherwise
+        /// and it has no `Id`.
+        id: Option<OwnedText>,
+        /// Which element of the document it is, counted from 1 in document
+        /// order: the one the `XPath` expression `(//*)[position]` selects.
+        position: usize,
+    },
     /// An object outside the document, by the name the signature uses.
     Detached(OwnedText),
+    /// An object nothing was resolved for, by the reference as the signature
+    /// writes it, if it has one. Which object that is, or whether there is
+    /// one, is not known.
+    Unresolved(Option<OwnedText>),
 }
 
 /// How much of an object a signature covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Coverage {
-    /// All of its content.
+    /// All of its elements, attributes and text. Comments are not covered.
     Whole,
-    /// All of it but the signature itself.
+    /// The same but for the signature itself.
     WithoutSignature,
-    /// What a transformation the signature names leaves of it. The signature
-    /// alone does not prove that this is the whole object.
+    /// Octets that are not shown to be all of the object: those of an object
+    /// outside the document, or what a transformation the signature names
+    /// leaves.
     Transformed,
 }
 
@@ -87,8 +97,9 @@ pub enum ObjectState {
 pub struct Covered {
     /// The object.
     pub object: Object,
-    /// How much of it is covered.
-    pub coverage: Coverage,
+    /// How much of it is covered. `None` unless it was compared with what was
+    /// signed: then `state` is neither intact nor changed.
+    pub coverage: Option<Coverage>,
     /// What became of it.
     pub state: ObjectState,
 }

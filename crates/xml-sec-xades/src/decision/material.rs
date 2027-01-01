@@ -14,6 +14,8 @@ use structured_pkix::key::{dsa, ec, rsa};
 use structured_pkix::oid;
 use structured_pkix::path::EffectiveKey;
 use structured_pkix::{Certificate, Error as PkixError};
+use xml_sec::policy::CertificateSignatureAlgorithms;
+use xml_sec::provider::X509SignatureAlgorithm;
 use xml_sec::xmldsig::{
     DigestAlgorithm, DsigStatus, FailureReason, ReferenceResult, SignatureAlgorithm, VerifyResult,
     X509ChainError,
@@ -210,11 +212,12 @@ fn method_hashes(
 ///
 /// They are separate materials, so that no suite is looked up for them: the suites
 /// of the constraints are the methods admitted for the signature itself, and
-/// the policy admits those of tokens and certificates by a list of its own,
-/// which the token's check has already applied.
+/// those of tokens and certificates are in a list of their own, `admitted`. A
+/// method that one does not name has the hash no constraint admits.
 pub(super) fn token_materials(
     signer: &SignerInfo<'_>,
     authority: &Certificate<'_>,
+    admitted: Option<&CertificateSignatureAlgorithms>,
     memory: &Memory,
 ) -> Result<OwnedVec<Material>, Error> {
     let method = signer.signature_algorithm();
@@ -223,8 +226,16 @@ pub(super) fn token_materials(
         Some(method) => method_hashes(method, digest, memory)?,
         None => [Some(Hash::Other), None],
     };
+    let refused = match admitted {
+        Some(CertificateSignatureAlgorithms::Allowlist(listed)) => {
+            let used = token_method(signer, digest, memory)?;
+            !used.is_some_and(|used| listed.contains(&used))
+        }
+        _ => false,
+    };
+    let refused = refused.then_some(Hash::Other);
     let mut materials = memory.vector();
-    for hash in [Some(digest)].into_iter().chain(further).flatten() {
+    for hash in [Some(digest), refused].into_iter().chain(further).flatten() {
         materials.try_push(Material {
             hash: Some(hash),
             scheme: None,
@@ -238,19 +249,101 @@ pub(super) fn token_materials(
     Ok(materials.into_owned())
 }
 
+/// The method of a token whose message is hashed with `digest`. `rsaEncryption`
+/// leaves the hash to `digestAlgorithm` (RFC 3370 §3.2).
+fn token_method(
+    signer: &SignerInfo<'_>,
+    digest: Hash,
+    memory: &Memory,
+) -> Result<Option<X509SignatureAlgorithm>, Error> {
+    let Some(method) = signer.signature_algorithm().identifier() else {
+        return Ok(None);
+    };
+    if method.algorithm() == oid::RSA_ENCRYPTION {
+        let named = HASHES.iter().find(|(.., hash)| *hash == digest);
+        return Ok(named.map(|(digest, ..)| X509SignatureAlgorithm::RsaPkcs1v15(*digest)));
+    }
+    certificate_method(method, memory)
+}
+
+/// The method `identifier` names, as the verification of certificates, CRLs
+/// and OCSP responses reads it.
+fn certificate_method(
+    identifier: AlgorithmIdentifier<'_>,
+    memory: &Memory,
+) -> Result<Option<X509SignatureAlgorithm>, Error> {
+    match X509SignatureAlgorithm::from_identifier(identifier, memory) {
+        Err(X509ChainError::Processing(error)) => Ok(readable::<Option<_>>(Err(error))?.flatten()),
+        method => Ok(method?),
+    }
+}
+
+/// What the signature of a certificate, a CRL or an OCSP response rests on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct IssuedMaterial {
+    /// The hash of the message and that of an RSA-PSS mask, as far as the
+    /// constraints on hashes are to judge them.
+    pub(super) hashes: [Option<Hash>; 2],
+    /// The key that made it.
+    pub(super) scheme: Scheme,
+}
+
+impl IssuedMaterial {
+    /// Each as a material of its own, for the reason [`token_materials`] has.
+    pub(super) fn materials(self) -> impl Iterator<Item = Material> {
+        let hashes = self.hashes.into_iter().flatten().map(|hash| Material {
+            hash: Some(hash),
+            scheme: None,
+        });
+        hashes.chain([Material {
+            hash: None,
+            scheme: Some(self.scheme),
+        }])
+    }
+}
+
 /// What the signature of a certificate, a CRL or an OCSP response by `method`
-/// rests on (EN 319 102-1 V1.4.1 §5.2.6.4 step 6, §5.5.4 step 10): the key of
-/// `issuer`, which made it. The hash is not known to the constraints here: the
-/// policy admitted the method when the signature was checked.
+/// rests on (EN 319 102-1 V1.4.1 §5.2.6.4 step 6, §5.5.4 step 10), made with
+/// the key of `issuer`.
+///
+/// Where the policy judged by has a list of methods `admitted` for them, that
+/// list decides, exactly: one it names needs no hash of the other constraints,
+/// and one it does not name has the hash none of them admits. Without a list
+/// the constraints judge the hashes, as those of a timestamp token.
 pub(super) fn issued_material(
     method: AlgorithmIdentifier<'_>,
     issuer: &Certificate<'_>,
+    admitted: Option<&CertificateSignatureAlgorithms>,
     memory: &Memory,
-) -> Result<Material, Error> {
+) -> Result<IssuedMaterial, Error> {
+    use X509SignatureAlgorithm as M;
+    let hashes = match (certificate_method(method, memory)?, admitted) {
+        (Some(_), Some(CertificateSignatureAlgorithms::AllSupported)) => [None, None],
+        (Some(used), Some(CertificateSignatureAlgorithms::Allowlist(listed)))
+            if listed.contains(&used) =>
+        {
+            [None, None]
+        }
+        (None, _) | (_, Some(_)) => [Some(Hash::Other), None],
+        (Some(M::Dsa(hash) | M::RsaPkcs1v15(hash) | M::Ecdsa(hash)), None) => {
+            [Some(hash_of(hash)), None]
+        }
+        (
+            Some(M::RsaPss {
+                digest, mgf_digest, ..
+            }),
+            None,
+        ) => [
+            Some(hash_of(digest)),
+            (mgf_digest != digest).then(|| hash_of(mgf_digest)),
+        ],
+        // Pure `EdDSA`, and methods whose key no constraint admits.
+        (Some(_), None) => [None, None],
+    };
     let family = rsa_family(method.algorithm());
-    Ok(Material {
-        hash: None,
-        scheme: Some(scheme_of(issuer, family, memory)?),
+    Ok(IssuedMaterial {
+        hashes,
+        scheme: scheme_of(issuer, family, memory)?,
     })
 }
 

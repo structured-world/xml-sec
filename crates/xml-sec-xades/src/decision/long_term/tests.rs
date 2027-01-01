@@ -1,14 +1,15 @@
-use super::{Catalogue, LongTerm, Record, Token, data, past};
+use super::{Catalogue, LongTerm, Record, Token, data, past, relied_crypto};
 use crate::decision::TrustedAnchor;
 use crate::decision::catalogue::{Distinct, Placed, distinct};
 use crate::decision::chains::{
-    ChainFacts, History, MemberRecords, PathFacts, Retry, Route, SignedSource, validity,
+    ChainFacts, Delegation, History, MemberRecords, PathFacts, Retry, Route, SignedSource, validity,
 };
+use crate::decision::material::IssuedMaterial;
 use alloc::sync::Arc;
 use structured_asn1::Parser;
 use structured_asn1::memory::{Memory, MemoryAccount, OwnedVec};
 use structured_ltv::pki::status::{ExpiryEvidence, Status};
-use structured_ltv::validation::long_term::{Covered, Decision, Object, ValidityModel};
+use structured_ltv::validation::long_term::{Covered, Decision, Horizon, Object, ValidityModel};
 use structured_ltv::validation::{
     Anchor, Chain, Changes, Constraints, Context, Custom, Elements, Facts, Family, Format, Hash,
     HashRule, Material, Order, Recognition, Requirements, RevocationRetry, Scheme, SchemeRule,
@@ -73,6 +74,7 @@ fn a_delta_crl_finding_keeps_its_complete_crl_as_provenance() {
                 issued: at(1_700_000_000),
                 fresh_before: None,
                 revoked: None,
+                is_partial: false,
             };
             data(&[record], catalogue, memory).unwrap()
         };
@@ -108,11 +110,121 @@ fn signed<'d>(position: usize, signer: &'d Certificate<'d>, key: Scheme) -> Sign
     SignedSource {
         position,
         signer,
-        material: Material {
-            hash: None,
-            scheme: Some(key),
-        },
+        material: made_by(key),
+        delegation: None,
     }
+}
+
+/// What a signature made with `key` and no hash to judge rests on.
+fn made_by(key: Scheme) -> IssuedMaterial {
+    IssuedMaterial {
+        hashes: [None, None],
+        scheme: key,
+    }
+}
+
+#[test]
+fn a_status_keeps_the_limit_of_a_signer_on_a_path_of_its_own() {
+    // §5.6.2.2.4 step 2(d) and NOTE 5: a signer that is not on the chain is
+    // trusted no longer than its own path holds, so the status has to be
+    // proven by that time, and so has each of the two lists of a delta. The
+    // signature on the signer's certificate is relied on with the status.
+    with_catalogue(|memory, [issuer, root, _], catalogue| {
+        let until = at(1_750_000_000);
+        let apart = |position, signer| SignedSource {
+            delegation: Some(Delegation {
+                until,
+                material: made_by(RSA_2048),
+            }),
+            ..signed(position, signer, RSA_2048)
+        };
+        for (source, base, limits) in [
+            (
+                signed(1, issuer, RSA_2048),
+                signed(0, root, RSA_2048),
+                [false, false],
+            ),
+            (apart(1, issuer), signed(0, root, RSA_2048), [true, false]),
+            (signed(1, issuer, RSA_2048), apart(0, root), [false, true]),
+        ] {
+            let record = Record {
+                source,
+                base: Some(base),
+                issued: at(1_700_000_000),
+                fresh_before: None,
+                revoked: None,
+                is_partial: false,
+            };
+            let found = data(&[record], catalogue, memory).unwrap();
+            let delta = found[0].view();
+            let found = [delta.delegated, delta.base.unwrap().delegated];
+            assert_eq!(
+                found,
+                limits.map(|has| has.then_some(Horizon::Through(until)))
+            );
+            let relied = relied_crypto(&source, catalogue, memory).unwrap();
+            assert_eq!(relied.len(), if limits[0] { 2 } else { 1 });
+        }
+    });
+}
+
+#[test]
+fn a_status_proven_after_the_path_of_its_signer_ended_is_not_used() {
+    // The chain of the target holds all along. The token is of a time between
+    // the end of the signer's own path and that of the chain, or before both.
+    with_catalogue(|memory, [issuer, root, _], catalogue| {
+        let decided = |until| {
+            let mut chain = one_chain(memory, issuer, root, (0, None));
+            let source = &mut chain.history.as_mut().unwrap().members[0].records[0].source;
+            source.delegation = Some(Delegation {
+                until: at(until),
+                material: made_by(RSA_2048),
+            });
+            let paths = paths(owned(memory, [chain]), issuer);
+            let ended = Some(at(1_795_000_000));
+            let every = (&VALUE[..], catalogue.count());
+            decide(memory, catalogue, issuer, &paths, ended, every).1
+        };
+        assert_eq!(decided(1_790_000_001), Decision::Passed);
+        assert_ne!(decided(1_789_999_999), Decision::Passed);
+    });
+}
+
+#[test]
+fn a_list_for_some_reasons_alone_clears_nothing_in_the_past() {
+    // RFC 5280 §6.3.3: a CRL for some of the reasons leaves the others
+    // undetermined. Two of them may clear a certificate together now; taken
+    // alone, either would clear it for reasons it says nothing of.
+    with_catalogue(|memory, [issuer, root, _], catalogue| {
+        let record = |position, is_partial| Record {
+            source: signed(position, root, RSA_2048),
+            base: None,
+            issued: at(1_789_000_000),
+            fresh_before: None,
+            revoked: None,
+            is_partial,
+        };
+        let parts = [record(0, true), record(1, true)];
+        assert_eq!(data(&parts, catalogue, memory).unwrap().len(), 0);
+        let found = data(&[record(0, true), record(1, false)], catalogue, memory).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].view().object, catalogue.source(1));
+
+        // So what the two say now is not proven for an earlier time.
+        let ended = Some(at(1_795_000_000));
+        let decided = |records: [Record<'_>; 2]| {
+            let mut chain = one_chain(memory, issuer, root, (0, None));
+            chain.history.as_mut().unwrap().members[0].records = owned(memory, records);
+            let paths = paths(owned(memory, [chain]), issuer);
+            let every = (&VALUE[..], catalogue.count());
+            decide(memory, catalogue, issuer, &paths, ended, every).1
+        };
+        assert_eq!(
+            decided([record(0, false), record(1, true)]),
+            Decision::Passed
+        );
+        assert_ne!(decided(parts), Decision::Passed);
+    });
 }
 
 const RSA_2048: Scheme = Scheme {
@@ -137,9 +249,11 @@ fn one_chain<'d>(
         issued: at(1_789_000_000),
         fresh_before,
         revoked: None,
+        is_partial: false,
     };
     let member = MemberRecords {
         certificate: target,
+        material: made_by(RSA_2048),
         records: owned(memory, [record]),
     };
     ChainFacts {
@@ -156,7 +270,7 @@ fn one_chain<'d>(
         },
         expiry_evidence: ExpiryEvidence::Unestablished,
         statuses: owned(memory, []),
-        materials: owned(memory, [source.material; 2]),
+        materials: owned(memory, [VALUE[0]; 2]),
         relied: owned(memory, [source]),
         issuers: owned(memory, []),
         retry: None,
@@ -311,7 +425,7 @@ fn a_status_signed_with_a_short_key_proves_nothing_at_any_time() {
             let key = Scheme { bits, ..RSA_2048 };
             let source = signed(0, root, key);
             let mut chain = one_chain(memory, issuer, root, (0, None));
-            chain.materials = owned(memory, [VALUE[0], source.material]);
+            chain.materials = owned(memory, VALUE.into_iter().chain(source.material.materials()));
             chain.relied = owned(memory, [source]);
             let history = chain.history.as_mut().unwrap();
             history.members[0].records[0].source = source;
@@ -329,18 +443,16 @@ fn a_chain_that_is_no_candidate_in_the_past_leaves_the_others_provable() {
     // §5.6.2.1 takes no chain to an anchor not recognized for the past, so
     // that one of its keys was never long enough refuses nothing: only what
     // a candidate rests on has to be proven (§5.6.2.4.4 step 4).
-    let short = Material {
-        hash: None,
-        scheme: Some(Scheme {
-            bits: 1024,
-            ..RSA_2048
-        }),
-    };
+    let short = made_by(Scheme {
+        bits: 1024,
+        ..RSA_2048
+    });
     with_catalogue(|memory, [issuer, root, _], catalogue| {
         let decided = |anchor| {
             let mut other = one_chain(memory, issuer, root, (0, None));
             other.route.anchor = anchor;
-            other.materials = owned(memory, [short]);
+            other.materials = owned(memory, short.materials());
+            other.history.as_mut().unwrap().members[0].material = short;
             let chains = [other, one_chain(memory, issuer, root, (0, None))];
             let paths = paths(owned(memory, chains), issuer);
             let ended = Some(at(1_795_000_000));
@@ -355,9 +467,9 @@ fn a_chain_that_is_no_candidate_in_the_past_leaves_the_others_provable() {
 }
 
 #[test]
-fn a_decision_on_no_past_chain_keeps_the_status_data_of_the_signer() {
-    // §5.6.2.4.4 step 1 asks for it whatever the current process ended on:
-    // no chain at all, or one that was never valid and has no past.
+fn the_status_data_of_the_signer_is_that_of_the_chain_decided_on_alone() {
+    // A chain that was never valid has no past, and then there is none: what
+    // the next one says of the signer was read for another path.
     with_catalogue(|memory, [issuer, root, _], catalogue| {
         let lost = ChainFacts {
             chain: Chain::GeneralFailure,
@@ -366,12 +478,11 @@ fn a_decision_on_no_past_chain_keeps_the_status_data_of_the_signer() {
         };
         let chains = owned(memory, [lost, one_chain(memory, issuer, root, (0, None))]);
         let paths = paths(chains, issuer);
-        for deciding in [None, Some(0), Some(1)] {
+        for (deciding, chain) in [(None, None), (Some(0), None), (Some(1), Some(0))] {
             let value = Catalogue::VALUE;
             let own = past(value, &VALUE, issuer, &paths, deciding, catalogue, memory).unwrap();
-            let members = &own.chains[own.status_chain].members;
-            let of_signer = &members.last().unwrap().data;
-            assert_eq!(of_signer.len(), 1, "{deciding:?}");
+            assert_eq!(own.chains.len(), 1);
+            assert_eq!(own.status_chain, chain, "{deciding:?}");
         }
     });
 }
@@ -411,10 +522,13 @@ fn the_signer_has_the_status_of_the_chain_that_was_decided_on() {
         let finding = Decision::Finding;
         assert_eq!(decided([(1, clear), (0, NoEvidence)]), finding(failed));
         assert_eq!(decided([(0, NoEvidence), (1, clear)]), finding(untrusted));
-        // A signer that is not good on a chain that holds is not looked for on
-        // another.
-        let negative = HeldOrRevoked { basis: 0 };
-        assert_eq!(decided([(0, negative), (0, clear)]), finding(held));
+        // Step 4(b) and (c) end the search where the signer is determined to be
+        // revoked or on hold. That it is one of the two determines neither, and
+        // step 4(e) goes on to the next chain.
+        let either = HeldOrRevoked { basis: 0 };
+        assert_eq!(decided([(0, either), (0, clear)]), Decision::Passed);
+        assert_eq!(decided([(0, clear), (0, either)]), Decision::Passed);
+        assert_eq!(decided([(0, either), (0, either)]), finding(held));
     });
 }
 

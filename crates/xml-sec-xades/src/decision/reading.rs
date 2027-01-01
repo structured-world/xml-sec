@@ -974,7 +974,7 @@ fn named<W: Work>(
 
 /// Whether the token at `node` decodes and reads as `profile` has it read,
 /// which the shared pool answers for all tokens at once.
-fn is_token_readable<W: Work>(
+pub(super) fn is_token_readable<W: Work>(
     document: &Doc<'_, '_, '_, '_, W>,
     node: NodeIdentity,
     reader: &Reader<'_>,
@@ -983,46 +983,49 @@ fn is_token_readable<W: Work>(
     use TokenPipelineError as Pool;
     let snapshot = document.snapshot();
     let location = Location { snapshot, node };
+    let unread = |error| {
+        let error = ValidationError::Tokens(Box::new(error));
+        if is_unreadable(&error) {
+            Ok(false)
+        } else {
+            Err(error)
+        }
+    };
     let declared = binary::with_token(document, location, reader, |_, _| Ok::<_, Infallible>(()));
-    let error = match declared {
+    let (error, may_be_ber) = match declared {
         Ok(()) => return Ok(true),
         Err(BinaryError::UnknownEncoding { .. }) => {
-            Pool::Encoding(BinaryError::UnknownEncoding { location })
+            let cause = BinaryError::UnknownEncoding { location };
+            (Pool::Encoding(cause), false)
         }
-        Err(BinaryError::Access { cause, .. }) => Pool::Access(cause),
-        Err(BinaryError::UnsupportedEncoding { encoding, .. })
-            if profile != TokenProfile::Cms || encoding != PkiEncoding::Cer =>
-        {
-            Pool::Encoding(BinaryError::UnsupportedEncoding { location, encoding })
-        }
-        // This profile reads every token as BER, whatever it declares.
-        Err(_) if profile == TokenProfile::Cms => {
-            match binary::owned_source(document, location, reader) {
-                Err(cause) => Pool::Access(cause),
-                Ok(source) => match source.value.reader_in(reader, Encoding::Ber) {
-                    Err(cause) => Pool::Reader { location, cause },
-                    Ok(mut reader) => match Token::read_from(&mut reader) {
-                        Ok(_) => return Ok(true),
-                        Err(cause) => Pool::Token { location, cause },
-                    },
-                },
-            }
-        }
+        Err(BinaryError::Access { cause, .. }) => (Pool::Access(cause), false),
         Err(BinaryError::UnsupportedEncoding { encoding, .. }) => {
-            Pool::Encoding(BinaryError::UnsupportedEncoding { location, encoding })
+            let cause = BinaryError::UnsupportedEncoding { location, encoding };
+            (Pool::Encoding(cause), encoding == PkiEncoding::Cer)
         }
-        Err(BinaryError::ReaderCreation { cause, .. }) => Pool::Reader { location, cause },
+        Err(BinaryError::ReaderCreation { cause, .. }) => (Pool::Reader { location, cause }, true),
         Err(BinaryError::Callback { cause, .. }) => match cause {
-            TokenError::Processing(cause) => Pool::Token { location, cause },
+            TokenError::Processing(cause) => (Pool::Token { location, cause }, true),
             TokenError::Callback(never) => match never {},
         },
     };
-    let error = ValidationError::Tokens(Box::new(error));
-    if is_unreadable(&error) {
-        Ok(false)
-    } else {
-        Err(error)
+    // An account that refused the first reading says nothing about the token,
+    // and a second one would hide which refusal stopped the operation.
+    let readable = unread(error)?;
+    if !may_be_ber || profile != TokenProfile::Cms {
+        return Ok(readable);
     }
+    // This profile reads every token as BER, whatever it declares.
+    unread(match binary::owned_source(document, location, reader) {
+        Err(cause) => Pool::Access(cause),
+        Ok(source) => match source.value.reader_in(reader, Encoding::Ber) {
+            Err(cause) => Pool::Reader { location, cause },
+            Ok(mut reader) => match Token::read_from(&mut reader) {
+                Ok(_) => return Ok(true),
+                Err(cause) => Pool::Token { location, cause },
+            },
+        },
+    })
 }
 
 /// What is passed over so that the other timestamps can be read.
