@@ -35,7 +35,7 @@ use material::{
 use reading::{
     Carried, Signed, Sources, Timestamps, Values, Withheld, declares_signed_properties, leave_out,
 };
-use signer::{Candidates, Identified};
+use signer::{Candidates, Identified, Search};
 use stamps::{Stamps, TokenScope};
 use structured_asn1::memory::{Memory, OwnedVec, Work};
 use structured_asn1::{Parser, Reader};
@@ -280,8 +280,10 @@ impl<'a> SignatureDecision<'a> {
         self.unread_timestamps
     }
 
-    /// Whether a bound of the policy stopped a path search. A conclusion other
-    /// than a passed one is then not final: another chain may exist.
+    /// Whether a bound of the policy stopped a path search, that for the
+    /// parameters a signer's key inherits included. A conclusion other than a
+    /// passed one is then not final: another chain, or another signer, may
+    /// exist.
     #[must_use]
     pub fn is_truncated(&self) -> bool {
         self.truncated
@@ -1086,7 +1088,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     /// The process over the established facts.
     fn conclude<'d, R>(
         &self,
-        signer: Option<Identified<'d>>,
+        Search { signer, truncated }: Search<'d>,
         mut stamps: Stamps,
         evidence: &Evidence<'d>,
         catalogue: &Catalogue<'_>,
@@ -1111,7 +1113,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             token_faults: &stamps.faults,
             unsupported_timestamps: self.unsupported,
             unread_timestamps: unread.timestamps,
-            truncated: stamps.truncated,
+            truncated: truncated || stamps.truncated,
             unread: unread.cause,
         };
         // A reference the policy refuses was never digested: the constraints

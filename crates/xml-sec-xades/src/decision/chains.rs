@@ -18,7 +18,7 @@ use structured_ltv::validation::{Chain, Material, RevocationIssuer, RevocationRe
 use structured_pkix::crl::{CertificateList, Reason, Reasons};
 use structured_pkix::ocsp::{AuthoritySource, BasicResponse, ResponderRevocation};
 use structured_pkix::path::{
-    Anchor, EffectiveKey, Interval, Policy, ValidationContext, prospective,
+    Anchor, EffectiveKey, Interval, Policy, Truncation, ValidationContext, prospective,
 };
 use structured_pkix::temporal::{Instant, LeapTable};
 use structured_pkix::{Certificate, Time};
@@ -391,13 +391,14 @@ fn closest(valid: Validity, now: Instant) -> Instant {
 /// The key of `certificate`, which leaves the parameters to its issuer, on the
 /// first of its chains to an anchor where `accepts` takes it. The names alone
 /// do not give the parameters: a made-up issuer could bring such that somebody
-/// else knows the private key, so the chain has to hold.
+/// else knows the private key, so the chain has to hold. An error inside is the
+/// bound of the policy that stopped the search for those chains.
 pub(super) fn inherited_key<'d, W: Work>(
     session: &VerifiedSession<'_, '_, '_, W>,
     certificate: &'d Certificate<'d>,
     evidence: &Evidence<'d>,
     accepts: impl Fn(EffectiveKey<'d>) -> Result<bool, Error>,
-) -> Result<Option<EffectiveKey<'d>>, Error> {
+) -> Result<Result<Option<EffectiveKey<'d>>, Truncation>, Error> {
     let memory = evidence.memory;
     let bounds = session.certificate_path_search_bounds();
     let found = match prospective::enumerate(
@@ -408,7 +409,7 @@ pub(super) fn inherited_key<'d, W: Work>(
         memory,
     ) {
         Ok(found) => found,
-        Err(prospective::Error::Limit(_)) => return Ok(None),
+        Err(prospective::Error::Limit(bound)) => return Ok(Err(bound)),
         Err(prospective::Error::Processing(error)) => {
             return Err(X509ChainError::Processing(error).into());
         }
@@ -427,10 +428,10 @@ pub(super) fn inherited_key<'d, W: Work>(
         };
         let key = path.target().key();
         if accepts(key)? {
-            return Ok(Some(key));
+            return Ok(Ok(Some(key)));
         }
     }
-    Ok(None)
+    Ok(Ok(None))
 }
 
 /// Every chain from `signer` to a supplied anchor, with its members' statuses.

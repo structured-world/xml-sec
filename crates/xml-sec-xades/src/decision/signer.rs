@@ -9,7 +9,7 @@ use crate::basic::ValidationError;
 use crate::{Document, Error};
 use structured_asn1::memory::{Memory, Work};
 use structured_pkix::Certificate;
-use structured_pkix::path::EffectiveKey;
+use structured_pkix::path::{EffectiveKey, Truncation};
 use structured_pkix::temporal::Instant;
 use structured_xades::xml::Access;
 use xml_sec::document::NodeIdentity;
@@ -36,13 +36,22 @@ pub(super) struct Identified<'d> {
     pub(super) key: EffectiveKey<'d>,
 }
 
-/// `certificate` with its key, if that is the one that verified `signature`.
+/// What the search for a signer came to.
+pub(super) struct Search<'d> {
+    pub(super) signer: Option<Identified<'d>>,
+    /// A bound of the policy stopped it at some certificate, which may be the
+    /// signer's although it was passed over.
+    pub(super) truncated: bool,
+}
+
+/// `certificate` with its key, if that is the one that verified `signature`,
+/// or the bound of the policy that kept the key from being found.
 fn verified_with<'d, W: Work>(
     document: &Document<'_, '_, '_, '_, W>,
     signature: NodeIdentity,
     certificate: &'d Certificate<'d>,
     evidence: &Evidence<'d>,
-) -> Result<Option<Identified<'d>>, Error> {
+) -> Result<Result<Option<Identified<'d>>, Truncation>, Error> {
     let session = document.session();
     let verified = |key| {
         session
@@ -56,13 +65,13 @@ fn verified_with<'d, W: Work>(
     };
     let standing = EffectiveKey::standing(certificate.tbs().public_key());
     let key = if verified(standing)? {
-        Some(standing)
+        Ok(Some(standing))
     } else if lacks_parameters(standing) {
         inherited_key(session, certificate, evidence, verified)?
     } else {
-        None
+        Ok(None)
     };
-    Ok(key.map(|key| Identified { certificate, key }))
+    Ok(key.map(|key| key.map(|key| Identified { certificate, key })))
 }
 
 /// The signer of a signature some key verified: the certificate with that key
@@ -82,16 +91,21 @@ pub(super) fn identify<'d, 'a, 'v, 's, 'i, W: Work>(
     candidates: &Candidates<'_, 'd>,
     status: &DsigStatus,
     evidence: &Evidence<'d>,
-) -> Result<Option<Identified<'d>>, ValidationError> {
+) -> Result<Search<'d>, ValidationError> {
     let memory = evidence.memory;
+    let mut search = Search {
+        signer: None,
+        truncated: false,
+    };
     match status {
-        DsigStatus::Invalid(FailureReason::KeyNotFound) => return Ok(None),
+        DsigStatus::Invalid(FailureReason::KeyNotFound) => return Ok(search),
         DsigStatus::Invalid(FailureReason::SignatureMismatch) => {
             let leaf = leaf(candidates.key_info, memory)?;
-            return Ok(leaf.map(|certificate| Identified {
+            search.signer = leaf.map(|certificate| Identified {
                 certificate,
                 key: EffectiveKey::standing(certificate.tbs().public_key()),
-            }));
+            });
+            return Ok(search);
         }
         _ => {}
     }
@@ -104,19 +118,23 @@ pub(super) fn identify<'d, 'a, 'v, 's, 'i, W: Work>(
         (None, None) => [candidates.key_info, candidates.known],
     };
     for certificate in pools.into_iter().flatten().copied() {
-        let Some(identified) = verified_with(document, signature, certificate, evidence)? else {
+        let found = verified_with(document, signature, certificate, evidence)?;
+        search.truncated |= found.is_err();
+        let Ok(Some(identified)) = found else {
             continue;
         };
         let Some(named) = named else {
-            return Ok(Some(identified));
+            search.signer = Some(identified);
+            return Ok(search);
         };
         for index in 0..named.references() {
             if named.names(document, index, identified, memory)? {
-                return Ok(Some(identified));
+                search.signer = Some(identified);
+                return Ok(search);
             }
         }
     }
-    Ok(None)
+    Ok(search)
 }
 
 /// The certificate of `certificates` that issues none of the others.

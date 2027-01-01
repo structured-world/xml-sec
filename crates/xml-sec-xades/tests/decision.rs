@@ -162,10 +162,11 @@ struct Case<'a> {
     resolves_key: bool,
     /// Certificates, CRLs and OCSP responses the caller holds.
     held: [&'a [&'a [u8]]; 3],
-    /// The largest number of paths the policy lets a search find, in a session
-    /// that judges no chain itself; else the default one, in a session that
-    /// does.
+    /// The largest number of paths the policy lets a search find; else the
+    /// default one.
     max_paths: Option<usize>,
+    /// Whether the session itself validates the chain of the key it finds.
+    judges_chains: bool,
 }
 
 /// A resolver that finds no key.
@@ -203,6 +204,7 @@ impl<'a> Case<'a> {
             resolves_key: true,
             held: [&[]; 3],
             max_paths: None,
+            judges_chains: true,
         }
     }
 
@@ -230,9 +232,11 @@ impl<'a> Case<'a> {
             .session_time
             .map(|at| PolicyInstant::new(at, 0).expect("a whole second"));
         policy.key_trust.rsa_keys.minimum_modulus_bits = self.session_rsa_bits;
-        if let Some(paths) = self.max_paths {
+        if !self.judges_chains {
             policy.key_trust.verify_x509_chains = false;
             policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
+        }
+        if let Some(paths) = self.max_paths {
             policy.key_trust.max_x509_candidate_paths = paths;
         }
         policy.uris.references = self.references;
@@ -1246,6 +1250,43 @@ fn over_a_manifest_with(key: &dyn SigningKey, method: &str, certificates: [&[u8]
     signed.expect("the template signs").output
 }
 
+/// A document signed by the key of [`issued::DSA_SIGNER`], with that
+/// certificate and the one of its authority.
+#[cfg(feature = "produce")]
+fn signed_with_inherited_parameters(signer: &[u8], authority: &[u8]) -> String {
+    let key = DsaSigningKey::from_pkcs8_encrypted_pem(issued::DSA_KEY, "secret123");
+    let key = key.expect("the test key");
+    let method = "<ds:SignatureMethod Algorithm=\"http://www.w3.org/2009/xmldsig11#dsa-sha256\"/>";
+    over_a_manifest_with(&key, method, [signer, authority])
+}
+
+#[cfg(feature = "produce")]
+#[test]
+fn a_bound_on_the_search_for_inherited_key_parameters_is_reported() {
+    // The parameters of the signer's key are those of its issuer, and three
+    // anchors have the issuer's name: three prospective chains. Where the
+    // policy lets the search find fewer, the signer is not recognized, its
+    // authority with the same key is taken for it, and that is not final. The
+    // session itself has the one anchor.
+    use issued::{DSA_AUTHORITY, DSA_NAMESAKE, DSA_NAMESAKE_TOO};
+    let signer = issued::der(issued::DSA_SIGNER);
+    let named = [DSA_AUTHORITY, DSA_NAMESAKE, DSA_NAMESAKE_TOO].map(issued::der);
+    let xml = signed_with_inherited_parameters(&signer, &named[0]);
+    let anchors = [0, 1, 2].map(|at| recognized(&named[at]));
+    for (paths, found) in [(2, (true, false)), (3, (false, true))] {
+        let searched = Case {
+            root: &named[0],
+            max_paths: Some(paths),
+            ..Case::new(&xml, &anchors)
+        }
+        .run(|found| {
+            let is_the_signer = found.signer() == Some(signer.as_slice());
+            (found.is_truncated(), is_the_signer)
+        });
+        assert_eq!(searched.expect("the decision completes"), found, "{paths}");
+    }
+}
+
 #[cfg(feature = "produce")]
 #[test]
 fn a_signer_that_inherits_its_key_parameters_is_the_signer() {
@@ -1253,12 +1294,9 @@ fn a_signer_that_inherits_its_key_parameters_is_the_signer() {
     // leave out its parameters, which are then those of its issuer. The key
     // that verified the signature has them, and the constraints judge them. The
     // authority here has the same key, and is not the signer.
-    use issued::{DSA_AUTHORITY, DSA_KEY, DSA_LIST, DSA_SIGNER};
+    use issued::{DSA_AUTHORITY, DSA_LIST, DSA_SIGNER};
     let [authority, signer, list] = [DSA_AUTHORITY, DSA_SIGNER, DSA_LIST].map(issued::der);
-    let key = DsaSigningKey::from_pkcs8_encrypted_pem(DSA_KEY, "secret123");
-    let key = key.expect("the test key");
-    let method = "<ds:SignatureMethod Algorithm=\"http://www.w3.org/2009/xmldsig11#dsa-sha256\"/>";
-    let xml = over_a_manifest_with(&key, method, [&signer, &authority]);
+    let xml = signed_with_inherited_parameters(&signer, &authority);
     let found = Case {
         root: &authority,
         held: [&[], &[&list], &[]],
@@ -1345,6 +1383,7 @@ fn the_policy_bounds_the_paths_a_decision_searches() {
             root: &root,
             held: [&[&new], &[], &[]],
             max_paths: Some(paths),
+            judges_chains: false,
             ..Case::new(&xml, &[recognized(&root)])
         }
         .run(|found| (found.is_truncated(), found.chains().len()));
