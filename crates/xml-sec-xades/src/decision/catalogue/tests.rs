@@ -1,4 +1,4 @@
-use super::{Catalogue, Distinct, Placed, distinct};
+use super::{Catalogue, Distinct, Placed, distinct, position};
 use alloc::sync::Arc;
 use structured_asn1::Parser;
 use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
@@ -88,6 +88,21 @@ fn every_kind_of_object_has_its_own_numbers() {
         covered,
         [(Object(3), first), (Object(5), second), (Object(6), first)]
     );
+}
+
+#[test]
+fn a_search_pays_for_each_certificate_it_compares() {
+    // A document chooses how many certificates of one length a signer is
+    // looked up among. Those of another length are told apart unread.
+    let account = memory(1 << 24);
+    let parser = Parser::der(account.clone());
+    let [issuer, root] = [ISSUER, ROOT].map(|der| Certificate::read(&parser, der, 0).unwrap());
+    assert_ne!(ISSUER.len(), ROOT.len());
+    let find = |work| position(&issuer, [&root, &issuer], &memory(work));
+    let cost = 2 + ISSUER.len();
+    assert_eq!(find(cost - 1), Err(MemoryError::WorkExceeded));
+    assert_eq!(find(cost), Ok(Some(1)));
+    assert_eq!(position(&issuer, [&root], &memory(1)), Ok(None));
 }
 
 #[test]

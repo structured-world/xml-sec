@@ -1,6 +1,7 @@
 //! Every prospective chain of one signer and what the available status
 //! evidence says about its members (EN 319 102-1 V1.4.1 §5.2.6.4).
 
+use super::catalogue::{is_same, position};
 use super::material::{IssuedMaterial, issued_material, readable};
 use crate::Error;
 use crate::fault::is_status_unusable;
@@ -112,18 +113,21 @@ impl<'d> Authorities<'_, 'd> {
         signer: &Certificate<'_>,
         evidence: &Evidence<'d>,
     ) -> Result<Option<Delegation>, Error> {
-        let is_signer = |other: &Certificate<'_>| other.as_bytes() == signer.as_bytes();
         let anchor = self.path.anchor().certificate();
-        let mut members = self.path.members().iter();
-        if anchor.is_some_and(is_signer) || members.any(|member| is_signer(member.certificate())) {
+        let members = self.path.members().iter();
+        let chain = anchor
+            .into_iter()
+            .chain(members.map(|member| member.certificate()));
+        if position(signer, chain, evidence.memory)?.is_some() {
             return Ok(None);
         }
+        let targets = self.others.iter().map(|path| path.target().certificate());
+        let Some(own) = position(signer, targets, evidence.memory)? else {
+            return Ok(None);
+        };
+        let path = &self.others[own];
         // The last member of a path is its target.
-        let own = self.others.iter().find_map(|path| {
-            let (target, above) = path.members().split_last()?;
-            is_signer(target.certificate()).then_some((path, above))
-        });
-        let Some((path, above)) = own else {
+        let Some((_, above)) = path.members().split_last() else {
             return Ok(None);
         };
         let issuer = above.last().map_or(path.anchor().certificate(), |issuer| {
@@ -366,7 +370,7 @@ pub(super) fn path_facts<'d, W: Work>(
         truncated: false,
     };
     let mut chains = memory.vector();
-    if let Some(anchor) = anchor_position(evidence, signer) {
+    if let Some(anchor) = position(signer, evidence.anchors, memory).map_err(Error::from)? {
         // RFC 5280 §6.1.1(d): an anchor is an input, not a path member, so it
         // has no revocation status. A policy that trusts it directly ends
         // the block here (§5.2.6.4 step 1(b)); otherwise this one-member
@@ -412,11 +416,10 @@ pub(super) fn path_facts<'d, W: Work>(
             Err(prospective::Error::Verification(never)) => match never {},
         };
     for candidate in &found {
-        let Some(anchor) = candidate
-            .anchor()
-            .certificate()
-            .and_then(|anchor| anchor_position(evidence, anchor))
-        else {
+        let Some(anchor) = candidate.anchor().certificate() else {
+            continue;
+        };
+        let Some(anchor) = position(anchor, evidence.anchors, memory).map_err(Error::from)? else {
             continue;
         };
         let chain = candidate.certificates();
@@ -428,13 +431,6 @@ pub(super) fn path_facts<'d, W: Work>(
     }
     facts.chains = chains.into_owned();
     Ok(facts)
-}
-
-fn anchor_position(evidence: &Evidence<'_>, certificate: &Certificate<'_>) -> Option<usize> {
-    evidence
-        .anchors
-        .iter()
-        .position(|anchor| anchor.as_bytes() == certificate.as_bytes())
 }
 
 fn chain_facts<'d, W: Work>(
@@ -581,14 +577,8 @@ fn authority_paths<'d, W: Work>(
         .iter()
         .flat_map(|response| response.certificates());
     for responder in carried.chain(evidence.pool.iter().copied()) {
-        let compared = responders.len().checked_add(chain.len());
-        let compared = compared.and_then(|count| u64::try_from(count).ok());
-        memory.charge_work(compared.ok_or(MemoryError::WorkExceeded)?)?;
-        let known = responders
-            .iter()
-            .chain(chain)
-            .any(|other| other.as_bytes() == responder.as_bytes());
-        if !known {
+        let known = responders.iter().chain(chain).copied();
+        if position(responder, known, memory)?.is_none() {
             responders.try_push(responder)?;
         }
     }
@@ -746,9 +736,12 @@ fn responders<'p, 'd>(
     others: &'p [CheckedPath<'d>],
     evidence: &Evidence<'d>,
 ) -> Result<OwnedVec<Responder<'p, 'd>>, Error> {
-    let mut responders = evidence.memory.vector();
+    let memory = evidence.memory;
+    let mut responders = memory.vector();
     for (entry, certificate) in evidence.responders.iter().zip(evidence.configured) {
-        if issuer.is_some_and(|issuer| issuer.as_bytes() == entry.issuer) {
+        if let Some(issuer) = issuer
+            && is_same(issuer.as_bytes(), entry.issuer, memory)?
+        {
             responders.try_push(Responder::Configured {
                 certificate,
                 key: EffectiveKey::standing(certificate.tbs().public_key()),

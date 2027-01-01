@@ -49,6 +49,26 @@ fn compare(one: &[u8], other: &[u8], memory: &Memory) -> Result<Ordering, Memory
     Ok(one.cmp(other))
 }
 
+/// Whether two encodings are equal. Different lengths settle it unread.
+pub(super) fn is_same(one: &[u8], other: &[u8], memory: &Memory) -> Result<bool, MemoryError> {
+    memory.charge_work(1)?;
+    Ok(one.len() == other.len() && compare(one, other, memory)?.is_eq())
+}
+
+/// The first position of `certificate` in `among`.
+pub(super) fn position<'c, 'd: 'c>(
+    certificate: &Certificate<'_>,
+    among: impl IntoIterator<Item = &'c Certificate<'d>>,
+    memory: &Memory,
+) -> Result<Option<usize>, MemoryError> {
+    for (index, other) in among.into_iter().enumerate() {
+        if is_same(other.as_bytes(), certificate.as_bytes(), memory)? {
+            return Ok(Some(index));
+        }
+    }
+    Ok(None)
+}
+
 /// `entries` with equal encodings joined: two objects for one certificate
 /// would let a record cite the copy that no archive timestamp covers.
 pub(super) fn distinct<T: Copy>(

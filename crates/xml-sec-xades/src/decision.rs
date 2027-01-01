@@ -24,7 +24,7 @@ use crate::tokens::END_OF_TIME;
 use crate::{
     AuthorityAccuracy, Document, Error, Requirements as Level, TimestampRole, accuracy, path,
 };
-use catalogue::{Catalogue, Distinct, Placed, distinct};
+use catalogue::{Catalogue, Distinct, Placed, distinct, position};
 use chains::{Evidence, PathFacts, path_facts};
 use long_term::{LongTerm, past};
 use material::{
@@ -898,10 +898,8 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         }
         let mut pool = memory.vector();
         for certificate in certificates.values.iter().copied() {
-            let anchor = anchors
-                .iter()
-                .any(|anchor| anchor.as_bytes() == certificate.as_bytes());
-            if !anchor {
+            let anchor = position(certificate, anchors, memory).map_err(Error::from)?;
+            if anchor.is_none() {
                 pool.try_push(certificate).map_err(Error::from)?;
             }
         }

@@ -1,6 +1,7 @@
 //! Identification of the signing certificate and what the signature signs
 //! about itself (EN 319 102-1 V1.4.1 §5.2.3).
 
+use super::catalogue::is_same;
 use super::material::readable;
 use super::reading::Signed;
 use crate::basic::ValidationError;
@@ -102,7 +103,7 @@ fn leaf<'d>(
     for candidate in certificates.iter().copied() {
         let mut issues = false;
         for other in certificates {
-            if other.as_bytes() == candidate.as_bytes() {
+            if is_same(other.as_bytes(), candidate.as_bytes(), memory)? {
                 continue;
             }
             let subject = candidate.tbs().subject();
