@@ -32,7 +32,7 @@ use xml_sec::xmldsig::{
 use xml_sec::xmldsig::{DsaSigningKey, RsaSigningKey, SignContext, SigningKey};
 use xml_sec_xades::{
     AlgorithmConstraints, ChainDecision, ChainRejection, Conditions, ConfiguredResponder,
-    SignatureDecision, TimestampRole, TokenDecision, TokenIntegrity, TrustedAnchor,
+    SignatureDecision, TimestampRole, TokenDecision, TokenIntegrity, TrustedAnchor, UnreadPart,
     ValidationConstraints, ValidationError, ValidationPolicy, decide,
 };
 
@@ -1948,6 +1948,86 @@ fn a_status_in_a_token_after_an_unreadable_one_is_used() {
         found += 1;
     }
     assert_eq!(found, 2, "a CRL and an OCSP response");
+}
+
+#[test]
+fn every_part_that_does_not_read_has_its_place_and_cause() {
+    // An embedded value, two tokens of one role and two of the values a third
+    // token carries do not read, each in its own way. No one hides another, the
+    // positions are those in the document, and the CRLs that the third token
+    // carries beside its broken values still give the status of the signer.
+    use structured_xades::material::PipelineError;
+    use structured_xades::timestamp::{CarriedCause, TokenPipelineError};
+    let lists = embedded(B_LT, "EncapsulatedCRLValue");
+    // In the order DER gives them: an empty list, one of an INTEGER, the CRLs.
+    let mut choices: Vec<&[u8]> = vec![&[0x30, 0], &[0x30, 3, 2, 1, 5]];
+    choices.extend(slices(&lists));
+    let carried = with_token_revocations(B_T, &choices);
+    // Base64 of no DER, then of an INTEGER, which is no CMS.
+    let broken = ["AAAA", "AgEF"].map(|token| {
+        format!(
+            "<xades:SignatureTimeStamp><ds:CanonicalizationMethod \
+             Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\
+             <xades:EncapsulatedTimeStamp>{token}\
+             </xades:EncapsulatedTimeStamp></xades:SignatureTimeStamp>"
+        )
+    });
+    let values = "<xades:CertificateValues><xades:EncapsulatedX509Certificate>AgEF\
+         </xades:EncapsulatedX509Certificate></xades:CertificateValues>";
+    let open = "<xades:UnsignedSignatureProperties>";
+    let xml = carried.replacen(open, &format!("{open}{values}{}", broken.concat()), 1);
+    assert_ne!(xml, carried);
+    let anchors = [recognized(ROOT)];
+    Case::new(&xml, &anchors)
+        .run(|found| {
+            let parts = found.unread_parts();
+            let tokens: Vec<_> = parts.iter().map(UnreadPart::token).collect();
+            assert_eq!(tokens, [None, Some(0), Some(1), Some(2), Some(2)]);
+            let [value, first, second, third, fourth] = parts else {
+                unreachable!("five parts")
+            };
+            assert!(matches!(
+                value.cause(),
+                ValidationError::Material(error) if matches!(**error, PipelineError::Parse(_))
+            ));
+            let refusal = |part: &UnreadPart| match part.cause() {
+                ValidationError::Tokens(error) => match &**error {
+                    TokenPipelineError::Token { location, cause } => {
+                        assert_eq!(location.node, part.node());
+                        format!("{cause:?}")
+                    }
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            };
+            assert_ne!(refusal(first), refusal(second));
+            for (part, choice) in [(third, 0), (fourth, 1)] {
+                let ValidationError::Carried(error) = part.cause() else {
+                    panic!("{:?}", part.cause());
+                };
+                assert_eq!((error.origin.token, error.origin.choice), (2, choice));
+                assert_eq!(error.location.node, part.node());
+                assert!(matches!(error.cause, CarriedCause::Pkix(_)));
+            }
+            // The two carried values are in one token; the rest are apart.
+            assert_eq!(third.node(), fourth.node());
+            let nodes = [value, first, second, third].map(UnreadPart::node);
+            for (index, node) in nodes.iter().enumerate() {
+                assert!(!nodes[..index].contains(node));
+            }
+            let first_cause = found.unread().expect("the first cause");
+            assert!(std::ptr::eq(first_cause, value.cause()));
+            assert_eq!(found.unread_timestamps(), [TimestampRole::Signature; 2]);
+            let intact: Vec<_> = found
+                .tokens()
+                .iter()
+                .map(TokenDecision::integrity)
+                .collect();
+            assert_eq!(intact, [TokenIntegrity::Intact]);
+            let status = found.signer_status();
+            assert!(matches!(status, Some(Status::NotRevoked { .. })));
+        })
+        .expect("the decision completes");
 }
 
 #[test]

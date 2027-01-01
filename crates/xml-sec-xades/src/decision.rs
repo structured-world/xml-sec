@@ -17,6 +17,7 @@ mod reading;
 mod signer;
 mod stamps;
 mod timestamps;
+mod unread;
 
 use alloc::boxed::Box;
 
@@ -34,7 +35,7 @@ use material::{
     SignatureMaterials, Suite, reference_state, signature_materials, signed_objects, suite_of,
     value_state,
 };
-use reading::{Signed, Sources, Values, declares_signed_properties, leave_out};
+use reading::{Signed, Sources, Values, declares_signed_properties};
 use signer::{Candidates, Identified, Search};
 use stamps::{Stamps, TokenScope};
 use structured_asn1::memory::{Memory, OwnedVec, Work};
@@ -54,6 +55,7 @@ use structured_xades::container::Syntax;
 use structured_xades::counter::Binding;
 use structured_xades::xml::{Access, Xml as _};
 use timestamps::{Timestamps, Tokens};
+use unread::Unread;
 use xml_sec::document::NodeIdentity;
 use xml_sec::xmldsig::{DsigError, DsigStatus, FailureReason, VerifiedSession, VerifyResult};
 
@@ -63,6 +65,7 @@ pub(crate) use chains::refuses_chain;
 use policy::Rules;
 pub use policy::{AlgorithmConstraints, ValidationConstraints, ValidationPolicy};
 pub use stamps::{TokenDecision, TokenFault};
+pub use unread::UnreadPart;
 
 /// A trust anchor and what the caller's trust scheme says about it. Nothing
 /// here is inferred from the document or from another anchor.
@@ -173,7 +176,7 @@ pub struct SignatureDecision<'a> {
     unsupported_timestamps: &'a [NodeIdentity],
     unread_timestamps: &'a [TimestampRole],
     truncated: bool,
-    unread: Option<&'a ValidationError>,
+    unread: &'a [UnreadPart],
 }
 
 impl<'a> SignatureDecision<'a> {
@@ -269,10 +272,11 @@ impl<'a> SignatureDecision<'a> {
     }
 
     /// What each timestamp token that is not among [`Self::tokens`] because it
-    /// does not read stamps, in the order of the format; [`Self::unread`] has
-    /// the first cause. An `XMLTimeStamp` is one of these. A property that does
-    /// not read counts once, whatever its tokens. A timestamp over one of these is judged all the same: its
-    /// input is the document as it is.
+    /// does not read stamps, in the order of the format; [`Self::unread_parts`]
+    /// has the place and the cause of each. An `XMLTimeStamp` is one of these.
+    /// A property that does not read counts once, whatever its tokens. A
+    /// timestamp over one of these is judged all the same: its input is the
+    /// document as it is.
     #[must_use]
     pub fn unread_timestamps(&self) -> &'a [TimestampRole] {
         self.unread_timestamps
@@ -287,12 +291,20 @@ impl<'a> SignatureDecision<'a> {
         self.truncated
     }
 
-    /// Why the qualifying properties, their timestamp tokens or one of the
-    /// values either embeds could not be read, the first cause where several
-    /// could not. The decision rests on everything else.
+    /// Every part that does not read: the qualifying properties, their
+    /// timestamp tokens and the values either embeds, each with its place and
+    /// cause, in the order they were found. For a countersignature they include
+    /// parts of the signatures it countersigns. The decision rests on
+    /// everything else.
+    #[must_use]
+    pub fn unread_parts(&self) -> &'a [UnreadPart] {
+        self.unread
+    }
+
+    /// The cause of the first of [`Self::unread_parts`].
     #[must_use]
     pub fn unread(&self) -> Option<&'a ValidationError> {
-        self.unread
+        self.unread.first().map(UnreadPart::cause)
     }
 }
 
@@ -400,16 +412,16 @@ fn decide_by<W: Work, R>(
     let document = Document::new(session);
     let access = Access::new(&document, document.snapshot(), work);
     let (countersigns, enclosing) = countersigned(&document, &access, signature)?;
-    let mut unread = None;
+    let mut unread = Unread::none(work.memory());
     let signed = match Signed::read(session, &access, signature) {
         Ok(signed) => signed,
         Err(error) => {
-            leave_out(&mut unread, error)?;
+            unread.leave_out(signature, error)?;
             None
         }
     };
-    let unconfirmed =
-        signed.is_none() && (unread.is_some() || declares_signed_properties(&document, signature)?);
+    let unconfirmed = signed.is_none()
+        && (!unread.parts().is_empty() || declares_signed_properties(&document, signature)?);
     let parser = session.certificate_parser();
     let reader = parser.read(&[], 0).map_err(ValidationError::Operation)?;
     let stated = accuracy::read(&parser, conditions.accuracies)?;
@@ -419,11 +431,7 @@ fn decide_by<W: Work, R>(
     let mut sources = memory.vector().into_owned();
     let mut timestamps = Timestamps::none(memory);
     if let Some(signed) = &signed {
-        let (found, cause) = signed.embedded(&document, &access, &reader, memory)?;
-        sources = found;
-        if let Some(cause) = cause {
-            unread.get_or_insert(cause);
-        }
+        signed.embedded(&document, &access, &reader, &mut sources, &mut unread)?;
         timestamps = signed.timestamps(&document, &access, &reader, &mut unread)?;
     }
     if let Some(enclosing) = &enclosing {
@@ -443,7 +451,7 @@ fn decide_by<W: Work, R>(
         values: &values,
         timestamps: &timestamps,
         tokens: &tokens,
-        unread: unread.as_ref(),
+        unread: unread.parts(),
         countersigns,
         enclosing: enclosing.as_ref(),
         parser: &parser,
@@ -531,28 +539,19 @@ fn add_countersigned<'a, 'v, 's, 'i, W: Work>(
     reader: &Reader<'_>,
     mut countersigned: NodeIdentity,
     sources: &mut Sources<'a, 'v, 's, 'i, W>,
-    unread: &mut Option<ValidationError>,
+    unread: &mut Unread,
 ) -> Result<(), ValidationError> {
     let session = document.session();
-    let memory = session.execution().memory();
     loop {
         match Signed::read(session, access, countersigned) {
-            Ok(Some(signed)) => {
-                let (found, cause) = signed.embedded(document, access, reader, memory)?;
-                for material in found {
-                    sources.try_push(material).map_err(Error::from)?;
-                }
-                if let Some(cause) = cause {
-                    unread.get_or_insert(cause);
-                }
-            }
+            Ok(Some(signed)) => signed.embedded(document, access, reader, sources, unread)?,
             Ok(None) => {}
-            Err(error) => leave_out(unread, error)?,
+            Err(error) => unread.leave_out(countersigned, error)?,
         }
         match enclosing_counter(document, access, countersigned) {
             Ok(Some(next)) => countersigned = next.original().parent(),
             Ok(None) => return Ok(()),
-            Err(error) => return leave_out(unread, error),
+            Err(error) => return unread.leave_out(countersigned, error),
         }
     }
 }
@@ -573,8 +572,8 @@ struct Scope<'c, 'a, 'v, 's, 'i, W: Work> {
     timestamps: &'c Timestamps<'c, 'a, 'v, 's, 'i, W>,
     /// The tokens of those timestamps that read.
     tokens: &'c Tokens<'c>,
-    /// The first cause of what does not read.
-    unread: Option<&'c ValidationError>,
+    /// What does not read.
+    unread: &'c [UnreadPart],
     countersigns: Option<bool>,
     enclosing: Option<&'c BindingIn<'a, 'v, 's, 'i, W>>,
     parser: &'c Parser,
