@@ -23,7 +23,7 @@ features = ["produce", "xslt"]
 
 [dependencies]
 xml-sec = { version = "0.12.0", path = "../..", default-features = false, features = ["xmldsig", "c14n", "cms"] }
-structured-xades = { version = "0.37",default-features = false, features = ["alloc"] }
+structured-xades = { version = "0.37.1", default-features = false, features = ["alloc"] }
 structured-asn1 = { version = "0.37",default-features = false, features = ["alloc"] }
 structured-pkix = { version = "0.37",default-features = false, features = ["alloc"] }
 structured-cms = { version = "0.37",default-features = false, features = ["alloc"] }
@@ -45,6 +45,8 @@ default = ["std", "rustcrypto", "xml-backend-xmloxide"]
 # The built-in crypto provider of the core. Without it validation runs only
 # through a provider the caller selects.
 rustcrypto = ["xml-sec/rustcrypto"]
+# ML-DSA and SLH-DSA in that provider, for a policy that lists them.
+experimental-pq = ["xml-sec/experimental-pq"]
 # Signature creation over the XMLDSig signer. Verification-only builds,
 # including alloc and WASM ones, do not take the signing dependencies.
 produce = ["std", "xml-sec/xmldsig-sign", "dep:structured-base64"]

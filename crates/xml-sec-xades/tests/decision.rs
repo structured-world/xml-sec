@@ -64,6 +64,9 @@ const CONTENT_KEY: &str = include_str!("fixtures/content/signer.key");
 #[cfg(feature = "produce")]
 #[path = "support/issued.rs"]
 mod issued;
+#[cfg(feature = "produce")]
+#[path = "decision/methods.rs"]
+mod methods;
 
 /// Unix time `1_800_000_000`, inside every fixture certificate and CRL window.
 const AT: i64 = 1_800_000_000;
@@ -146,6 +149,8 @@ struct Case<'a> {
     session_time: Option<i64>,
     /// The smallest RSA key the session itself admits.
     session_rsa_bits: usize,
+    /// The methods the session itself admits, if not the default ones.
+    session_signatures: Option<&'a [SignatureAlgorithm]>,
     responders: &'a [ConfiguredResponder<'a>],
     now: i64,
     /// The position of the signature in document order.
@@ -193,6 +198,7 @@ impl<'a> Case<'a> {
             is_verified_apart: false,
             session_time: Some(AT),
             session_rsa_bits: 2048,
+            session_signatures: None,
             responders: &[],
             now: AT,
             signature: 0,
@@ -233,6 +239,9 @@ impl<'a> Case<'a> {
             .session_time
             .map(|at| PolicyInstant::new(at, 0).expect("a whole second"));
         policy.key_trust.rsa_keys.minimum_modulus_bits = self.session_rsa_bits;
+        policy.signature_algorithms = self
+            .session_signatures
+            .map(|methods| methods.iter().copied().collect());
         if !self.judges_chains {
             policy.key_trust.verify_x509_chains = false;
             policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
@@ -979,9 +988,9 @@ fn extended_with(names: &[&str]) -> String {
 }
 
 #[test]
-fn a_timestamp_read_without_an_unreadable_one_has_one_state() {
-    // Without the V2 property, whose token is no DER, only the original name
-    // is left. Its token is then checked, so it is not unsupported as well.
+fn an_unreadable_timestamp_still_says_which_names_are_read() {
+    // The signature uses both kinds of names whether the V2 property reads or
+    // not, so the original one stays unsupported when the V2 token is no DER.
     let xml = extended_with(&[
         "xades:SigAndRefsTimeStamp",
         "v141:SigAndRefsTimeStampV2 xmlns:v141=\"http://uri.etsi.org/01903/v1.4.1#\"",
@@ -1009,21 +1018,18 @@ fn a_timestamp_read_without_an_unreadable_one_has_one_state() {
         TimestampRole::Signature,
         TimestampRole::SignatureAndReferences,
     );
-    assert_eq!(
-        found(XadesSyntax::WithHistoricalVocabularies),
-        (vec![signature, references], vec![references], 0)
-    );
-    // Where the policy does not admit the original name it stays unsupported.
-    assert_eq!(
-        found(XadesSyntax::En319132),
-        (vec![signature], vec![references], 1)
-    );
+    for syntax in [
+        XadesSyntax::WithHistoricalVocabularies,
+        XadesSyntax::En319132,
+    ] {
+        assert_eq!(found(syntax), (vec![signature], vec![references], 1));
+    }
 }
 
 #[test]
 fn timestamps_unreadable_in_both_vocabularies_leave_the_readable_one() {
-    // The original name is read only once the V2 property is passed over, so
-    // its own fault shows only then.
+    // Beside a V2 property the original name is not read, so that one is
+    // unsupported whatever its own fault, and the V2 one is unread.
     const ORIGINAL: &str = "xades:SigAndRefsTimeStamp";
     const V2: &str = "v141:SigAndRefsTimeStampV2 xmlns:v141=\"http://uri.etsi.org/01903/v1.4.1#\"";
     let damaged = |xml: &str, name: &str, fault| {
@@ -1065,8 +1071,8 @@ fn timestamps_unreadable_in_both_vocabularies_leave_the_readable_one() {
                 found,
                 Ok((
                     vec![(signature, TokenIntegrity::Intact)],
-                    vec![references; 2],
-                    0
+                    vec![references],
+                    1
                 )),
                 "{original} original, {current} V2"
             );
@@ -1352,6 +1358,12 @@ fn over_a_manifest_by(method: &str, certificates: [&[u8]; 2]) -> String {
 /// The same with a key of its own.
 #[cfg(feature = "produce")]
 fn over_a_manifest_with(key: &dyn SigningKey, method: &str, certificates: [&[u8]; 2]) -> String {
+    over_a_manifest_in(&SignContext::new(key), method, certificates)
+}
+
+/// The same under the policy of `signing`.
+#[cfg(feature = "produce")]
+fn over_a_manifest_in(signing: &SignContext<'_>, method: &str, certificates: [&[u8]; 2]) -> String {
     let certificate = |der: &[u8]| {
         let text = structured_base64::STANDARD.encode(der);
         let text = text.expect("a short certificate");
@@ -1373,8 +1385,16 @@ fn over_a_manifest_with(key: &dyn SigningKey, method: &str, certificates: [&[u8]
         certificate(certificates[0]),
         certificate(certificates[1]),
     );
-    let signed = SignContext::new(key).sign_template(&template);
+    let signed = signing.sign_template(&template);
     signed.expect("the template signs").output
+}
+
+/// The DER of each block of a PEM file, in order.
+#[cfg(feature = "produce")]
+fn pem_blocks(file: &str) -> Vec<Vec<u8>> {
+    let blocks = file.split("-----BEGIN ").skip(1);
+    let bodies = blocks.map(|block| block.split_once('\n').expect("a body").1);
+    bodies.map(issued::der).collect()
 }
 
 /// A document signed by the key of [`issued::DSA_SIGNER`], with that
@@ -1494,6 +1514,35 @@ fn a_superseded_list_does_not_hold_the_decision_to_its_issuer() {
     let alone = rolled_over(&[ROLLOVER_ENDED_LIST], &[ROLLOVER_ENDED]);
     let ended = SubIndication::RevocationOutOfBoundsNoPoe;
     assert_eq!(alone, Decision::Finding(ended));
+}
+
+#[cfg(feature = "produce")]
+#[test]
+fn the_complete_list_of_a_delta_holds_the_decision_to_its_own_issuer() {
+    // RFC 5280 §5.2.4 has one key sign both lists. An authority that renewed
+    // its certificate with that key signed the complete list under the former
+    // certificate and the delta under the next one. EN 319 102-1 V1.4.1
+    // §5.2.6.4 step 8 is about the issuer of each of the data used.
+    let blocks = pem_blocks(include_str!("fixtures/renewal.pem"));
+    let [root, ended, next, lasting, signer, of_root, complete, delta] =
+        [0, 1, 2, 3, 4, 5, 6, 7].map(|at| blocks[at].as_slice());
+    let xml = over_a_manifest_by(RSA_SHA256, [signer, next]);
+    let decided = |former, lists: &[&[u8]]| {
+        Case {
+            root,
+            held: [&[former], lists, &[]],
+            ..Case::new(&xml, &[recognized(root)])
+        }
+        .decision()
+    };
+    let both = [of_root, complete, delta];
+    // The former certificate ended before the decision, or has not.
+    assert_eq!(decided(lasting, &both), Decision::Passed);
+    let out_of_bounds = Decision::Finding(SubIndication::RevocationOutOfBoundsNoPoe);
+    assert_eq!(decided(ended, &both), out_of_bounds);
+    // A delta says nothing without its complete list (RFC 5280 §5.2.4).
+    let missing = Decision::Finding(SubIndication::CertificateChainGeneralFailure);
+    assert_eq!(decided(lasting, &[of_root, delta]), missing);
 }
 
 #[cfg(feature = "produce")]
@@ -1859,6 +1908,98 @@ fn a_status_in_a_token_that_does_not_read_costs_only_itself() {
 }
 
 #[test]
+fn a_status_in_a_token_after_an_unreadable_one_is_used() {
+    // The only status of the signer is in the second token. The first does not
+    // read, so a token is found again by its place among all of them.
+    const OCSP: &[u8] = &[0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x10, 0x02];
+    let anchors = [recognized(ROOT)];
+    let lists = embedded(B_LT, "EncapsulatedCRLValue");
+    let responses: Vec<Vec<u8>> = embedded(B_LT, "EncapsulatedOCSPValue")
+        .iter()
+        .map(|response| der(0xa1, &[OCSP, response].concat()))
+        .collect();
+    let property = "<xades:SignatureTimeStamp";
+    let broken = "<xades:SignatureTimeStamp Id=\"broken\">\
+         <xades:EncapsulatedTimeStamp>AAAA</xades:EncapsulatedTimeStamp>\
+         </xades:SignatureTimeStamp>";
+    let mut found = 0;
+    for evidence in [&lists, &responses] {
+        if evidence.is_empty() {
+            continue;
+        }
+        let carried = with_token_revocations(B_T, &slices(evidence));
+        let beside = carried.replacen(property, &format!("{broken}{property}"), 1);
+        let decide = |xml: &str| {
+            Case::new(xml, &anchors)
+                .run(|found| {
+                    let tokens = found.tokens().iter();
+                    (
+                        tokens.map(TokenDecision::integrity).collect::<Vec<_>>(),
+                        found.signer_status(),
+                        found.unread_timestamps().len(),
+                    )
+                })
+                .expect("the decision completes")
+        };
+        let alone = decide(&carried);
+        assert_eq!(alone.0, [TokenIntegrity::Intact]);
+        assert!(matches!(alone.1, Some(Status::NotRevoked { .. })));
+        assert_eq!(decide(&beside), (alone.0, alone.1, 1));
+        found += 1;
+    }
+    assert_eq!(found, 2, "a CRL and an OCSP response");
+}
+
+#[test]
+fn text_among_the_unsigned_properties_is_no_failure_of_the_signature() {
+    // Nothing signs the unsigned properties, so anyone can add to them. The
+    // embedded values are still evidence; of the timestamps, whose order and
+    // place matter, only the names are known.
+    let anchors = [recognized(ROOT)];
+    let open = "<xades:UnsignedSignatureProperties>";
+    let xml = B_LT.replacen(open, &format!("{open}text"), 1);
+    assert_ne!(xml, B_LT);
+    let found = |xml: &str| {
+        Case::new(xml, &anchors)
+            .run(|found| {
+                let (tokens, unread) = (found.tokens().len(), found.unread_timestamps().len());
+                (found.decision(), tokens, unread, found.unread().is_some())
+            })
+            .expect("the decision completes")
+    };
+    assert_eq!(found(B_LT), (Decision::Passed, 1, 0, false));
+    assert_eq!(found(&xml), (Decision::Passed, 0, 1, true));
+}
+
+#[test]
+fn an_xml_timestamp_is_one_that_does_not_read() {
+    // ETSI TS 101 903 V1.4.2 §7.1.4 leaves the format of an XML token open.
+    let anchors = [recognized(ROOT)];
+    let token = "<xades:EncapsulatedTimeStamp>";
+    let close = "</xades:EncapsulatedTimeStamp>";
+    let start = B_LT.find(token).expect("a token");
+    let end = B_LT.find(close).expect("its end") + close.len();
+    let xml = [
+        &B_LT[..start],
+        "<xades:XMLTimeStamp><Token/></xades:XMLTimeStamp>",
+        &B_LT[end..],
+    ]
+    .concat();
+    let found = Case::new(&xml, &anchors)
+        .run(|found| {
+            (
+                found.decision(),
+                found.tokens().len(),
+                found.unread_timestamps().to_vec(),
+                found.unread().is_some(),
+            )
+        })
+        .expect("the decision completes");
+    let unread = vec![TimestampRole::Signature];
+    assert_eq!(found, (Decision::Passed, 0, unread, true));
+}
+
+#[test]
 fn every_parallel_signature_has_its_own_decision() {
     let anchors = [recognized(ROOT)];
     let signer = |signature| {
@@ -2046,6 +2187,45 @@ fn an_exhausted_budget_is_an_error_not_a_finding() {
 }
 
 #[test]
+fn an_account_too_small_is_an_error_not_an_unread_token() {
+    // What the account cannot hold is no fault of the document: a token it
+    // refuses stops the decision instead of being left out of it, under the
+    // profile that reads a token once and the one that retries it as BER.
+    let anchors = [recognized(ROOT)];
+    let held = |capacity| {
+        Case {
+            budget: (capacity, AMPLE.1),
+            ..Case::new(B_LTA, &anchors)
+        }
+        .attempt(|found| (found.decision(), found.unread().is_some()))
+    };
+    let mut enough = 1;
+    while !matches!(held(enough), Ok(Ok(_))) {
+        enough *= 2;
+    }
+    let steps = 128;
+    let mut stopped = 0;
+    for step in 0..=steps {
+        let capacity = enough * step / steps;
+        match held(capacity) {
+            Err(error) => assert_eq!(
+                account_refusal(&error),
+                Some(MemoryError::LimitExceeded),
+                "{capacity}: {error:?}"
+            ),
+            Ok(Err(error)) => {
+                stopped += 1;
+                let refusal = error.account_refusal();
+                let limit = Some(MemoryError::LimitExceeded);
+                assert_eq!(refusal, limit, "{capacity}: {error:?}");
+            }
+            Ok(Ok(found)) => assert_eq!(found, (Decision::Passed, false), "{capacity}"),
+        }
+    }
+    assert_ne!(stopped, 0);
+}
+
+#[test]
 fn a_failure_with_budget_left_names_no_spent_account() {
     // The caller's anchor does not read: a larger account would not help.
     let anchors = [recognized(b"not a certificate")];
@@ -2160,15 +2340,17 @@ fn the_constraints_admit_the_pss_parameters_a_policy_admits() {
             vec![Hash::Sha256, Hash::Sha384, Hash::Sha512]
         )
     );
-    // A hash without a name in the constraints stands for no other.
-    policy.signature_algorithms = Some(
-        [
-            pss(DigestAlgorithm::Sha3_224, DigestAlgorithm::Sha256),
-            pss(DigestAlgorithm::Sha256, DigestAlgorithm::Sha3_224),
-        ]
-        .into(),
-    );
-    assert_eq!(admitted(&policy), (vec![], vec![Hash::Sha256]));
+    // A hash without a name in the constraints stands for no other. Only a
+    // build of the core with the older algorithms has such a one.
+    let md5 = "http://www.w3.org/2001/04/xmldsig-more#md5";
+    if let Some(md5) = DigestAlgorithm::from_uri(md5) {
+        let methods = [
+            pss(md5, DigestAlgorithm::Sha256),
+            pss(DigestAlgorithm::Sha256, md5),
+        ];
+        policy.signature_algorithms = Some(methods.into());
+        assert_eq!(admitted(&policy), (vec![], vec![Hash::Sha256]));
+    }
     policy.signature_algorithms = Some([].into());
     policy.parameterized_rsa_pss = RsaPssPermission::SecureSupported;
     let (secure, hashes) = admitted(&policy);

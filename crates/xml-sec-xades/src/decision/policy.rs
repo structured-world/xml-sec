@@ -1,7 +1,7 @@
 //! The policy of a decision: that of its session with the constraints the
 //! ETSI process adds.
 
-use super::material::{Suite, hash_of, suite_of};
+use super::material::{Suite, hash_of, post_quantum, suite_of};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::time::Duration;
@@ -9,7 +9,7 @@ use structured_ltv::validation::{
     Constraints, Elements, Family, Hash, HashRule, Requirements, SchemeRule, SuiteRule,
 };
 use xml_sec::policy::{CertificateSignatureAlgorithms, VerificationPolicy};
-use xml_sec::xmldsig::{DigestAlgorithm, RsaPssParameters, SignatureAlgorithm};
+use xml_sec::xmldsig::{DigestAlgorithm, PqAlgorithm, RsaPssParameters, SignatureAlgorithm};
 
 /// What ETSI EN 319 102-1 V1.4.1 lets a policy require beyond which
 /// algorithms, keys and paths are admitted, which the verification policy
@@ -153,11 +153,8 @@ impl<'a> Rules<'a> {
 /// their family and hash. They do not tell apart RSA-PSS methods that differ
 /// in the salt length or the mask; [`decide`](crate::decide) asks the policy
 /// itself about the method. A verification policy names no expiry dates;
-/// nothing here has one.
-///
-/// Not every method a policy can admit is taken over: those with SHA3-224,
-/// `EdDSA` with a context or prehash and the post-quantum ones are not, and a
-/// signature by one fails the constraints.
+/// nothing here has one. A policy that admits Ed448 admits it with a context
+/// and without one, as it does for verification.
 #[derive(Debug, Clone)]
 pub struct AlgorithmConstraints {
     hashes: Vec<HashRule>,
@@ -202,7 +199,10 @@ impl AlgorithmConstraints {
             .chain(listed)
             .chain(permitted)
             .filter(|algorithm| policy.check_signature_algorithm(*algorithm).is_ok())
-            .filter_map(suite_of);
+            .flat_map(|algorithm| {
+                let suites = [false, true].map(|has_context| suite_of(algorithm, has_context));
+                suites.into_iter().flatten()
+            });
         for Suite { family, hash, mask } in admitted {
             // The process has one hash list for every material.
             for hash in hash.into_iter().chain(mask) {
@@ -222,22 +222,30 @@ impl AlgorithmConstraints {
         // Every family keeps its minimum, admitted for signatures or not:
         // certificates are restricted by key size alone, and the suites
         // restrict the signature itself. P-256 is the smallest curve the core
-        // implements; the EdDSA variants have a fixed size.
-        let schemes = [
+        // implements; the EdDSA variants and the post-quantum parameter sets
+        // have a fixed size.
+        let sized = [
             (Family::RsaPkcs1, rsa),
             (Family::RsaPss, rsa),
             (Family::Dsa, dsa),
             (Family::Ecdsa, 256),
-            (Family::Ed25519, 0),
-            (Family::Ed448, 0),
         ];
+        let fixed = [
+            Family::Ed25519,
+            Family::Ed25519Ctx,
+            Family::Ed25519Ph,
+            Family::Ed448,
+            Family::Ed448Ctx,
+            Family::Ed448Ph,
+        ];
+        let fixed = fixed.into_iter().chain(PqAlgorithm::ALL.map(post_quantum));
+        let schemes = sized.into_iter().chain(fixed.map(|family| (family, 0)));
         Self {
             hashes: hashes
                 .into_iter()
                 .map(|hash| HashRule { hash, until: None })
                 .collect(),
             schemes: schemes
-                .into_iter()
                 .map(|(family, min_bits)| SchemeRule {
                     family,
                     min_bits,

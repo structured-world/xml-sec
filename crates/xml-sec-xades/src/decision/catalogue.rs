@@ -50,7 +50,7 @@ fn compare(one: &[u8], other: &[u8], memory: &Memory) -> Result<Ordering, Memory
 }
 
 /// Whether two encodings are equal. Different lengths settle it unread.
-pub(super) fn is_same(one: &[u8], other: &[u8], memory: &Memory) -> Result<bool, MemoryError> {
+pub(crate) fn is_same(one: &[u8], other: &[u8], memory: &Memory) -> Result<bool, MemoryError> {
     memory.charge_work(1)?;
     Ok(one.len() == other.len() && compare(one, other, memory)?.is_eq())
 }

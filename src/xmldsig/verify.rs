@@ -4097,7 +4097,7 @@ fn prepare_verification_signature<'a, C: VerificationCapture>(
         &mut operation.budgets().xpath_parse.borrow_mut(),
         &ctx.policy.resources,
     )?;
-    capture.method(view, signed_info_node, signed_info.signature_method)?;
+    capture.method(view, signed_info_node, &signed_info)?;
     validate_verification_inputs(&signed_info, ctx)?;
     record_signed_info_decisions(
         operation,

@@ -6,15 +6,15 @@ use super::catalogue::Catalogue;
 use super::chains::{Evidence, PathFacts, path_facts};
 use super::long_term::Token;
 use super::material::{imprint_hash, token_finding, token_materials};
-use super::reading::Timestamps;
+use super::timestamps::Timestamps;
 use crate::basic::{TimestampCheckError, ValidationError};
 use crate::fault::is_token_rejected;
-use crate::level::{OwnCheck, Refusal};
+use crate::level::{OwnCheck, Reading, Refusal};
 use crate::tokens::{TimestampRole, TokenIntegrity};
 use crate::{Document, Error};
 use alloc::boxed::Box;
 use core::convert::Infallible;
-use structured_asn1::memory::{Memory, OwnedVec, Work};
+use structured_asn1::memory::{OwnedVec, Work};
 use structured_ltv::material::CoverageError;
 use structured_ltv::timestamp::{Interval, TemporalError};
 use structured_ltv::validation::long_term::{Covered, Decision};
@@ -24,8 +24,9 @@ use structured_ltv::validation::{
 };
 use structured_pkix::Certificate;
 use structured_pkix::temporal::Instant;
+use structured_xades::timestamp::{TokenReading, TokenSource};
 use structured_xades::xml::Access;
-use xml_sec::document::NodeIdentity;
+use xml_sec::document::{DocumentIdentity, NodeIdentity};
 use xml_sec::xmldsig::cms::CmsProvider;
 
 /// What is known about one timestamp token of the signature.
@@ -126,24 +127,12 @@ impl Stamps {
     }
 }
 
-impl Stamps {
-    /// The stamps of a signature none of whose tokens could be read.
-    pub(super) fn none(memory: &Memory) -> Self {
-        Self {
-            decisions: memory.vector().into_owned(),
-            faults: memory.vector().into_owned(),
-            tokens: memory.vector().into_owned(),
-            signature: memory.vector().into_owned(),
-            content: None,
-            truncated: false,
-        }
-    }
-}
-
 /// What checking the tokens of one signature reads.
 pub(super) struct TokenScope<'c, 'd, 'a, 'v, 's, 'i, W: Work> {
     pub(super) access: &'c Access<'c, Document<'a, 'v, 's, 'i, W>, W>,
     pub(super) timestamps: &'c Timestamps<'c, 'a, 'v, 's, 'i, W>,
+    pub(super) tokens: &'c [Reading<'d>],
+    /// The check of each of them.
     pub(super) check: OwnCheck<'d, 'd, 'a, 'v, 's, 'i, W>,
     pub(super) cms: &'c CmsProvider<'c>,
     pub(super) evidence: &'c Evidence<'d>,
@@ -172,11 +161,11 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
     /// Check every token and assess the authority of each sound one.
     pub(super) fn assess(&self) -> Result<Stamps, ValidationError> {
         let memory = self.evidence.memory;
-        let sources = self.check.tokens.sources();
         let (mut decisions, mut tokens) = (memory.vector(), memory.vector());
         let (mut signature, mut faults) = (memory.vector(), memory.vector());
         let (mut content, mut truncated) = (None, false);
-        for (ordinal, source) in sources.iter().enumerate() {
+        for (ordinal, token) in self.tokens.iter().enumerate() {
+            let source = token.entry().source();
             let checked = self.own_checks(ordinal)?;
             let integrity = match &checked {
                 Checked::Failed(integrity) => *integrity,
@@ -216,9 +205,10 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
                         let paths = path_facts(session, sound.signer, self.evidence)
                             .map_err(|error| ValidationError::Status(Box::new(error)))?;
                         truncated |= paths.truncated;
-                        let signer = self.check.tokens.readings()[ordinal].token().signer();
+                        let reading = token.entry().reading();
+                        let signer = reading.token().signer();
                         let admitted = self.evidence.admitted_methods;
-                        let hash = self.imprint(ordinal)?;
+                        let hash = stated_imprint(reading)?;
                         imprint = Some(hash);
                         let materials =
                             token_materials(hash, signer, sound.signer, admitted, memory)?;
@@ -255,7 +245,7 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
                         imprint,
                         current,
                         current_path,
-                        covered: self.covered(ordinal)?,
+                        covered: self.covered(source)?,
                         past,
                     })
                     .map_err(Error::from)?;
@@ -346,25 +336,17 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
         Ok(outcome.map_err(Error::from)?)
     }
 
-    fn imprint(&self, ordinal: usize) -> Result<Hash, ValidationError> {
-        let reading = &self.check.tokens.readings()[ordinal];
-        reading
-            .token()
-            .with_info(reading.reader(), |info, _, _| {
-                Ok::<_, Infallible>(imprint_hash(info))
-            })
-            .map_err(|cause| ValidationError::TokenInfo(Box::new(cause)))
-    }
-
-    /// The objects token `ordinal` proves to have existed. A signature
+    /// The objects the token of `source` proves to have existed. A signature
     /// timestamp covers the signature value. One over the signature and its
     /// references, and an archive timestamp, cover besides it every object
     /// whose element their input takes in (EN 319 132-1 V1.3.1 §5.5.2,
     /// annex A.1.5.1). A content timestamp and one over the references alone
     /// cover no object of the catalogue.
-    fn covered(&self, ordinal: usize) -> Result<OwnedVec<Covered>, ValidationError> {
+    fn covered(
+        &self,
+        source: &TokenSource<NodeIdentity, DocumentIdentity, u64>,
+    ) -> Result<OwnedVec<Covered>, ValidationError> {
         let memory = self.evidence.memory;
-        let source = &self.check.tokens.sources()[ordinal];
         let mut covered = memory.vector();
         if is_content(source.role()) || source.role() == TimestampRole::ReferencesOnly {
             return Ok(covered.into_owned());
@@ -380,13 +362,10 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
         let Some(coverage) = self.timestamps.coverage(document, index, memory)? else {
             return Ok(covered.into_owned());
         };
-        let tokens = self
-            .check
-            .tokens
-            .sources()
-            .iter()
-            .enumerate()
-            .map(|(other, token)| (Catalogue::token(other), token.location().node));
+        let tokens = self.tokens.iter().enumerate().map(|(other, token)| {
+            let node = token.entry().source().location().node;
+            (Catalogue::token(other), node)
+        });
         for (object, node) in tokens.chain(self.catalogue.places()) {
             if coverage
                 .selects(node, self.access)
@@ -399,6 +378,16 @@ impl<'d, W: Work> TokenScope<'_, 'd, '_, '_, '_, '_, W> {
         }
         Ok(covered.into_owned())
     }
+}
+
+/// The hash of the imprint a token states.
+fn stated_imprint(reading: &TokenReading<'_>) -> Result<Hash, ValidationError> {
+    reading
+        .token()
+        .with_info(reading.reader(), |info, _, _| {
+            Ok::<_, Infallible>(imprint_hash(info))
+        })
+        .map_err(|cause| ValidationError::TokenInfo(Box::new(cause)))
 }
 
 fn is_content(role: TimestampRole) -> bool {

@@ -159,6 +159,7 @@ Without the `rustcrypto` feature you pass your own `CryptoProvider`.
 | `std` | yes | the standard library; without it the crate needs `alloc` only |
 | `xades` | yes | the `XAdES` and XML signature format |
 | `rustcrypto` | yes | the built-in cryptographic provider |
+| `experimental-pq` | no | ML-DSA and SLH-DSA signatures in that provider, where the policy lists their parameter set |
 | `xslt` | no | XSLT transforms of signed objects, where the policy admits them |
 
 ## License

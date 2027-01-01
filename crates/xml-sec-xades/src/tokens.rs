@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use core::convert::Infallible;
 
 use crate::basic::{Outcome, ValidationError, enclosing_counter};
-use crate::level::{Inputs, OwnCheck, Refusal, Stamped, incorporated_certificates};
+use crate::level::{Inputs, OwnCheck, Refusal, Stamped, TokenSet, incorporated_certificates};
 use crate::{Document, Error, accuracy, path};
 use structured_pkix::temporal::Instant;
 use structured_xades::container::Syntax;
@@ -165,7 +165,7 @@ pub fn check_tokens<W: structured_asn1::memory::Work, R>(
                             reader: &reader,
                             utc: inputs.utc,
                             reference: Some(END_OF_TIME),
-                            tokens: &tokens,
+                            tokens: TokenSet::Complete(&tokens),
                             operation,
                             supplied: [&supplied, &incorporated],
                             supplied_parent: &supplied_parent,

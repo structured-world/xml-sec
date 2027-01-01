@@ -13,6 +13,8 @@ For verification with `no_std` and `alloc`, disable default features, select
 `xml-backend-xmloxide` or `xml-backend-roxmltree`, and supply a crypto provider
 or enable `rustcrypto`. The `produce` feature requires `std` and adds creation,
 countersigning, timestamp and validation data augmentation, and archive renewal.
+`experimental-pq` adds ML-DSA and SLH-DSA to the built-in provider; a signature
+by one of them validates only under a policy that lists its parameter set.
 
 The same `Document` view answers the ETSI TS 119 612 trusted-list signature
 profile that `structured_xades::trusted_list::profile::check` reads: the

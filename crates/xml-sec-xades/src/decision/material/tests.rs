@@ -4,7 +4,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use structured_asn1::Parser;
-use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
+use structured_asn1::memory::{Memory, MemoryAccount};
 use structured_ltv::validation::{
     Constraints, Elements, Family, Hash, HashRule, Material, Requirements,
 };
@@ -12,18 +12,13 @@ use structured_pkix::Certificate;
 use structured_pkix::algorithm;
 use structured_pkix::path::EffectiveKey;
 use structured_pkix::temporal::Instant;
-use structured_xades::timestamp::TokenProfile;
-use xml_sec::XmlDocument;
 use xml_sec::policy::CertificateSignatureAlgorithms;
 use xml_sec::provider::X509SignatureAlgorithm;
-use xml_sec::xmldsig::{
-    DefaultKeyResolver, DigestAlgorithm, KeyResolverConfig, VerificationRequest, VerifyContext,
-    with_verified_request,
-};
+use xml_sec::xmldsig::{DigestAlgorithm, PqAlgorithm, SignatureAlgorithm};
 
-use super::super::{issued, provable, reading::is_token_readable};
+use super::super::{issued, provable};
 use super::{SignatureMaterials, hash_beside_list, issued_material, method_hashes, octet_bits};
-use crate::Document;
+use super::{suite_of, value_scheme};
 
 /// Signed with `sha256WithRSAEncryption`.
 const PKCS1: &[u8] = include_bytes!("../../../tests/fixtures/levels/root.der");
@@ -118,29 +113,107 @@ const DEFAULT_MASK: [u8; 32] = [
 ];
 
 #[test]
-fn a_token_rests_on_every_hash_its_signer_names() {
-    // RFC 5652 §5.3 names the message's hash in `digestAlgorithm` and again in
-    // the method, and only some methods tie the two. RSA-PSS has one more for
-    // its mask, which is SHA-1 where the parameters leave it out (RFC 4055
-    // §3.1).
+fn a_method_without_a_list_names_every_hash_it_uses() {
+    // The message's hash, and that of an RSA-PSS mask where it is another one.
+    // A post-quantum method is taken from a list alone, as one that is not
+    // known, so the constraints have a hash of it that none admits.
+    use DigestAlgorithm::{Sha1, Sha3_224, Sha256};
+    use X509SignatureAlgorithm as M;
+    let pss = |mgf_digest| M::RsaPss {
+        digest: Sha256,
+        mgf_digest,
+        salt_len: 32,
+    };
+    for (used, hashes) in [
+        (Some(M::RsaPkcs1v15(Sha256)), [Some(Hash::Sha256), None]),
+        (Some(M::Ecdsa(Sha3_224)), [Some(Hash::Sha3_224), None]),
+        (Some(pss(Sha256)), [Some(Hash::Sha256), None]),
+        (Some(pss(Sha1)), [Some(Hash::Sha256), Some(Hash::Sha1)]),
+        (Some(M::Ed25519), [None, None]),
+        (Some(M::Ed448), [None, None]),
+        (
+            Some(M::PostQuantum(PqAlgorithm::MlDsa44)),
+            [Some(Hash::Other), None],
+        ),
+        (None, [Some(Hash::Other), None]),
+    ] {
+        assert_eq!(method_hashes(used), hashes, "{used:?}");
+    }
+}
+
+/// Certificates OpenSSL issued for keys of an `rsaEncryption`, an Ed25519, an
+/// Ed448, an ML-DSA-44, an SLH-DSA-SHA2-128f and an `id-RSASSA-PSS` type.
+const METHODS: &str = include_str!("../../../tests/fixtures/methods.pem");
+
+#[test]
+fn a_method_takes_a_key_of_its_own_type_alone() {
+    // RFC 8032 §5: a context or a prehash is no other key type. RFC 4055 §1.2:
+    // a key marked for RSA-PSS makes no PKCS #1 v1.5 signature. FIPS 204 and
+    // 205: each parameter set has keys of its own.
+    use Family as F;
     let memory = Memory::new(Arc::new(MemoryAccount::new(1 << 20, 1 << 24)));
     let parser = Parser::der(memory.clone());
-    let pss = issued::der(issued::PSS);
-    let [pss, pkcs1] = [&pss, PKCS1].map(|der| Certificate::read(&parser, der, 0).unwrap());
-    let [pss, pkcs1] = [&pss, &pkcs1].map(Certificate::signature_algorithm);
-    let mut reader = parser.read(&DEFAULT_MASK, 0).unwrap();
-    let element = reader.next_element().unwrap().unwrap();
-    let read = algorithm::read_inspection(&reader, &element, "signatureAlgorithm").unwrap();
-    let masked = read.identifier().unwrap();
-    for (method, digest, further) in [
-        (pkcs1, Hash::Sha256, [None, None]),
-        (pkcs1, Hash::Sha512, [Some(Hash::Sha256), None]),
-        (pss, Hash::Sha256, [None, None]),
-        (masked, Hash::Sha256, [None, Some(Hash::Sha1)]),
-    ] {
-        let found = method_hashes(method, digest, &memory).unwrap();
-        assert_eq!(found, further, "{digest:?}");
+    let blocks = METHODS.split("-----BEGIN ");
+    let certificates = blocks.filter_map(|block| block.strip_prefix("CERTIFICATE-----"));
+    let keys: Vec<_> = certificates.map(issued::der).collect();
+    let of_keys: [&[F]; 6] = [
+        &[F::RsaPkcs1, F::RsaPss],
+        &[F::Ed25519, F::Ed25519Ctx, F::Ed25519Ph],
+        &[F::Ed448, F::Ed448Ctx, F::Ed448Ph],
+        &[F::MlDsa44],
+        &[F::SlhDsaSha2_128f],
+        &[F::RsaPss],
+    ];
+    let every: Vec<F> = of_keys.iter().copied().flatten().copied().collect();
+    assert_eq!(keys.len(), of_keys.len());
+    for (der, made) in keys.iter().zip(of_keys) {
+        let certificate = Certificate::read(&parser, der, 0).unwrap();
+        let key = EffectiveKey::standing(certificate.tbs().public_key());
+        for family in every.iter().chain(&[F::Ecdsa, F::Dsa, F::MlDsa65]) {
+            let found = value_scheme(*family, key, &memory).unwrap();
+            let expected = if made.contains(family) {
+                *family
+            } else {
+                F::Other
+            };
+            assert_eq!(found.family, expected, "{family:?} of {made:?}");
+        }
     }
+}
+
+#[test]
+fn a_method_has_the_suite_of_its_name() {
+    // One URI names Ed448 with and without a context, which are two families
+    // (RFC 8032 §5.2). The others with a context are methods of their own.
+    use SignatureAlgorithm as S;
+    for (method, has_context, family, hash) in [
+        (S::Ed25519, false, Family::Ed25519, None),
+        (S::Ed25519Ctx, true, Family::Ed25519Ctx, None),
+        (S::Ed25519Ph, false, Family::Ed25519Ph, None),
+        (S::Ed25519Ph, true, Family::Ed25519Ph, None),
+        (S::Ed448, false, Family::Ed448, None),
+        (S::Ed448, true, Family::Ed448Ctx, None),
+        (S::Ed448Ph, true, Family::Ed448Ph, None),
+        (
+            S::RsaPssSha3_224,
+            false,
+            Family::RsaPss,
+            Some(Hash::Sha3_224),
+        ),
+        (S::EcdsaSha3_224, false, Family::Ecdsa, Some(Hash::Sha3_224)),
+    ] {
+        let suite = suite_of(method, has_context).unwrap();
+        assert_eq!((suite.family, suite.hash), (family, hash), "{method:?}");
+    }
+    // Each parameter set is a family of its own, never the fallback one.
+    let mut sets: Vec<Family> = Vec::new();
+    for set in PqAlgorithm::ALL {
+        let suite = suite_of(S::PostQuantum(set), false).unwrap();
+        assert!(suite.hash.is_none() && suite.family != Family::Other);
+        assert!(!sets.contains(&suite.family), "{set:?}");
+        sets.push(suite.family);
+    }
+    assert!(suite_of(S::HmacSha256, false).is_none());
 }
 
 #[test]
@@ -168,57 +241,6 @@ fn a_listed_method_answers_for_the_hash_it_names_alone() {
         let found = hash_beside_list(used, digest, admitted);
         assert_eq!(found, judged, "{used:?} {digest:?} {admitted:?}");
     }
-}
-
-#[test]
-fn a_token_the_account_cannot_hold_is_not_read_again() {
-    // A profile that takes BER reads a token that is not DER once more. What
-    // the account refused is no such token: the first refusal is the answer,
-    // after the same work as under the profile that never reads twice.
-    let xml = include_str!("../../../tests/fixtures/levels/b-t.xml");
-    let document = XmlDocument::parse(xml).unwrap();
-    let work = Memory::new(Arc::new(MemoryAccount::new(1 << 24, 1 << 30)));
-    let resolver = DefaultKeyResolver::new(KeyResolverConfig::default());
-    let context = VerifyContext::new().key_resolver(&resolver);
-    let request = VerificationRequest::default();
-    with_verified_request(&document, &context, &request, &work, |session| {
-        let view = session.view();
-        let root = view.node_of_identity(view.root()).unwrap();
-        let token = root
-            .descendants()
-            .find(|node| node.tag_name().name() == "EncapsulatedTimeStamp")
-            .unwrap();
-        let token = view.identity_of(token).unwrap();
-        let document = Document::new(&session);
-        let read = |limit, profile| {
-            let memory = Memory::new(Arc::new(MemoryAccount::new(limit, 1 << 24)));
-            let parser = Parser::der(memory.clone());
-            let reader = parser.read(&[], 0).unwrap();
-            let read = is_token_readable(&document, token, &reader, profile);
-            let read = read.map_err(|error| error.account_refusal());
-            (read, memory.work_used())
-        };
-        let mut refused = 0;
-        for limit in (0..1 << 15).step_by(64) {
-            let once = read(limit, TokenProfile::Etsi);
-            let other = read(limit, TokenProfile::Cms);
-            assert_eq!(other.0, once.0, "{limit}");
-            // Hash maps make the work of equal runs differ by a few units,
-            // and decoding the token again takes thousands.
-            assert!(
-                other.1.abs_diff(once.1) < 200,
-                "{limit}: {other:?} {once:?}"
-            );
-            if once.0 == Err(Some(MemoryError::LimitExceeded)) {
-                refused += 1;
-            } else {
-                assert_eq!(once.0, Ok(true), "{limit}");
-            }
-        }
-        assert_ne!(refused, 0);
-        Ok(())
-    })
-    .unwrap();
 }
 
 #[test]
