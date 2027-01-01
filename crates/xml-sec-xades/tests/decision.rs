@@ -1212,6 +1212,10 @@ fn a_claimed_signing_time_keeps_its_calendar_label() {
         ("2026-10-18T22:00:60Z", None),
         ("2026-10-18T22:00:00", None),
         ("10000-01-01T00:00:00Z", Some(instant(253_402_300_800))),
+        // The first and the last second an instant can name, and the next one.
+        ("-292277022658-01-27T08:29:52Z", Some(instant(i64::MIN))),
+        ("292277026596-12-04T15:30:07Z", Some(instant(i64::MAX))),
+        ("292277026596-12-04T15:30:08Z", None),
         ("9223372036854775807-01-01T00:00:00Z", None),
     ] {
         let claimed = Case {

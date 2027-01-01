@@ -371,12 +371,14 @@ fn the_build_of_a_package_that_left_the_graph_is_removed() {
     // A restored dependency cache brings back the test binaries of a package
     // that was renamed or removed. The report then asks for its sources.
     let root = tempfile::tempdir().unwrap();
-    let packages = json!([{ "name": "kept" }, { "name": "kept-too" }]);
+    // The last name only looks like one with the hash of a build.
+    let alike = "alike-0123456789abcdef";
+    let packages = json!([{ "name": "kept" }, { "name": "kept-too" }, { "name": alike }]);
     let metadata = json!({ "packages": packages, "target_directory": root.path() });
     // A target without a build has nothing to remove.
     drop_leftovers(&metadata).unwrap();
     let build = root.path().join("debug/build");
-    for package in ["kept", "kept-too", "kept-sdk"] {
+    for package in ["kept", "kept-too", "kept-sdk", alike] {
         std::fs::create_dir_all(build.join(package).join("0123/out")).unwrap();
     }
     drop_leftovers(&metadata).unwrap();
@@ -385,7 +387,7 @@ fn the_build_of_a_package_that_left_the_graph_is_removed() {
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     left.sort();
-    assert_eq!(left, ["kept", "kept-too"]);
+    assert_eq!(left, [alike, "kept", "kept-too"]);
 
     // Older cargo names a directory for each build of a package instead.
     let hashed = tempfile::tempdir().unwrap();

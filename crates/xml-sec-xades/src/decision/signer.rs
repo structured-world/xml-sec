@@ -232,8 +232,10 @@ fn instant(
     };
     let within = label.instant_at_minutes(offset, execution)?;
     Ok(within.and_then(|within| {
-        let moved = year.div_euclid(400).checked_mul(CYCLE)?;
-        let seconds = within.seconds().checked_add(moved)?;
+        // The first cycle began before 1970, so the cycles alone may be past
+        // the last second where the sum is not.
+        let moved = i128::from(year.div_euclid(400)) * i128::from(CYCLE);
+        let seconds = i64::try_from(moved + i128::from(within.seconds())).ok()?;
         if within.is_leap_second() {
             Instant::leap_after(seconds, nanos)
         } else {

@@ -376,17 +376,13 @@ fn drop_leftovers(metadata: &Value) -> Result<(), String> {
         let entry = entry.map_err(failed)?;
         let directory = entry.file_name();
         let directory = directory.to_string_lossy();
-        let package = match directory.rsplit_once('-') {
-            Some((package, hash))
-                if hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
-            {
-                package
-            }
-            _ => &*directory,
-        };
+        let hashed = directory.rsplit_once('-').filter(|(_, hash)| {
+            hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
         let listed = packages
             .iter()
-            .any(|known| known["name"].as_str() == Some(package));
+            .filter_map(|package| package["name"].as_str())
+            .any(|name| name == directory || hashed.is_some_and(|(package, _)| name == package));
         if !listed && entry.file_type().map_err(failed)?.is_dir() {
             println!("remove the build left by {directory}");
             std::fs::remove_dir_all(entry.path()).map_err(failed)?;
