@@ -2,7 +2,7 @@
 
 use crate::accuracy::{self, AuthorityAccuracy, Stated};
 use crate::level::{RenewalFailure, TimestampFailure, signature_span};
-use crate::path::{self, CounterPathError};
+use crate::path::{self, CounterPathError, DecidedPath};
 use crate::status::{StatusError, StatusFailure};
 use crate::{Document, Error};
 use alloc::{boxed::Box, string::String};
@@ -244,6 +244,10 @@ pub enum ValidationError {
     /// names the profile where it matters.
     #[error("historical XAdES processing failed: {0:?}")]
     Ts101903(Box<crate::ts101903::Ts101903Error>),
+    /// A decision was asked for under another policy than the one its session
+    /// was verified under.
+    #[error("the session was verified under another policy than that of the decision")]
+    OtherPolicy,
 }
 
 /// A timestamp check that could not complete, with its original cause.
@@ -283,7 +287,10 @@ pub fn validate_basic<W: Work, R>(
         signature,
         Requirements::Basic,
         Vocabulary::Baseline,
-        [certificates, &[]],
+        &Supplied {
+            certificates: [certificates, &[]],
+            paths: &[],
+        },
         None,
         |_, report| Ok(Outcome::Assessed(visitor(report))),
     )
@@ -414,6 +421,15 @@ impl Vocabulary {
     }
 }
 
+/// What the caller brings for the paths of the signers.
+#[derive(Clone, Copy)]
+pub(crate) struct Supplied<'s> {
+    /// The trust anchors, then the further certificates.
+    pub(crate) certificates: [&'s [&'s [u8]]; 2],
+    /// Paths of signers whose key verification judged no path for.
+    pub(crate) paths: &'s [DecidedPath<'s>],
+}
+
 /// Run the B-B pipeline for the requested structural level, then `then` over
 /// its assembled report. A completed negative fact stops before `then`.
 pub(crate) fn with_stage<W: Work, R>(
@@ -421,7 +437,7 @@ pub(crate) fn with_stage<W: Work, R>(
     signature: NodeIdentity,
     requirements: Requirements,
     vocabulary: Vocabulary,
-    certificates: [&[&[u8]]; 2],
+    supplied: &Supplied<'_>,
     timing: Option<Timing<'_>>,
     then: impl for<'a> FnOnce(
         &Stage<'a, '_, '_, '_, W>,
@@ -452,10 +468,11 @@ pub(crate) fn with_stage<W: Work, R>(
 
     let parser = session.certificate_parser();
     let x509 = parser.memory();
-    let signers = path::signers(session, signature, &incorporated, x509)?;
-    let decoded = path::key_info_certificates(session, &signers, x509)?;
-    let candidates = path::candidates(&decoded, certificates, x509)?;
-    let selection = path::select(&signers, &candidates, &parser, x509)?;
+    let signers = path::signers_on(session, signature, &incorporated, supplied.paths, x509)?;
+    let decoded = path::key_info_certificates(session, signers.iter().map(|(id, _)| *id), x509)?;
+    let candidates = path::candidates(&decoded, supplied.certificates, x509)?;
+    let anchors = supplied.certificates[0];
+    let selection = path::select(&signers, &candidates, anchors, &parser, x509)?;
     let operation = parser.read(&[], 0).map_err(ValidationError::Operation)?;
     let verified_at = path::verification_time(&signers, signature);
     let stated = accuracy::read(&parser, timing.map_or(&[], |timing| timing.accuracies))?;
@@ -465,7 +482,7 @@ pub(crate) fn with_stage<W: Work, R>(
         &operation,
         &stated,
         timing,
-        verified_at,
+        path::check_time(&signers, signature),
     )?;
     let paths = path::check(session, &selection, (signature, span), x509)?;
     let root = match paths.get(signature, x509) {

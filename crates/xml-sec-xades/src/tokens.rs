@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use core::convert::Infallible;
 
 use crate::basic::{Outcome, ValidationError, enclosing_counter};
-use crate::level::{Inputs, OwnCheck, Refusal, incorporated_certificates};
+use crate::level::{Inputs, OwnCheck, Refusal, Stamped, incorporated_certificates};
 use crate::{Document, Error, accuracy, path};
 use structured_pkix::temporal::Instant;
 use structured_xades::container::Syntax;
@@ -23,7 +23,7 @@ use xml_sec::xmldsig::VerifiedSession;
 /// check refuses a token generated after its reference and cannot place one
 /// with no reference at all; a token's own checks bound no generation time,
 /// which the level's requirements judge.
-const END_OF_TIME: Instant = match Instant::new(253_402_300_799, 0) {
+pub(crate) const END_OF_TIME: Instant = match Instant::new(253_402_300_799, 0) {
     Some(instant) => instant,
     None => panic!("9999-12-31T23:59:59Z is an instant"),
 };
@@ -157,8 +157,10 @@ pub fn check_tokens<W: structured_asn1::memory::Work, R>(
                         let incorporated = crate::level::read_certificates(&parser, &document_der)?;
                         let check = OwnCheck {
                             document: &document,
-                            prepared: &prepared,
-                            stamps: None,
+                            stamped: Stamped::Baseline {
+                                prepared: &prepared,
+                                counters: None,
+                            },
                             stated: &stated,
                             reader: &reader,
                             utc: inputs.utc,

@@ -10,7 +10,6 @@ use structured_xades::container::XADES_111;
 use structured_xades::legacy::timestamp::{HashDataInfo, HashDataTarget, HashDataXml, LegacyXml};
 use structured_xades::reference::{ReplayOutcome, Resolution};
 use structured_xades::xml::Name;
-use xml_sec::c14n::{C14nAlgorithm, C14nMode};
 use xml_sec::document::NodeIdentity;
 use xml_sec::xmldsig::{BareNameTarget, CatalogueError, ReplayError};
 
@@ -64,21 +63,7 @@ impl<W: Work> LegacyXml for Document<'_, '_, '_, '_, W> {
         receiver: &mut impl Receiver,
         work: &Q,
     ) -> Result<(), Error> {
-        self.check(snapshot)?;
-        // TS 101 903 V1.2.2 §7.1.4: without CanonicalizationMethod the input
-        // is canonicalized with the XMLDSig default, Canonical XML 1.0
-        // without comments.
-        self.session
-            .canonicalize_element_as(
-                node,
-                &C14nAlgorithm::new(C14nMode::Inclusive1_0, false),
-                work,
-                &mut |bytes| receiver.write(bytes),
-            )
-            .map_err(|error| match error {
-                ReplayError::Processing(error) => error.into(),
-                ReplayError::Receiver(_) => Error::ReceiverRefused,
-            })
+        self.canonicalize_default(snapshot, node, receiver, work)
     }
 }
 

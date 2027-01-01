@@ -2246,9 +2246,10 @@ pub enum XadesSyntax {
     /// before EN 319 132-1 carry them.
     /// <https://www.etsi.org/deliver/etsi_ts/101900_101999/101903/01.02.02_60/ts_101903v010202p.pdf>
     WithTs101903V122,
-    /// Also the historical vocabularies an operation names explicitly: ETSI
-    /// TS 101 903 V1.1.1 and the TS 103 171 profile of V1.3.2, whose
-    /// `SigningCertificate` EN 319 132-1 replaced (§5.2.2).
+    /// Also the historical vocabularies, whether an operation names one or
+    /// reads whichever the properties use: ETSI TS 101 903 V1.1.1 and the
+    /// TS 103 171 profile of V1.3.2, whose `SigningCertificate` EN 319 132-1
+    /// replaced (§5.2.2).
     WithHistoricalVocabularies,
 }
 

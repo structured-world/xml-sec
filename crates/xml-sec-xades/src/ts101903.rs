@@ -23,8 +23,9 @@ use xml_sec::xmldsig::VerifiedSession;
 pub(crate) fn syntaxes(policy: XadesSyntax) -> Syntaxes {
     match policy {
         XadesSyntax::En319132 => Syntaxes::En319132,
-        // The historical vocabularies are read only where an operation names
-        // one; a document never selects them.
+        // This reader tells two syntaxes apart by their namespaces. The other
+        // historical vocabularies are read where the caller names one, or by
+        // `decide`, which reads whichever the policy admits.
         XadesSyntax::WithTs101903V122 | XadesSyntax::WithHistoricalVocabularies => {
             Syntaxes::WithTs101903V122
         }
@@ -32,7 +33,7 @@ pub(crate) fn syntaxes(policy: XadesSyntax) -> Syntaxes {
 }
 
 /// Whether `policy` admits a signature read in the vocabulary of `profile`.
-fn admits(policy: XadesSyntax, profile: Profile) -> bool {
+pub(crate) fn admits(policy: XadesSyntax, profile: Profile) -> bool {
     match profile {
         Profile::V122 => policy >= XadesSyntax::WithTs101903V122,
         Profile::V111 | Profile::PreEn => policy >= XadesSyntax::WithHistoricalVocabularies,
@@ -225,9 +226,9 @@ fn bes<'d, 'v, 's, 'i, W: Work, R>(
     let parser = session.certificate_parser();
     let x509 = parser.memory();
     let signers = path::signers(session, signature, &[], x509)?;
-    let decoded = path::key_info_certificates(session, &signers, x509)?;
+    let decoded = path::key_info_certificates(session, signers.iter().map(|(id, _)| *id), x509)?;
     let candidates = path::candidates(&decoded, [certificates, &[]], x509)?;
-    let selection = path::select(&signers, &candidates, &parser, x509)?;
+    let selection = path::select(&signers, &candidates, certificates, &parser, x509)?;
     let paths = path::check(session, &selection, (signature, None), x509)?;
     let checked = match paths.get(signature, x509) {
         Ok(checked) => checked,

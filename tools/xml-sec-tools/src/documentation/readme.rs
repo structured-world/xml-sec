@@ -1,7 +1,7 @@
-//! `documentation readme [--write]`: keeps the `xml-sec` dependency
-//! declarations users copy from the documentation on the release line of the
-//! package version in `Cargo.toml`. Release automation raises that version
-//! and runs `--write` on the release branch; CI runs the check.
+//! `documentation readme [--write]`: keeps the dependency declarations users
+//! copy from the documentation on the release line of the package they name.
+//! Release automation raises the versions in `Cargo.toml` and runs `--write` on
+//! the release branch; CI runs the check.
 
 use crate::publish_crate::version;
 use crate::repo::{Failure, Run, Step, System, require, root};
@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 mod tests;
 
-const PACKAGE: &str = "xml-sec";
+/// The packages the documentation tells a user to depend on.
+const PACKAGES: [&str; 2] = ["xml-sec", "structured-signature"];
 
 /// The requirement a user writes for `version`: the minor line below 1.0,
 /// where Cargo treats each minor release as incompatible, the major line
@@ -21,9 +22,7 @@ pub(crate) fn requirement(version: &str) -> Result<String, String> {
     let number = |part: Option<&str>| part.and_then(|part| part.parse::<u64>().ok());
     let mut parts = version.split('.');
     let (Some(major), Some(minor)) = (number(parts.next()), number(parts.next())) else {
-        return Err(format!(
-            "{PACKAGE} version {version} has no numeric major and minor"
-        ));
+        return Err(format!("version {version} has no numeric major and minor"));
     };
     Ok(if major == 0 {
         format!("0.{minor}")
@@ -40,14 +39,15 @@ pub(crate) struct Stale {
     pub(crate) found: String,
 }
 
-/// `text` with every `xml-sec` version requirement set to `wanted`, and the
-/// declarations that differed. Both `xml-sec = "…"` and the table form with
+/// `text` with every version requirement of `package` set to `wanted`, and the
+/// declarations that differed. Both `package = "…"` and the table form with
 /// a `version` key count, in basic or literal strings (TOML 1.0 "String");
 /// path-only declarations and other packages do not.
-pub(crate) fn align(text: &str, wanted: &str) -> (String, Vec<Stale>) {
-    let declaration = Regex::new(
-        r#"^\s*xml-sec\s*=\s*(?:\{[^}\n]*?\bversion\s*=\s*)?(?:"([^"\n]*)"|'([^'\n]*)')"#,
-    )
+pub(crate) fn align(text: &str, package: &str, wanted: &str) -> (String, Vec<Stale>) {
+    let declaration = Regex::new(&format!(
+        r#"^\s*{}\s*=\s*(?:\{{[^}}\n]*?\bversion\s*=\s*)?(?:"([^"\n]*)"|'([^'\n]*)')"#,
+        regex::escape(package)
+    ))
     .expect("the declaration pattern is valid");
     let mut stale = Vec::new();
     let mut aligned = String::with_capacity(text.len());
@@ -72,7 +72,7 @@ pub(crate) fn align(text: &str, wanted: &str) -> (String, Vec<Stale>) {
 }
 
 /// The Markdown a user reads before adding the dependency: the root README,
-/// every guide under `docs`, and each crate's README.
+/// the SDK's, every guide under `docs`, and each crate's README.
 pub(crate) fn documents(base: &Path) -> Result<Vec<PathBuf>, String> {
     fn guides(directory: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
         let entries = std::fs::read_dir(directory)
@@ -89,7 +89,7 @@ pub(crate) fn documents(base: &Path) -> Result<Vec<PathBuf>, String> {
         }
         Ok(())
     }
-    let mut found = vec![base.join("README.md")];
+    let mut found = vec![base.join("README.md"), base.join("sdk/README.md")];
     guides(&base.join("docs"), &mut found)?;
     let crates = base.join("crates");
     let entries =
@@ -107,7 +107,8 @@ pub(crate) fn documents(base: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(found)
 }
 
-fn package_version(run: &mut impl Run) -> Result<String, Failure> {
+/// Each of [`PACKAGES`] with the requirement of its release line.
+fn release_lines(run: &mut impl Run) -> Result<Vec<(&'static str, String)>, Failure> {
     let metadata = Step::new(
         "workspace metadata",
         "cargo",
@@ -117,39 +118,47 @@ fn package_version(run: &mut impl Run) -> Result<String, Failure> {
     require(status)?;
     let metadata: Value =
         serde_json::from_str(&text).map_err(|error| format!("cargo metadata: {error}"))?;
-    Ok(version(&metadata, PACKAGE)
-        .ok_or_else(|| format!("workspace package {PACKAGE} was not found"))?)
+    let mut lines = Vec::with_capacity(PACKAGES.len());
+    for package in PACKAGES {
+        let version = version(&metadata, package)
+            .ok_or_else(|| format!("workspace package {package} was not found"))?;
+        lines.push((package, requirement(&version)?));
+    }
+    Ok(lines)
 }
 
-/// Checks the documents under `base` against `wanted`, or rewrites them
-/// when `write` is set.
-pub(crate) fn execute(base: &Path, wanted: &str, write: bool) -> Result<(), Failure> {
+/// Checks the documents under `base` against the requirement `lines` gives for
+/// each package, or rewrites them when `write` is set.
+pub(crate) fn execute(base: &Path, lines: &[(&str, String)], write: bool) -> Result<(), Failure> {
     let mut report = Vec::new();
     for file in documents(base)? {
-        let text = std::fs::read_to_string(&file)
+        let mut text = std::fs::read_to_string(&file)
             .map_err(|error| format!("{}: {error}", file.display()))?;
-        let (aligned, stale) = align(&text, wanted);
-        if stale.is_empty() {
-            continue;
-        }
         let name = file
             .strip_prefix(base)
             .unwrap_or(&file)
             .display()
             .to_string();
-        if write {
-            std::fs::write(&file, aligned).map_err(|error| format!("{name}: {error}"))?;
-            println!(
-                "{name}: {} {PACKAGE} declaration(s) now require {wanted}",
-                stale.len()
-            );
-        } else {
-            report.extend(stale.iter().map(|stale| {
-                format!(
-                    "{name}:{}: {PACKAGE} {} where the release line is {wanted}",
-                    stale.line, stale.found
-                )
-            }));
+        for (package, wanted) in lines {
+            let (aligned, stale) = align(&text, package, wanted);
+            if stale.is_empty() {
+                continue;
+            }
+            if write {
+                std::fs::write(&file, &aligned).map_err(|error| format!("{name}: {error}"))?;
+                println!(
+                    "{name}: {} {package} declaration(s) now require {wanted}",
+                    stale.len()
+                );
+                text = aligned;
+            } else {
+                report.extend(stale.iter().map(|stale| {
+                    format!(
+                        "{name}:{}: {package} {} where the release line is {wanted}",
+                        stale.line, stale.found
+                    )
+                }));
+            }
         }
     }
     if report.is_empty() {
@@ -164,6 +173,6 @@ pub(crate) fn execute(base: &Path, wanted: &str, write: bool) -> Result<(), Fail
 }
 
 pub(crate) fn run(write: bool) -> Result<(), Failure> {
-    let wanted = requirement(&package_version(&mut System)?)?;
-    execute(&root(), &wanted, write)
+    let lines = release_lines(&mut System)?;
+    execute(&root(), &lines, write)
 }

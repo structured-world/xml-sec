@@ -7,9 +7,9 @@ git_release_enable = false
 git_tag_enable = false
 changelog_update = true
 # release-plz defines `package` only when one package is released and `version`
-# whenever all released packages share one version, which the shared group
-# below guarantees; a joint release is therefore titled by its version alone.
-pr_name = "chore(release): {% if package %}{{ package }} {% endif %}{% if version %}v{{ version }}{% else %}xml-sec, xml-sec-xades and xml-sec-xslt{% endif %}"
+# only when all released packages share one. The release workflow then titles
+# the pull request with the versions of both release lines.
+pr_name = "chore(release): {% if package %}{{ package }} {% endif %}{% if version %}v{{ version }}{% else %}new versions{% endif %}"
 publish = false
 release_always = false
 release_commits = "^(feat|fix|perf|refactor|docs)(\\([^)]+\\))?!?:"
@@ -49,6 +49,16 @@ git_release_enable = true
 git_release_latest = false
 git_tag_enable = true
 git_tag_name = "xml-sec-xslt-v{{ version }}"
+
+[[package]]
+name = "structured-signature"
+# The SDK has its own version line, outside the group: a new line of the core
+# does not have to be a breaking change of the SDK.
+release = true
+git_release_enable = true
+git_release_latest = false
+git_tag_enable = true
+git_tag_name = "structured-signature-v{{ version }}"
 
 # release-plz's default entries, plus what breaks under a breaking one: the
 # first paragraph of its BREAKING CHANGE footer, wrapped lines joined. A squash

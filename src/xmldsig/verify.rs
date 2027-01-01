@@ -737,6 +737,9 @@ pub struct VerifyContext<'a> {
     // Shared with the compiled snapshot it came from; copied only when a
     // builder method customizes it, which also drops the snapshot's identity.
     policy: Arc<crate::policy::VerificationPolicy>,
+    /// What `policy` was before one operation read the host's clock into it.
+    /// Only the context of that operation has one.
+    policy_without_time: Option<Arc<crate::policy::VerificationPolicy>>,
     identity: Option<Arc<crate::policy::PolicyIdentity>>,
     provider: &'a dyn crate::provider::CryptoProvider,
     xml_backend: crate::XmlBackend,
@@ -771,6 +774,7 @@ impl<'a> VerifyContext<'a> {
             key: None,
             key_resolver: None,
             policy: Arc::new(crate::policy::VerificationPolicy::default()),
+            policy_without_time: None,
             identity: None,
             provider: crate::provider::default_provider(),
             xml_backend: crate::XmlBackend::default(),
@@ -1407,6 +1411,15 @@ impl SignatureEvidence {
         &self.result
     }
 
+    /// The individual outcome itself, for a caller that returns its error as
+    /// the cause of its own.
+    ///
+    /// # Errors
+    /// The failure that [`Self::result`] shows.
+    pub fn into_result(self) -> Result<VerifyResult, DsigError> {
+        self.result
+    }
+
     /// What the policy decided while verifying this Signature, whatever the
     /// outcome. A failure the policy caused is its last decision, recorded as
     /// [`crate::policy::PolicyDecision::Rejected`]: the operation went on to
@@ -1598,6 +1611,12 @@ impl<V: core::ops::Deref<Target = [SignatureEvidence]>> VerifyEvidence<V> {
     #[must_use]
     pub fn signatures(&self) -> &[SignatureEvidence] {
         &self.signatures
+    }
+
+    /// The outcomes themselves, in the order of [`Self::signatures`].
+    #[must_use]
+    pub fn into_signatures(self) -> V {
+        self.signatures
     }
 
     /// Whether a nonempty set of signatures and their processed Manifests passed.
@@ -2717,7 +2736,7 @@ pub enum DsigError {
 
     /// `<SignedInfo>` parsing failed.
     #[error("failed to parse SignedInfo: {0}")]
-    ParseSignedInfo(super::parse::ParseError),
+    ParseSignedInfo(#[source] super::parse::ParseError),
 
     /// `<KeyInfo>` parsing failed.
     #[error("failed to parse KeyInfo: {0}")]
@@ -2733,7 +2752,7 @@ pub enum DsigError {
 
     /// Reference processing failed.
     #[error("reference processing failed: {0}")]
-    Reference(ReferenceProcessingError),
+    Reference(#[source] ReferenceProcessingError),
 
     /// `SignedInfo` canonicalization failed.
     #[error("SignedInfo canonicalization failed: {0}")]
@@ -3295,6 +3314,7 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
                 // Without a host clock this stays `None`; key resolution then
                 // reports the missing verification time. The clock reading
                 // enforces the snapshot as published, so its identity stays.
+                captured.policy_without_time = Some(Arc::clone(&ctx.policy));
                 Arc::make_mut(&mut captured.policy)
                     .key_trust
                     .verification_time = crate::policy::clock::host_now();

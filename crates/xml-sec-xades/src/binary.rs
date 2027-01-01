@@ -6,7 +6,7 @@ use crate::signature::{MD5, any_uri};
 use crate::{Document, Error, Snapshot};
 use structured_asn1::digest::{Digest, Resolution};
 use structured_asn1::memory::{OwnedVec, Work};
-use structured_asn1::{Parser, Reader};
+use structured_asn1::{Encoding, Parser, Reader};
 use structured_xades::binary::{BinaryXml, Decoded, OwnedBinaryXml, OwnedDecoded};
 use structured_xades::certificate::DigestProvider;
 use structured_xades::hashes::HashClass;
@@ -16,6 +16,14 @@ use xml_sec::document::NodeIdentity;
 pub use xml_sec::xmldsig::DigestOutput;
 use xml_sec::xmldsig::extension;
 use xml_sec::xmldsig::{DigestAlgorithm, DigestMethodResolution, SessionDigest, constant_time_eq};
+
+/// The producing session of a freshly decoded source: the limits of
+/// `operation`, which come from the policy, over the operation's account.
+/// Sharing the account clones only its handle.
+fn source_parser(operation: &Reader<'_>) -> Parser {
+    let limits = operation.parser().limits();
+    Parser::new(Encoding::Der, limits, operation.memory().clone())
+}
 
 impl<W: Work> BinaryXml for Document<'_, '_, '_, '_, W> {
     fn with_octets<R, C, Q: Work>(
@@ -48,9 +56,7 @@ impl<W: Work> BinaryXml for Document<'_, '_, '_, '_, W> {
             node,
             &execution,
             |bytes| {
-                // A freshly decoded source has its own producing session on the
-                // operation's account; sharing the account clones only its handle.
-                let parser = Parser::der(operation.memory().clone());
+                let parser = source_parser(operation);
                 visitor(Decoded {
                     parser: &parser,
                     bytes,
@@ -85,10 +91,8 @@ impl<W: Work> OwnedBinaryXml for Document<'_, '_, '_, '_, W> {
     ) -> Result<OwnedDecoded, Error> {
         self.check(snapshot)?;
         let bytes = extension::base64_owned(self.session.view(), node, &operation.execution())?;
-        // A fresh decoded source, as in `with_binary`: its producing session
-        // spends the operation's account.
         Ok(OwnedDecoded {
-            parser: Parser::der(operation.memory().clone()),
+            parser: source_parser(operation),
             bytes,
             base: 0,
             depth: 0,

@@ -6,6 +6,7 @@ use super::{
 };
 use crate::xmldsig::uri::BareNameNode;
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 
 /// Outcome of resolving a same-document bare-name URI (`#id`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +138,31 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         })
     }
 
+    /// Give `visit` the ID that a same-document `uri` names an element by: a
+    /// bare name, or `#xpointer(id('name'))`, unescaped and read under this
+    /// operation's ID semantics as its references were. `None` for a URI of
+    /// another form. Whether an element has the ID is not looked up.
+    /// <https://www.w3.org/TR/2003/REC-xptr-framework-20030325/#escaping>
+    ///
+    /// # Errors
+    /// Returns an error for exhausted query work or storage.
+    pub fn with_same_document_id_in<Q: Work, R>(
+        &self,
+        uri: &str,
+        work: &Q,
+        visit: impl FnOnce(Option<&str>) -> R,
+    ) -> Result<R, DsigError> {
+        work.charge_work(1)?;
+        self.resolver
+            .with_same_document_id_in(
+                uri,
+                Some(self.budgets.transforms.node_set_materialization()),
+                &crate::c14n::scratch::Accounted(work),
+                visit,
+            )
+            .map_err(|error| DsigError::Reference(ReferenceProcessingError::UriDereference(error)))
+    }
+
     /// Interpret an original `DigestMethod` element. A recognized algorithm
     /// that the operation policy forbids is a policy error, not `Unsupported`.
     ///
@@ -243,6 +269,20 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         super::super::super::pkix::path_bounds(self.context.policy.key_trust.max_x509_chain_depth)
     }
 
+    /// The bounds of a search for the paths to a certificate: those of
+    /// [`Self::certificate_path_bounds`], and as many paths as the key-trust
+    /// policy admits (`max_x509_candidate_paths`).
+    pub fn certificate_path_search_bounds(&self) -> structured_pkix::path::Bounds {
+        let path = self.certificate_path_bounds();
+        structured_pkix::path::Bounds {
+            depth: path.depth,
+            work: path.work,
+            policies: path.policies,
+            paths: self.context.policy.key_trust.max_x509_candidate_paths,
+            ..structured_pkix::path::Bounds::default()
+        }
+    }
+
     /// How this operation's key-trust policy took a signer that is itself a
     /// trust anchor (EN 319 102-1 V1.4.1 §5.2.6.4 step 1).
     pub fn trust_anchor_signer(&self) -> crate::policy::TrustAnchorSigner {
@@ -254,6 +294,16 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
     /// verification applied to its own paths.
     pub fn certificate_path_validity(&self) -> structured_pkix::path::ValidityPolicy {
         super::super::super::pkix::path_validity(self.context.policy.key_trust.validity_model)
+    }
+
+    /// Whether this operation runs under the very snapshot `policy`, given to
+    /// [`VerifyContext::shared_policy`](crate::xmldsig::VerifyContext::shared_policy).
+    /// An equal policy is another one. A snapshot without a validation time is
+    /// still that snapshot where the operation took the time from the host's
+    /// clock.
+    pub fn is_under(&self, policy: &Arc<crate::policy::VerificationPolicy>) -> bool {
+        let supplied = self.context.policy_without_time.as_ref();
+        Arc::ptr_eq(supplied.unwrap_or(&self.context.policy), policy)
     }
 
     /// The `XAdES` syntaxes this operation's policy reads.

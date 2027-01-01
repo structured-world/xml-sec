@@ -33,7 +33,7 @@ pub enum ScalarError {
     NotElement,
     /// Current shared execution refused the work before it was performed.
     #[error("XML scalar resource failure: {0}")]
-    Resource(MemoryError),
+    Resource(#[source] MemoryError),
 }
 
 pub(super) fn charge_bytes<W: Work>(work: &W, bytes: usize) -> Result<(), ScalarError> {

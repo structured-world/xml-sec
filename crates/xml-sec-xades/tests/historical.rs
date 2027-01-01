@@ -8,6 +8,8 @@
 mod asn1_policy;
 #[path = "support/content.rs"]
 mod content;
+#[path = "historical/decision.rs"]
+mod decision;
 
 use content::{CRLS, Fixture, account};
 use structured_pkix::algorithm::digest::Algorithm;

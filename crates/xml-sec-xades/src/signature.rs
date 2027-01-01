@@ -1,6 +1,6 @@
 //! Verified `XMLDSig` evidence projected onto the structured-xades contracts.
 
-use crate::{Document, Error, Snapshot};
+use crate::{Document, Error, Snapshot, path};
 use structured_asn1::memory::Work;
 use structured_cms::stream::Receiver;
 use structured_pkix::Certificate;
@@ -16,6 +16,7 @@ use structured_xades::reference::{
 };
 use structured_xades::timestamp::TimestampXml;
 use structured_xades::xml::Name;
+use xml_sec::c14n::{C14nAlgorithm, C14nMode};
 use xml_sec::document::NodeIdentity;
 use xml_sec::provider;
 use xml_sec::xmldsig::extension::{self, BooleanAttribute};
@@ -116,7 +117,7 @@ impl<W: Work> Document<'_, '_, '_, '_, W> {
         for entry in self.session.evidence().signatures() {
             execution.charge_work(1)?;
             if entry.identity() == signature {
-                return Ok(entry.result().as_ref().ok());
+                return path::outcome(entry);
             }
         }
         Err(Error::UnknownSignature)
@@ -344,6 +345,58 @@ impl<W: Work> TimestampXml for Document<'_, '_, '_, '_, W> {
         self.check(snapshot)?;
         self.session
             .canonicalize_element(node, method, execution, &mut |bytes| receiver.write(bytes))
+            .map_err(|error| match error {
+                ReplayError::Processing(error) => error.into(),
+                ReplayError::Receiver(_) => Error::ReceiverRefused,
+            })
+    }
+
+    fn canonicalize_timestamp_default<Q: Work>(
+        &self,
+        snapshot: Snapshot,
+        node: NodeIdentity,
+        receiver: &mut impl Receiver,
+        execution: &Q,
+    ) -> Result<Option<()>, Error> {
+        self.canonicalize_default(snapshot, node, receiver, execution)
+            .map(Some)
+    }
+
+    fn replay_timestamp_default<Q: Work>(
+        &self,
+        snapshot: Snapshot,
+        signature: NodeIdentity,
+        reference: NodeIdentity,
+        receiver: &mut impl Receiver,
+        execution: &Q,
+    ) -> Result<Option<ReplayOutcome<Error>>, Error> {
+        // XMLDSig 1.1 §4.4.3.2 ends a reference whose output is a node-set
+        // with the same default, so its own digest input is what is stamped.
+        let mode = Replay::ReferenceOutput;
+        self.replay_reference(snapshot, signature, reference, mode, receiver, execution)
+            .map(Some)
+    }
+}
+
+impl<W: Work> Document<'_, '_, '_, '_, W> {
+    /// Stream `node` in the `XMLDSig` default canonical form, Canonical XML
+    /// 1.0 without comments, for a historical timestamp that names no method
+    /// (ETSI TS 101 903 V1.2.2 §7.1.4, V1.4.2 §7.1.4.2).
+    pub(crate) fn canonicalize_default<Q: Work>(
+        &self,
+        snapshot: Snapshot,
+        node: NodeIdentity,
+        receiver: &mut impl Receiver,
+        execution: &Q,
+    ) -> Result<(), Error> {
+        self.check(snapshot)?;
+        self.session
+            .canonicalize_element_as(
+                node,
+                &C14nAlgorithm::new(C14nMode::Inclusive1_0, false),
+                execution,
+                &mut |bytes| receiver.write(bytes),
+            )
             .map_err(|error| match error {
                 ReplayError::Processing(error) => error.into(),
                 ReplayError::Receiver(_) => Error::ReceiverRefused,

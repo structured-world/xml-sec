@@ -4,8 +4,9 @@ use alloc::{boxed::Box, format};
 use core::convert::Infallible;
 
 use crate::accuracy::{self, AuthorityAccuracy, Stated};
-use crate::basic::{Stage, Timing, ValidationError, Vocabulary, with_stage};
-use crate::path::{self, Authorities, PathFailure};
+use crate::basic::{Stage, Supplied, Timing, ValidationError, Vocabulary, with_stage};
+use crate::fault::{self, Fault};
+use crate::path::{self, Authorities, DecidedPath, PathFailure};
 use crate::status::{self, StatusError};
 use crate::{Document, Error, Outcome, Report};
 use structured_asn1::memory::{Execution, Memory, OwnedVec, Work};
@@ -53,6 +54,7 @@ use structured_xades::timestamp::{
 };
 use structured_xades::unsigned::Requirements;
 use structured_xades::xml::{Access, Xml};
+use structured_xades::{binding, extended, legacy};
 use xml_sec::document::{DocumentIdentity, NodeIdentity};
 use xml_sec::policy::TimestampTokenEncoding;
 use xml_sec::xmldsig::cms::CmsProvider;
@@ -252,11 +254,51 @@ pub fn validate<W: Work, R>(
     )
 }
 
+/// [`validate`] over a session that verified each signature with a carried
+/// key and judged no certificate path: `paths` are the ones
+/// [`decide`](crate::decide) accepted, so the signature is not verified again
+/// to learn its level.
+///
+/// Every path is checked here as verification's own would be. It has to end
+/// at one of [`Inputs::anchors`] and to belong to the key that verified its
+/// signature; any other leaves the signature without a path
+/// ([`Outcome::Path`]). A path verification validated itself is preferred.
+///
+/// # Errors
+/// Returns the original cause of the stage that could not complete.
+pub fn validate_on_decided_paths<W: Work, R>(
+    session: &VerifiedSession<'_, '_, '_, W>,
+    signature: N,
+    inputs: &Inputs<'_>,
+    paths: &[DecidedPath<'_>],
+    visitor: impl for<'a> FnOnce(&Level<'a>) -> R,
+) -> Result<Outcome<R>, ValidationError> {
+    validate_along(
+        session,
+        signature,
+        inputs,
+        paths,
+        Vocabulary::Baseline,
+        Baseline(visitor),
+    )
+}
+
 /// [`validate`] for any [`Visit`]or.
 pub(crate) fn validate_with<W: Work, V: Visit<W>>(
     session: &VerifiedSession<'_, '_, '_, W>,
     signature: N,
     inputs: &Inputs<'_>,
+    vocabulary: Vocabulary,
+    visitor: V,
+) -> Result<Outcome<V::Output>, ValidationError> {
+    validate_along(session, signature, inputs, &[], vocabulary, visitor)
+}
+
+fn validate_along<W: Work, V: Visit<W>>(
+    session: &VerifiedSession<'_, '_, '_, W>,
+    signature: N,
+    inputs: &Inputs<'_>,
+    paths: &[DecidedPath<'_>],
     vocabulary: Vocabulary,
     visitor: V,
 ) -> Result<Outcome<V::Output>, ValidationError> {
@@ -276,7 +318,10 @@ pub(crate) fn validate_with<W: Work, V: Visit<W>>(
         vocabulary,
         // Verification's own path may end at any of them or pass through any of
         // them; only `anchors` end the paths this validation builds itself.
-        [inputs.anchors, inputs.certificates],
+        &Supplied {
+            certificates: [inputs.anchors, inputs.certificates],
+            paths,
+        },
         timing,
         |stage, basic| {
             if requirements == Requirements::Basic {
@@ -401,12 +446,17 @@ fn token_signer<'p, 't>(
     let named = reading.token().signer().sid();
     let carried = reading.token().message().certificates();
     // RFC 5652 §5.1: a token may omit the signer's certificate, which the
-    // document's own validation data then supplies.
-    for (certificates, parent) in [
+    // document's own validation data, or another token, then supplies.
+    let others = tokens.readings().iter().map(|other| {
+        let certificates = other.token().message().certificates();
+        (certificates, other.reader())
+    });
+    let own = [
         (carried, reading.reader()),
         (supplied, supplied_parent),
         (incorporated, supplied_parent),
-    ] {
+    ];
+    for (certificates, parent) in own.into_iter().chain(others) {
         for certificate in certificates {
             if matches!(
                 matches_certificate_in(named, certificate, parent)
@@ -420,8 +470,9 @@ fn token_signer<'p, 't>(
     Ok(None)
 }
 
-/// The document's certificates as DER. Each value was read in a session of its
-/// own, so a check that needs a shared parent reads these bytes again.
+/// The document's certificates as DER, those its OCSP responses carry
+/// included. Each value was read in a session of its own, so a check that needs
+/// a shared parent reads these bytes again.
 pub(crate) fn incorporated_certificates<'p>(
     view: &Material<'p>,
     memory: &Memory,
@@ -429,6 +480,11 @@ pub(crate) fn incorporated_certificates<'p>(
     let mut certificates = memory.vector();
     for value in view.values() {
         if let Value::Certificate(certificate) = &value.value {
+            certificates.try_push(certificate.as_bytes())?;
+        }
+    }
+    for basic in view.basic_responses() {
+        for certificate in basic.response().certificates() {
             certificates.try_push(certificate.as_bytes())?;
         }
     }
@@ -487,8 +543,10 @@ fn token_check<'p, 't, W: Work>(
 ) -> Result<Result<TokenActor<'p, 't>, TimestampFailure>, ValidationError> {
     OwnCheck {
         document: stage.document,
-        prepared: stage.prepared,
-        stamps: Some(pools.stamps),
+        stamped: Stamped::Baseline {
+            prepared: stage.prepared,
+            counters: Some(pools.stamps),
+        },
         stated: stage.stated,
         reader: stage.operation,
         utc: inputs.utc,
@@ -503,15 +561,39 @@ fn token_check<'p, 't, W: Work>(
     .token(cms, ordinal)
 }
 
+/// The timestamp properties whose tokens a pool holds, in the vocabulary the
+/// signature was read in.
+pub(crate) enum Stamped<'p, X: Xml> {
+    /// EN 319 132-1 properties.
+    Baseline {
+        prepared: &'p Prepared<X>,
+        /// The countersignatures' timestamp properties, for a pool that holds
+        /// their tokens.
+        counters: Option<&'p Stamps>,
+    },
+    /// EN 319 132-1 properties read without the rules of a baseline profile.
+    Extended {
+        bound: &'p binding::Selected<X>,
+        properties: &'p extended::Properties<X>,
+    },
+    /// The properties of a historical vocabulary.
+    Historical(&'p legacy::Inventory<'p, X>),
+}
+
+impl<X: Xml> Clone for Stamped<'_, X> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<X: Xml> Copy for Stamped<'_, X> {}
+
 /// What checking one timestamp token on its own reads: the signature's
-/// prepared properties, the frozen token pool and the certificates its
+/// timestamp properties, the frozen token pool and the certificates its
 /// signer may be among.
 pub(crate) struct OwnCheck<'p, 't, 'a, 'v, 's, 'i, W: Work> {
     pub(crate) document: &'p Document<'a, 'v, 's, 'i, W>,
-    pub(crate) prepared: &'p Prepared<Document<'a, 'v, 's, 'i, W>>,
-    /// The countersignatures' timestamp properties, for a pool that holds
-    /// their tokens.
-    pub(crate) stamps: Option<&'p Stamps>,
+    pub(crate) stamped: Stamped<'p, Document<'a, 'v, 's, 'i, W>>,
     pub(crate) stated: &'p [Stated<'p>],
     pub(crate) reader: &'p Reader<'p>,
     pub(crate) utc: &'t LeapTable<'t>,
@@ -587,7 +669,6 @@ impl<'p, 't, W: Work> OwnCheck<'p, 't, '_, '_, '_, '_, W> {
         ordinal: usize,
     ) -> Result<Result<TokenActor<'p, 't>, Refusal>, ValidationError> {
         let tokens = self.tokens;
-        let roots = self.prepared.timestamps();
         let source = &tokens.sources()[ordinal];
         let Some((certificate, parent)) =
             token_signer(tokens, ordinal, self.supplied, self.supplied_parent)?
@@ -615,20 +696,42 @@ impl<'p, 't, W: Work> OwnCheck<'p, 't, '_, '_, '_, '_, W> {
         // The pool's entry carries the token in the encoding its profile
         // accepted, so neither branch re-reads it in another encoding.
         let entry = tokens.entry(ordinal).expect("ordinal within the pool");
-        let (cause, actor) = if let Some(stamp) = roots.get(source.stamp_index()) {
-            check.check_actor_from(
-                self.prepared.bound(),
-                stamp,
+        let (cause, actor) = match self.stamped {
+            Stamped::Baseline { prepared, counters } => {
+                let roots = prepared.timestamps();
+                if let Some(stamp) = roots.get(source.stamp_index()) {
+                    check.check_actor_from(
+                        prepared.bound(),
+                        stamp,
+                        entry,
+                        self.operation,
+                        unrecognized(),
+                        refusal,
+                    )
+                } else if let Some(stamps) = counters {
+                    let counter = &stamps.entries()[source.stamp_index() - roots.len()];
+                    check.check_counter_from(
+                        counter,
+                        entry,
+                        self.operation,
+                        unrecognized(),
+                        refusal,
+                    )
+                } else {
+                    unreachable!("a pool without countersignature properties holds root tokens")
+                }
+            }
+            Stamped::Extended { bound, properties } => check.check_actor_from(
+                bound,
+                &properties.timestamps()[source.stamp_index()],
                 entry,
                 self.operation,
                 unrecognized(),
                 refusal,
-            )
-        } else if let Some(stamps) = self.stamps {
-            let counter = &stamps.entries()[source.stamp_index() - roots.len()];
-            check.check_counter_from(counter, entry, self.operation, unrecognized(), refusal)
-        } else {
-            unreachable!("a pool without countersignature properties holds only root tokens")
+            ),
+            Stamped::Historical(inventory) => {
+                inventory.check_actor_from(&check, entry, self.operation, unrecognized(), refusal)
+            }
         }
         .map_err(|error| ValidationError::Timestamp(Box::new(error)))?;
         Ok(actor.ok_or(cause))
@@ -820,7 +923,7 @@ struct Chain<'c, 'a, 'v, 's, 'i, 't, W: Work> {
 }
 
 /// The status sources the caller supplied, parsed once.
-struct External<'s> {
+pub(crate) struct External<'s> {
     crls: OwnedVec<CertificateList<'s>>,
     responses: OwnedVec<BasicResponse<'s>>,
     /// The whole `OCSPResponse` of each of `responses`, at the same position.
@@ -829,7 +932,15 @@ struct External<'s> {
 }
 
 impl<'s> External<'s> {
-    fn read(
+    pub(crate) fn crls(&self) -> &[CertificateList<'s>] {
+        &self.crls
+    }
+
+    pub(crate) fn responses(&self) -> &[BasicResponse<'s>] {
+        &self.responses
+    }
+
+    pub(crate) fn read(
         parser: &'s Parser,
         inputs: &Inputs<'s>,
         query: &Reader<'s>,
@@ -1023,8 +1134,15 @@ struct Assessed<'a, W: Work> {
     nodes: &'a [AuthorityNode<'a, 'a, 'a>],
 }
 
-fn placement_error(error: impl core::fmt::Debug) -> ValidationError {
-    ValidationError::Placement(format!("{error:?}"))
+/// `error` of a material check, as what `fault` says of it. A spent account
+/// keeps its own cause.
+fn placement_error<E: core::fmt::Debug>(
+    fault: impl FnOnce(&E) -> Fault,
+) -> impl FnOnce(E) -> ValidationError {
+    |error| match fault(&error).refusal() {
+        Some(cause) => Error::Resource(cause).into(),
+        None => ValidationError::Placement(format!("{error:?}")),
+    }
 }
 
 /// The B-LT reports, and the B-LTA census when the request asks for it.
@@ -1047,7 +1165,7 @@ fn material_level<W: Work, V: Visit<W>>(
         facts.index,
         access,
     )
-    .map_err(placement_error)?;
+    .map_err(placement_error(fault::participants))?;
     #[cfg(feature = "produce")]
     let visitor = match visitor.census(&Census {
         chain,
@@ -1067,7 +1185,7 @@ fn material_level<W: Work, V: Visit<W>>(
         &NoFormats,
         access,
     )
-    .map_err(placement_error)?;
+    .map_err(placement_error(fault::credentials))?;
     let long_term = composed::long_term(chain.timed, &x509, &format, access)
         .map_err(ValidationError::Participants)?;
     if chain.inputs.requirements == Requirements::LongTerm {
@@ -1282,7 +1400,7 @@ fn archival<W: Work, V: Visit<W>>(
             *evidence,
             access,
         )
-        .map_err(placement_error)?;
+        .map_err(placement_error(fault::archived))?;
         x509.try_push(material).map_err(Error::from)?;
         let format = material::credentials::check(
             facts.credentials,
@@ -1293,7 +1411,7 @@ fn archival<W: Work, V: Visit<W>>(
             &NoFormats,
             access,
         )
-        .map_err(placement_error)?;
+        .map_err(placement_error(fault::credentials))?;
         formats.try_push(format).map_err(Error::from)?;
     }
     let mut pairs = memory.vector();
@@ -1444,9 +1562,9 @@ pub(crate) fn signature_span<'s, W: Work>(
     operation: &Reader<'s>,
     stated: &[Stated<'s>],
     timing: Option<Timing<'_>>,
-    verified_at: Option<Instant>,
+    checked_at: Option<Instant>,
 ) -> Result<Option<Interval>, ValidationError> {
-    let (Some(Timing { utc, profile, .. }), Some(at)) = (timing, verified_at) else {
+    let (Some(Timing { utc, profile, .. }), Some(at)) = (timing, checked_at) else {
         return Ok(None);
     };
     let parent = operation;
@@ -1498,11 +1616,11 @@ pub(crate) fn signature_span<'s, W: Work>(
 /// Parse caller DER under the operation's certificate parser.
 pub(crate) fn read_certificates<'s>(
     parser: &'s Parser,
-    sources: &'s [&'s [u8]],
+    sources: &[&'s [u8]],
 ) -> Result<OwnedVec<Certificate<'s>>, Error> {
     let mut parsed = parser.memory().vector();
     parsed.try_reserve_exact(sources.len())?;
-    for bytes in sources {
+    for &bytes in sources {
         parsed
             .try_push(Certificate::read(parser, bytes, 0).map_err(X509ChainError::Processing)?)?;
     }
