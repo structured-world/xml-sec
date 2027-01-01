@@ -6,6 +6,7 @@ use super::{
 };
 use crate::xmldsig::uri::BareNameNode;
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 
 /// Outcome of resolving a same-document bare-name URI (`#id`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,10 +257,14 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         super::super::super::pkix::path_validity(self.context.policy.key_trust.validity_model)
     }
 
-    /// The compiled policy this operation runs under: the very snapshot given
-    /// to [`VerifyContext::shared_policy`](crate::xmldsig::VerifyContext::shared_policy).
-    pub fn policy(&self) -> &crate::policy::VerificationPolicy {
-        &self.context.policy
+    /// Whether this operation runs under the very snapshot `policy`, given to
+    /// [`VerifyContext::shared_policy`](crate::xmldsig::VerifyContext::shared_policy).
+    /// An equal policy is another one. A snapshot without a validation time is
+    /// still that snapshot where the operation took the time from the host's
+    /// clock.
+    pub fn is_under(&self, policy: &Arc<crate::policy::VerificationPolicy>) -> bool {
+        let supplied = self.context.policy_without_time.as_ref();
+        Arc::ptr_eq(supplied.unwrap_or(&self.context.policy), policy)
     }
 
     /// The `XAdES` syntaxes this operation's policy reads.

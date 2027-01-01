@@ -12,7 +12,7 @@ use structured_pkix::algorithm;
 use structured_pkix::temporal::Instant;
 
 use super::super::provable;
-use super::{SignatureMaterials, certificate_material, method_hashes, octet_bits};
+use super::{SignatureMaterials, issued_material, method_hashes, octet_bits};
 
 /// Self-signed with RSASSA-PSS by a `rsaEncryption` key:
 /// `openssl req -x509 -newkey rsa:2048 -sigopt rsa_padding_mode:pss`.
@@ -32,7 +32,8 @@ fn a_certificate_is_judged_in_the_family_of_its_own_signature() {
         (&pss, &pkcs1, Family::RsaPss),
         (&pkcs1, &pss, Family::RsaPkcs1),
     ] {
-        let material = certificate_material(certificate, issuer, &memory).unwrap();
+        let method = certificate.signature_algorithm();
+        let material = issued_material(method, issuer, &memory).unwrap();
         let scheme = material.scheme.unwrap();
         assert_eq!((scheme.family, scheme.bits), (family, 2048));
     }

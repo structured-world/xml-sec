@@ -20,7 +20,8 @@ use structured_asn1::memory::MemoryError;
 use structured_cms::content_source::ContentError;
 use structured_cms::stream::StreamError;
 use structured_cms::timestamp::{
-    CheckError, ImprintError, InfoCheckError, InfoError, ProfileCheckError, SignatureError,
+    AuthorityError, CheckError, ImprintError, InfoCheckError, InfoError, ProfileCheckError,
+    RecognitionError, SignatureError,
 };
 use structured_cms::{digest, ess, prepare as cms_prepare, verify};
 use structured_xades::binding::BindingError;
@@ -453,6 +454,12 @@ fn information(
             ImprintError::Digest(error) | ImprintError::Pass(StreamError::Callback(error)),
         ) => cms_digest(error),
         InfoCheckError::Imprint(ImprintError::Pass(StreamError::Source(error))) => input(error),
+        // What the token or the certificate says wrong is an answer of these
+        // two checks; their errors are of the check itself.
+        InfoCheckError::Authority(AuthorityError { cause: error, .. })
+        | InfoCheckError::Recognition(RecognitionError::Processing(error)) => message(error)
+            .refusal()
+            .map_or(Fault::Operation, Fault::Account),
         _ => Fault::Operation,
     }
 }

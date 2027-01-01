@@ -46,6 +46,8 @@ impl Default for ValidationConstraints {
 pub struct ValidationPolicy {
     verification: Arc<VerificationPolicy>,
     constraints: ValidationConstraints,
+    /// The policy `algorithms` was read from.
+    judging: Arc<VerificationPolicy>,
     algorithms: AlgorithmConstraints,
 }
 
@@ -56,6 +58,7 @@ impl ValidationPolicy {
     pub fn new(verification: Arc<VerificationPolicy>, constraints: ValidationConstraints) -> Self {
         Self {
             algorithms: AlgorithmConstraints::from_policy(&verification),
+            judging: Arc::clone(&verification),
             verification,
             constraints,
         }
@@ -68,9 +71,14 @@ impl ValidationPolicy {
     /// all that is known of it is the refusal. To learn whether it is intact
     /// and fails the constraints on algorithms alone (§5.2.8), verify it under
     /// a policy that admits it and judge it by the narrower one.
+    ///
+    /// The key sizes are those of every signature a decision rests on: the
+    /// value, the certificates of each path, the revocation statuses used and
+    /// the timestamp tokens.
     #[must_use]
-    pub fn judging_algorithms_by(mut self, narrower: &VerificationPolicy) -> Self {
-        self.algorithms = AlgorithmConstraints::from_policy(narrower);
+    pub fn judging_algorithms_by(mut self, narrower: Arc<VerificationPolicy>) -> Self {
+        self.algorithms = AlgorithmConstraints::from_policy(&narrower);
+        self.judging = narrower;
         self
     }
 
@@ -96,6 +104,7 @@ impl ValidationPolicy {
                     elements: self.constraints.required_elements,
                     timestamp_delay: self.constraints.max_timestamp_delay,
                 },
+                judging: &self.judging,
                 reference_hashes: self.algorithms.reference_hashes(),
                 max_freshness_seconds: self.constraints.max_revocation_age_seconds,
             })
@@ -110,6 +119,7 @@ pub(super) struct Rules<'a> {
     /// Those of tokens and certificates are the
     /// `certificate_signature_algorithms` of the session's policy.
     pub(super) requirements: Requirements<'a>,
+    judging: &'a VerificationPolicy,
     /// The hashes admitted for a signed reference. `requirements` has one hash
     /// list for every material, so a hash admitted there for a signature
     /// suite is refused in a reference unless it is also listed here.
@@ -118,9 +128,20 @@ pub(super) struct Rules<'a> {
     pub(super) max_freshness_seconds: Option<u64>,
 }
 
-/// The cryptographic constraints (ETSI EN 319 102-1 V1.4.1 §5.2.8.4) that
-/// admit exactly what one verification policy admits, so the session and the
-/// decision follow one policy. A verification policy names no expiry dates;
+impl Rules<'_> {
+    /// Whether a signature by exactly `method` is admitted. The suites of
+    /// `requirements` have no place for the salt length of RSA-PSS nor for
+    /// which hash goes with which mask (RFC 9231 §2.3.9).
+    pub(super) fn admits_method(&self, method: SignatureAlgorithm) -> bool {
+        self.judging.check_signature_algorithm(method).is_ok()
+    }
+}
+
+/// The cryptographic constraints (ETSI EN 319 102-1 V1.4.1 §5.2.8.4) of what
+/// one verification policy admits: key sizes, hashes, and signature methods by
+/// their family and hash. They do not tell apart RSA-PSS methods that differ
+/// in the salt length or the mask; [`decide`](crate::decide) asks the policy
+/// itself about the method. A verification policy names no expiry dates;
 /// nothing here has one.
 #[derive(Debug, Clone)]
 pub struct AlgorithmConstraints {

@@ -74,8 +74,9 @@ fn names<'m>(values: &'m Value, key: &str) -> Vec<&'m str> {
         .collect()
 }
 
-/// Requires the graph to hold exactly the packages `application` states, and
-/// the XML packages to know nothing of the SDK.
+/// Requires the graph to hold exactly the packages `application` states, from
+/// the checkout and not from a registry, and the XML packages to know nothing
+/// of the SDK.
 fn check_graph(metadata: &Value, application: &Application) -> Result<(), String> {
     let packages = metadata["packages"]
         .as_array()
@@ -83,11 +84,12 @@ fn check_graph(metadata: &Value, application: &Application) -> Result<(), String
     let mut own = Vec::new();
     for package in packages {
         let name = package["name"].as_str().unwrap_or_default();
+        let of_checkout = name == SDK.0 || name == "xml-sec" || name.starts_with("xml-sec-");
         if package["source"].is_null() {
             if name != "application" {
                 own.push(name);
             }
-        } else if package["source"] != CRATES_IO {
+        } else if of_checkout || package["source"] != CRATES_IO {
             return Err(format!(
                 "{}: {name} comes from {}",
                 application.name, package["source"]

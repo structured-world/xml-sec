@@ -1348,7 +1348,7 @@ fn integrity(
     document: &XmlDocument,
     request: &VerificationRequest<'_>,
     account: &Memory,
-    compared: &VerificationPolicy,
+    compared: &Arc<VerificationPolicy>,
     declared: &[etsi::Declared],
     inputs: &etsi::Inputs<'_>,
 ) -> Result<Established, Failure> {

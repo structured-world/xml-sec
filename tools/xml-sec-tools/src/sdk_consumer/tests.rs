@@ -31,9 +31,25 @@ fn the_stated_graphs_are_accepted() {
 #[test]
 fn a_built_in_format_without_default_features_is_refused() {
     let [_, format] = &APPLICATIONS;
-    let extra = package("xml-sec-xades", None, &[]);
-    let error = check_graph(&graph(format, &[extra]), format).unwrap_err();
-    assert!(error.contains("xml-sec-xades"), "{error}");
+    // A published one is no less there than that of the checkout.
+    for source in [None, Some(CRATES_IO)] {
+        for name in ["xml-sec", "xml-sec-xades", "xml-sec-xslt"] {
+            let extra = package(name, source, &[]);
+            let error = check_graph(&graph(format, &[extra]), format).unwrap_err();
+            assert!(error.contains(name), "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_package_of_the_checkout_is_not_taken_from_the_registry() {
+    let [validation, _] = &APPLICATIONS;
+    let mut graph = graph(validation, &[]);
+    let packages = graph["packages"].as_array_mut().unwrap();
+    let core = packages.iter_mut().find(|one| one["name"] == "xml-sec");
+    core.unwrap()["source"] = CRATES_IO.into();
+    let error = check_graph(&graph, validation).unwrap_err();
+    assert!(error.contains("xml-sec comes from"), "{error}");
 }
 
 #[test]
@@ -65,15 +81,18 @@ fn an_xml_package_that_knows_the_sdk_is_refused() {
 #[test]
 fn an_application_names_one_dependency() {
     let out = tempfile::tempdir().unwrap();
+    let checkout = std::path::Path::new("/checkout");
+    let (_, package) = SDK;
+    let path = checkout.join(package);
     for application in &APPLICATIONS {
         let directory = out.path().join(application.name);
-        write(application, std::path::Path::new("/checkout"), &directory).unwrap();
+        write(application, checkout, &directory).unwrap();
         let text = std::fs::read_to_string(directory.join("Cargo.toml")).unwrap();
         let manifest: toml_edit::DocumentMut = text.parse().unwrap();
         let dependencies = manifest["dependencies"].as_table().unwrap();
         assert_eq!(dependencies.len(), 1);
         let sdk = &dependencies[SDK.0];
-        assert_eq!(sdk["path"].as_str(), Some("/checkout/sdk"));
+        assert_eq!(sdk["path"].as_str(), path.to_str());
         assert_eq!(
             sdk["default-features"].as_bool(),
             Some(application.default_features)

@@ -56,7 +56,7 @@ fn account(memory: usize, work: usize) -> Memory {
 }
 
 fn ample() -> Memory {
-    account(1 << 26, 1 << 32)
+    account(1 << 26, usize::MAX)
 }
 
 fn report(document: &[u8]) -> Report {
@@ -759,8 +759,31 @@ fn supplied_certificates_are_paid_for_before_they_are_copied() {
             certificates: &[&large],
             ..Evidence::default()
         })
-        .execute(&account(1 << 20, 1 << 32))
+        .execute(&account(1 << 20, usize::MAX))
         .expect_err("the account holds less");
+    assert!(
+        matches!(error, Error::Resource(MemoryError::LimitExceeded)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn the_index_of_the_detached_objects_is_paid_for() {
+    // No object is read, and the document needs a fraction of the account.
+    let names: Vec<String> = (0..1 << 16).map(|index| index.to_string()).collect();
+    let objects: Vec<Detached<'_>> = names
+        .iter()
+        .map(|name| Detached { name, bytes: &[] })
+        .collect();
+    let run = |objects| {
+        validator()
+            .validate(B_LT)
+            .at(AT)
+            .with_detached(objects)
+            .execute(&account(1 << 22, usize::MAX))
+    };
+    drop(run(&objects[..8]).expect("the validation completes"));
+    let error = run(&objects).expect_err("the account holds less");
     assert!(
         matches!(error, Error::Resource(MemoryError::LimitExceeded)),
         "{error:?}"
@@ -784,7 +807,7 @@ fn a_used_up_account_is_an_error_at_every_point() {
         );
     }
     for step in 0..12 {
-        let error = run(&account(1 << step, 1 << 32)).expect_err("too little memory");
+        let error = run(&account(1 << step, usize::MAX)).expect_err("too little memory");
         assert!(
             matches!(error, Error::Resource(MemoryError::LimitExceeded)),
             "{step}: {error:?}"

@@ -91,6 +91,11 @@ fn a_limit_a_provider_or_an_account_says_nothing_about_the_signature() {
                 exceeded: None,
             },
         ))),
+        DsigError::Reference(ReferenceProcessingError::Transform(
+            TransformError::CallerShape {
+                algorithm: "urn:caller".into(),
+            },
+        )),
         DsigError::InvalidRequest { reason: "none" },
     ] {
         assert_eq!(refusal_finding(&error), None, "{error:?}");

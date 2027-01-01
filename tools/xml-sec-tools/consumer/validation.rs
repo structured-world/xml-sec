@@ -19,7 +19,7 @@ fn read(directory: &Path, name: &str) -> Vec<u8> {
 }
 
 fn validate(validator: &Validator, document: &[u8], detached: &[Detached<'_>]) -> Report {
-    let account = Memory::new(Arc::new(MemoryAccount::new(1 << 26, 1 << 32)));
+    let account = Memory::new(Arc::new(MemoryAccount::new(1 << 26, 1 << 31)));
     validator
         .validate(document)
         .at(AT)

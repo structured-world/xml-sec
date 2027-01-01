@@ -3,7 +3,7 @@
 
 use super::TrustedAnchor;
 use super::catalogue::{Catalogue, sort};
-use super::chains::{ChainFacts, MemberRecords, PathFacts, Record, validity};
+use super::chains::{ChainFacts, MemberRecords, PathFacts, Record, SignedSource, validity};
 use crate::Error;
 use structured_asn1::memory::{Memory, OwnedVec};
 use structured_ltv::pki::status::Status;
@@ -19,11 +19,33 @@ use structured_pkix::temporal::Instant;
 #[cfg(test)]
 mod tests;
 
+/// One statement about a member and what the signatures of its source and of
+/// the complete CRL of a delta rest on, which the statement itself is without.
+struct PastStatement {
+    statement: RevocationData<'static>,
+    crypto: [CryptoObject; 1],
+    base_crypto: Option<[CryptoObject; 1]>,
+}
+
+impl PastStatement {
+    fn view(&self) -> RevocationData<'_> {
+        let base = self.statement.base.map(|base| BaseCrl {
+            crypto: self.base_crypto.as_ref().map_or(&[], |crypto| crypto),
+            ..base
+        });
+        RevocationData {
+            base,
+            crypto: &self.crypto,
+            ..self.statement
+        }
+    }
+}
+
 /// One member of a historical chain: what its signature rests on and the
 /// statements about it.
 struct PastMember {
     crypto: [CryptoObject; 1],
-    data: OwnedVec<RevocationData<'static>>,
+    data: OwnedVec<PastStatement>,
 }
 
 /// One historical chain with its members, issuer to target.
@@ -32,6 +54,8 @@ struct PastChain {
     anchor: usize,
     validity: Validity,
     members: OwnedVec<PastMember>,
+    /// The sources that now say a member is not revoked.
+    relied: OwnedVec<CryptoObject>,
 }
 
 /// The past signature validation inputs of one signed object (§5.6.2.4).
@@ -53,13 +77,11 @@ pub(super) struct Past {
     retry: Option<(RevocationRetry, Object)>,
 }
 
-impl Past {
-    /// The signer's own status data.
-    fn own(&self) -> &[RevocationData<'static>] {
-        self.chains
-            .get(self.status_chain)
-            .and_then(|chain| chain.members.last())
-            .map_or(&[], |member| &member.data)
+/// What the signature of `source` rests on.
+fn crypto_of(source: &SignedSource<'_>, catalogue: &Catalogue<'_>) -> CryptoObject {
+    CryptoObject {
+        object: catalogue.source(source.position),
+        material: source.material,
     }
 }
 
@@ -69,19 +91,21 @@ fn data(
     records: &[Record<'_>],
     catalogue: &Catalogue<'_>,
     memory: &Memory,
-) -> Result<OwnedVec<RevocationData<'static>>, Error> {
+) -> Result<OwnedVec<PastStatement>, Error> {
     let mut found = memory.vector();
     for record in records {
-        let Some((issuer, issuer_validity)) = catalogue.certificate(record.signer, memory)? else {
+        let signer = record.source.signer;
+        let Some((issuer, issuer_validity)) = catalogue.certificate(signer, memory)? else {
             continue;
         };
-        let base = match record.base {
-            Some((source, signer)) => {
-                let Some((issuer, issuer_validity)) = catalogue.certificate(signer, memory)? else {
+        let base = match &record.base {
+            Some(base) => {
+                let signer = catalogue.certificate(base.signer, memory)?;
+                let Some((issuer, issuer_validity)) = signer else {
                     continue;
                 };
                 Some(BaseCrl {
-                    object: catalogue.source(source),
+                    object: catalogue.source(base.position),
                     issuer,
                     issuer_validity,
                     crypto: &[],
@@ -90,19 +114,23 @@ fn data(
             }
             None => None,
         };
-        found.try_push(RevocationData {
-            object: catalogue.source(record.source),
-            base,
-            issuer,
-            issuer_validity,
-            issued: record.issued,
-            fresh_before: record.fresh_before,
-            status: match record.revoked {
-                None => Revocation::Clear,
-                Some((at, reason)) => Revocation::Revoked { at, reason },
+        found.try_push(PastStatement {
+            statement: RevocationData {
+                object: catalogue.source(record.source.position),
+                base,
+                issuer,
+                issuer_validity,
+                issued: record.issued,
+                fresh_before: record.fresh_before,
+                status: match record.revoked {
+                    None => Revocation::Clear,
+                    Some((at, reason)) => Revocation::Revoked { at, reason },
+                },
+                crypto: &[],
+                delegated: None,
             },
-            crypto: &[],
-            delegated: None,
+            crypto: [crypto_of(&record.source, catalogue)],
+            base_crypto: record.base.map(|base| [crypto_of(&base, catalogue)]),
         })?;
     }
     Ok(found.into_owned())
@@ -161,7 +189,12 @@ pub(super) fn past(
         if deciding == Some(position) {
             status_chain = chains.len();
         }
+        let mut relied = memory.vector();
+        for source in &chain.relied {
+            relied.try_push(crypto_of(source, catalogue))?;
+        }
         chains.try_push(PastChain {
+            relied: relied.into_owned(),
             // A chain that held while its members were valid is a candidate
             // whatever the validation time says of it (§5.6.2.1).
             chain: Chain::Valid,
@@ -217,18 +250,40 @@ pub(super) struct LongTerm<'l> {
     pub(super) memory: &'l Memory,
 }
 
+/// The statements about each member of each chain.
+type Statements<'m> = OwnedVec<OwnedVec<OwnedVec<RevocationData<'m>>>>;
 type Members<'m> = OwnedVec<OwnedVec<Member<'m>>>;
 
 impl LongTerm<'_> {
-    fn members<'m>(&self, past: &'m Past) -> Result<Members<'m>, Error> {
+    fn statements<'m>(&self, past: &'m Past) -> Result<Statements<'m>, Error> {
         let mut chains = self.memory.vector();
         for chain in &past.chains {
             let mut members = self.memory.vector();
             for member in &chain.members {
+                let mut statements = self.memory.vector();
+                for statement in &member.data {
+                    statements.try_push(statement.view())?;
+                }
+                members.try_push(statements.into_owned())?;
+            }
+            chains.try_push(members.into_owned())?;
+        }
+        Ok(chains.into_owned())
+    }
+
+    fn members<'m>(
+        &self,
+        past: &'m Past,
+        statements: &'m Statements<'m>,
+    ) -> Result<Members<'m>, Error> {
+        let mut chains = self.memory.vector();
+        for (chain, statements) in past.chains.iter().zip(statements) {
+            let mut members = self.memory.vector();
+            for (member, statements) in chain.members.iter().zip(statements) {
                 members.try_push(Member {
                     object: member.crypto[0].object,
                     crypto: &member.crypto,
-                    revocations: RevocationCheck::Required(&member.data),
+                    revocations: RevocationCheck::Required(statements),
                 })?;
             }
             chains.try_push(members.into_owned())?;
@@ -271,6 +326,7 @@ impl LongTerm<'_> {
                 for member in &chain.members {
                     affected.try_extend_from_slice(&member.crypto)?;
                 }
+                affected.try_extend_from_slice(&chain.relied)?;
             }
         }
         Ok(affected.into_owned())
@@ -279,21 +335,25 @@ impl LongTerm<'_> {
     fn signature<'m>(
         &self,
         past: &'m Past,
+        statements: &'m Statements<'m>,
         candidates: &'m [Candidate<'m>],
         affected: &'m [CryptoObject],
     ) -> Signature<'m> {
+        // Those about the signer itself.
+        let own = statements
+            .get(past.status_chain)
+            .and_then(|members| members.last())
+            .map_or(&[][..], |own| own);
         let retry = match past.retry {
             Some((RevocationRetry::Suspension { retry_at, .. }, _)) => {
                 RetryCause::Suspension { retry_at }
             }
-            Some((RevocationRetry::Freshness { retry_at, .. }, source)) => past
-                .own()
-                .iter()
-                .find(|record| record.object == source)
-                .map_or(RetryCause::Other, |record| RetryCause::Freshness {
-                    record,
-                    retry_at,
-                }),
+            Some((RevocationRetry::Freshness { retry_at, .. }, source)) => {
+                own.iter().find(|record| record.object == source).map_or(
+                    RetryCause::Other,
+                    |record| RetryCause::Freshness { record, retry_at },
+                )
+            }
             None => RetryCause::Other,
         };
         Signature {
@@ -302,7 +362,7 @@ impl LongTerm<'_> {
             candidates,
             model: self.model,
             revoked_ca_at: past.revoked_authority,
-            revocations: past.own(),
+            revocations: own,
             affected_crypto: affected,
             retry,
         }
@@ -326,23 +386,30 @@ impl LongTerm<'_> {
         let mut pasts = memory.vector();
         for past in core::iter::once(Some(signer)).chain(tokens.iter().map(|t| t.past.as_ref())) {
             pasts.try_push(match past {
-                Some(past) => Some((past, self.members(past)?)),
+                Some(past) => Some((past, self.statements(past)?)),
+                None => None,
+            })?;
+        }
+        let mut members = memory.vector();
+        for past in &pasts {
+            members.try_push(match past {
+                Some((past, statements)) => Some(self.members(past, statements)?),
                 None => None,
             })?;
         }
         let mut candidates = memory.vector();
-        for past in &pasts {
-            candidates.try_push(match past {
-                Some((past, members)) => {
-                    Some((*past, self.candidates(past, members)?, self.affected(past)?))
+        for (past, members) in pasts.iter().zip(&members) {
+            candidates.try_push(match past.as_ref().zip(members.as_ref()) {
+                Some(((past, _), members)) => {
+                    Some((self.candidates(past, members)?, self.affected(past)?))
                 }
                 None => None,
             })?;
         }
         let signature = |index: usize| {
-            candidates[index]
-                .as_ref()
-                .map(|(past, candidates, affected)| self.signature(past, candidates, affected))
+            let (past, statements) = pasts[index].as_ref()?;
+            let (candidates, affected) = candidates[index].as_ref()?;
+            Some(self.signature(past, statements, candidates, affected))
         };
         let mut timestamps = memory.vector();
         for (index, token) in tokens.iter().enumerate() {

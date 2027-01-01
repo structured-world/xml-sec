@@ -9,9 +9,11 @@ use std::time::Duration;
 
 use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
 use structured_ltv::pki::status::Status;
+#[cfg(feature = "produce")]
+use structured_ltv::validation::Integrity;
 use structured_ltv::validation::long_term::{Decision, Stage};
 use structured_ltv::validation::{
-    Anchor, Chain, Element, Elements, Family, Hash, Integrity, Recognition, SubIndication,
+    Anchor, Chain, Element, Elements, Family, Hash, Recognition, SubIndication,
 };
 use structured_pkix::temporal::{Instant, LeapTable};
 use xml_sec::XmlDocument;
@@ -21,13 +23,15 @@ use xml_sec::policy::{
 };
 use xml_sec::xmldsig::{
     DefaultKeyResolver, DigestAlgorithm, DsigError, KeyInfo, KeyResolver, KeyResolverConfig,
-    RsaPssParameters, RsaSigningKey, SignContext, SignatureAlgorithm, UriTypeSet,
-    VerificationRequest, VerifyContext, VerifyingKey, with_verified_request,
+    RsaPssParameters, SignatureAlgorithm, UriTypeSet, VerificationRequest, VerifyContext,
+    VerifyingKey, with_verified_request,
 };
+#[cfg(feature = "produce")]
+use xml_sec::xmldsig::{RsaSigningKey, SignContext};
 use xml_sec_xades::{
-    AlgorithmConstraints, ChainDecision, ChainRejection, Conditions, SignatureDecision,
-    TimestampRole, TokenDecision, TokenIntegrity, TrustedAnchor, ValidationConstraints,
-    ValidationError, ValidationPolicy, decide,
+    AlgorithmConstraints, ChainDecision, ChainRejection, Conditions, ConfiguredResponder,
+    SignatureDecision, TimestampRole, TokenDecision, TokenIntegrity, TrustedAnchor,
+    ValidationConstraints, ValidationError, ValidationPolicy, decide,
 };
 
 const ROOT: &[u8] = include_bytes!("fixtures/levels/root.der");
@@ -46,9 +50,13 @@ const B_LT_COUNTERSIGNED: &str = include_str!("fixtures/levels/b-lt-countersigne
 const B_LT_DETACHED: &str = include_str!("fixtures/levels/b-lt-detached.xml");
 const B_LT_MANIFEST: &str = include_str!("fixtures/levels/b-lt-manifest.xml");
 const B_LTA: &str = include_str!("fixtures/levels/b-lta.xml");
+#[cfg(feature = "produce")]
 const CONTENT_ROOT: &[u8] = include_bytes!("fixtures/content/root.der");
+#[cfg(feature = "produce")]
 const CONTENT_INTERMEDIATE: &[u8] = include_bytes!("fixtures/content/intermediate.der");
+#[cfg(feature = "produce")]
 const CONTENT_SIGNER: &[u8] = include_bytes!("fixtures/content/signer.der");
+#[cfg(feature = "produce")]
 const CONTENT_KEY: &str = include_str!("fixtures/content/signer.key");
 
 /// Unix time `1_800_000_000`, inside every fixture certificate and CRL window.
@@ -120,6 +128,12 @@ struct Case<'a> {
     /// Whether the session has another policy than the decision, if an equal
     /// one.
     is_verified_apart: bool,
+    /// The time the policy names for the session's own paths; the host's
+    /// clock where it names none.
+    session_time: Option<i64>,
+    /// The smallest RSA key the session itself admits.
+    session_rsa_bits: usize,
+    responders: &'a [ConfiguredResponder<'a>],
     now: i64,
     /// The position of the signature in document order.
     signature: usize,
@@ -159,6 +173,9 @@ impl<'a> Case<'a> {
             algorithms: ADMITTED,
             constraints: ValidationConstraints::default(),
             is_verified_apart: false,
+            session_time: Some(AT),
+            session_rsa_bits: 2048,
+            responders: &[],
             now: AT,
             signature: 0,
             detached: None,
@@ -192,7 +209,10 @@ impl<'a> Case<'a> {
         });
         let mut policy = VerificationPolicy::default();
         policy.key_trust.verify_x509_chains = true;
-        policy.key_trust.verification_time = PolicyInstant::new(AT, 0);
+        policy.key_trust.verification_time = self
+            .session_time
+            .map(|at| PolicyInstant::new(at, 0).expect("a whole second"));
+        policy.key_trust.rsa_keys.minimum_modulus_bits = self.session_rsa_bits;
         policy.uris.references = self.references;
         policy.xades_syntax = self.syntax;
         policy.manifest_processing = self.manifests;
@@ -205,7 +225,7 @@ impl<'a> Case<'a> {
         };
         let resolver: &dyn KeyResolver = if self.resolves_key { &resolver } else { &NoKey };
         let policy = ValidationPolicy::new(Arc::new(policy), self.constraints)
-            .judging_algorithms_by(&self.algorithms.policy());
+            .judging_algorithms_by(Arc::new(self.algorithms.policy()));
         let verification = if self.is_verified_apart {
             Arc::new(VerificationPolicy::clone(policy.verification()))
         } else {
@@ -225,7 +245,7 @@ impl<'a> Case<'a> {
                 anchors: self.anchors,
                 certificates: self.held[0],
                 accuracies: &[],
-                responders: &[],
+                responders: self.responders,
                 crls: self.held[1],
                 responses: self.held[2],
             };
@@ -1133,11 +1153,13 @@ fn an_object_of_a_processed_manifest_is_a_signed_object() {
 }
 
 /// `rsa-sha256` as a `SignatureMethod`.
+#[cfg(feature = "produce")]
 const RSA_SHA256: &str =
     "<ds:SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\"/>";
 
 /// A signature by `method` over a `Manifest` that names `detached.txt` by its
 /// SHA-512 digest. Its own reference uses SHA-256.
+#[cfg(feature = "produce")]
 fn over_a_sha512_manifest(method: &str) -> String {
     let certificate = |der: &[u8]| {
         let text = structured_base64::STANDARD.encode(der);
@@ -1165,6 +1187,7 @@ fn over_a_sha512_manifest(method: &str) -> String {
     signed.expect("the template signs").output
 }
 
+#[cfg(feature = "produce")]
 #[test]
 fn the_digest_of_a_manifest_object_answers_to_the_constraints() {
     let xml = over_a_sha512_manifest(RSA_SHA256);
@@ -1194,10 +1217,12 @@ fn the_digest_of_a_manifest_object_answers_to_the_constraints() {
     assert!(unmet(&[sha256], &[rsa256, rsa512]));
 }
 
+#[cfg(feature = "produce")]
 #[test]
 fn a_parameterized_pss_signature_answers_to_the_constraints() {
-    // RFC 9231 §2.3.9 names the method once for every set of parameters. The
-    // policy admits these, so constraints read from it have to as well.
+    // RFC 9231 §2.3.9 names the method once for every set of parameters, and
+    // a policy lists exact ones: each is judged by all of them, whatever it
+    // shares with one that is listed.
     let method = |parameters: &str| {
         format!(
             "<ds:SignatureMethod Algorithm=\"http://www.w3.org/2007/05/xmldsig-more#rsa-pss\">\
@@ -1233,8 +1258,10 @@ fn a_parameterized_pss_signature_answers_to_the_constraints() {
         axes.crypto.is_some()
     };
     assert!(!unmet("", plain));
-    assert!(!unmet("", masked));
     assert!(!unmet(mixed, masked));
+    // The same hashes with another salt length, and another mask.
+    assert!(unmet("", pss(DigestAlgorithm::Sha256, 20)));
+    assert!(unmet("", masked));
     // The hash of the mask is part of what the value rests on.
     assert!(unmet(mixed, plain));
 }
@@ -1684,6 +1711,90 @@ fn a_policy_with_a_larger_minimum_key_refuses_the_signature() {
     assert_eq!(
         under(4096),
         Decision::Finding(SubIndication::CryptoConstraintsFailureNoPoe)
+    );
+}
+
+/// A self-signed certificate with a 1024-bit RSA key, issued by OpenSSL.
+const SHORT_RESPONDER: &str = "MIIB9zCCAWCgAwIBAgIURZ4upGbDFub4cGZNOcJtYXtrFBowDQYJKoZIhvcNAQEL\
+BQAwHjEcMBoGA1UEAwwTU2hvcnQgS2V5IFJlc3BvbmRlcjAeFw0yNzAxMDEwMDE5\
+MDVaFw00NjAzMDIwMDE5MDVaMB4xHDAaBgNVBAMME1Nob3J0IEtleSBSZXNwb25k\
+ZXIwgZ8wDQYJKoZIhvcNAQEBBQADgY0AMIGJAoGBAMWas9PMl7++nBMD5AiUZlOA\
+UAhKEVBzcyPk+0Uwvht2QYWTVCFDj/TlOQ8Joz1wAy72qIzlBHs4VAwygd1qRdPp\
+56ad957Y/DR62/CdVDmwFsJWXaIDfU4cMKA3ydgf/2YEodNFuDdV1cnAdPNAOgMY\
+IWnS+iHnA1rmOa7xH+g/AgMBAAGjMjAwMB0GA1UdDgQWBBRVemZJGGeVMjz+motr\
+DaAoLi2ccDAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4GBAHRt9GGs\
+w7MLUe3iiReTUDnz470B7Wftx1f7Q6s0qz97upVlsDKxaevUtZtwroakDGIBJw/v\
+JFgLHdkbDlRFOlSHtmw2ihcDiEhQNx1u88CgMRP01JgGI10U8UsAUedSJPsn4SzK\
+s56pDmdmWSg7So2khWuL90hue4Nr4TPIVJr6";
+
+/// Its OCSP response, made by OpenSSL on 2027-01-01, that the signer of the
+/// fixtures is good.
+const SHORT_RESPONSE: &str = "MIIBYAoBAKCCAVkwggFVBgkrBgEFBQcwAQEEggFGMIIBQjCBrKEgMB4xHDAaBgNV\
+BAMME1Nob3J0IEtleSBSZXNwb25kZXIYDzIwMjcwMTAxMDAxOTE1WjB3MHUwTTAJ\
+BgUrDgMCGgUABBQjeGI1Ol/Q4MePzp9M91VsEf1W5AQUCehXdoUWpObP9poV++7W\
+aWJUvrMCFAvdOzHZimdDQkXS1BJDpTG711S3gAAYDzIwMjcwMTAxMDAxOTE1WqAR\
+GA8yMDQ1MTEyMjAwMTkxNVowDQYJKoZIhvcNAQELBQADgYEAonkQqs++FPjnrdZh\
+c5DdtYRr6yJIuNvRdalWeSOmx5RYWtALIS4LNiGsWkCzkXGpJWxJ073JQktFGyBr\
+Y09nXrpgIC1TQZIHYT5PMS/lg/3w12JMuC0KY0L+q/E8uglJ6kmzQQGhGZD/qfvA\
+mmOBuW2LvVLQsobYE6bhRPUi+oA=";
+
+#[test]
+fn the_key_of_a_status_answers_to_the_constraints() {
+    // EN 319 102-1 V1.4.1 §5.5.4 step 10 applies them to the revocation
+    // status information used, as to the certificates. The session admits the
+    // responder's 1024 bits, and its answer is the latest about the signer.
+    let decode = |text: &str| {
+        let der = structured_base64::STANDARD.decode(text.as_bytes());
+        der.expect("a base64 value")
+    };
+    let (responder, response) = (decode(SHORT_RESPONDER), decode(SHORT_RESPONSE));
+    let responders = [ConfiguredResponder {
+        responder: &responder,
+        issuer: ISSUER,
+    }];
+    let anchors = [recognized(ROOT)];
+    for xml in [B_LT, B_LTA] {
+        let judged = |rsa_bits, responders| {
+            let mut case = Case {
+                session_rsa_bits: 1024,
+                responders,
+                held: [&[], &[], &[&response]],
+                ..Case::new(xml, &anchors)
+            };
+            case.algorithms.rsa_bits = rsa_bits;
+            case.run(|found| (found.decision(), found.signer_status()))
+                .expect("the decision completes")
+        };
+        let (decision, status) = judged(1024, &responders);
+        assert_eq!(decision, Decision::Passed);
+        assert!(matches!(status, Some(Status::NotRevoked { .. })));
+        // No time at which the key was long enough can be proven.
+        let refused = SubIndication::CryptoConstraintsFailureNoPoe;
+        assert_eq!(judged(2048, &responders).0, Decision::Finding(refused));
+        // The response of a responder that is not authorized is not used.
+        assert_eq!(judged(2048, &[]).0, Decision::Passed);
+    }
+}
+
+#[test]
+fn a_session_at_the_time_of_the_host_is_decided() {
+    // A policy without a validation time has verification read the host's
+    // clock. It is the same policy, and the decision has its own time. The
+    // fixtures are valid until 2045.
+    let anchors = [recognized(ROOT)];
+    let case = Case {
+        session_time: None,
+        ..Case::new(B_LT, &anchors)
+    };
+    assert_eq!(case.decision(), Decision::Passed);
+    let apart = Case {
+        is_verified_apart: true,
+        ..case
+    };
+    let refused = apart.run(decided);
+    assert!(
+        matches!(refused, Err(ValidationError::OtherPolicy)),
+        "{refused:?}"
     );
 }
 

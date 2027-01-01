@@ -43,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     // What one operation may use: bytes of memory and units of work.
-    let account = Memory::new(Arc::new(MemoryAccount::new(64 << 20, 1 << 32)));
+    let account = Memory::new(Arc::new(MemoryAccount::new(64 << 20, 1 << 31)));
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let contract = std::fs::read("contract.xml")?;
     let annex = std::fs::read("annex.pdf")?;

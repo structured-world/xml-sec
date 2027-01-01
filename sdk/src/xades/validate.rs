@@ -156,7 +156,7 @@ pub(crate) fn document<W: Work>(
         let none = operation.work().memory().vector();
         return Ok(Report::new(XADES, none));
     }
-    let resources = detached(request.detached)?;
+    let (resources, _index) = detached(request.detached, operation.work())?;
     // A `KeyInfo` may name the signer's certificate without carrying it.
     let anchors = trusted.anchors.iter().map(|anchor| anchor.certificate);
     let evidence = request.evidence.certificates.iter().copied();
@@ -205,14 +205,27 @@ fn policy_at(policy: &ValidationPolicy, now: Instant) -> Cow<'_, ValidationPolic
     Cow::Owned(ValidationPolicy::new(verification, policy.constraints()))
 }
 
-/// The detached `objects` by name, read where the caller has them.
-fn detached<'r>(objects: &[Detached<'r>]) -> Result<LazyExternalResources<'r>, Error> {
-    let named = objects.iter().map(|each| (each.name.into(), each.bytes));
+/// What the account holds for the index entry of one detached object, whose
+/// name and bytes stay with the caller. The entry takes up to eight words,
+/// twice: in the list the ordered map is sorted in, which grows by doubling,
+/// and in a node of the map, which may be half full.
+const DETACHED_ENTRY: usize = 4 * size_of::<[usize; 8]>();
+
+/// The detached `objects` by name, read where the caller has them, and what
+/// the account holds for their index. The account pays before it is built.
+fn detached<'r, W: Work>(
+    objects: &[Detached<'r>],
+    work: &W,
+) -> Result<(LazyExternalResources<'r>, MemoryReservation), Error> {
+    let bytes = objects.len().checked_mul(DETACHED_ENTRY);
+    let bytes = bytes.ok_or(MemoryError::CapacityOverflow)?;
+    let held = work.memory().reserve(bytes)?;
+    let named = objects.iter().map(|each| (each.name, each.bytes));
     let resources = LazyExternalResources::held(named);
     if resources.len() != objects.len() {
         return Err(Error::Invalid("two detached objects have the same name"));
     }
-    Ok(resources)
+    Ok((resources, held))
 }
 
 /// Why there is no report.

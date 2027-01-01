@@ -1,7 +1,7 @@
 //! Every prospective chain of one signer and what the available status
 //! evidence says about its members (EN 319 102-1 V1.4.1 §5.2.6.4).
 
-use super::material::{certificate_material, readable};
+use super::material::{issued_material, readable};
 use crate::Error;
 use crate::fault::is_status_unusable;
 use crate::level::ConfiguredResponder;
@@ -59,14 +59,41 @@ pub enum ChainRejection {
     AuthorityOutsideValidity,
 }
 
+/// One authenticated source of a status.
+#[derive(Clone, Copy)]
+pub(super) struct SignedSource<'d> {
+    /// Position among the lists, then the responses.
+    pub(super) position: usize,
+    pub(super) signer: &'d Certificate<'d>,
+    /// What its signature rests on.
+    pub(super) material: Material,
+}
+
+impl<'d> SignedSource<'d> {
+    fn new(
+        position: usize,
+        signer: &'d Certificate<'d>,
+        evidence: &Evidence<'d>,
+    ) -> Result<Self, Error> {
+        let (lists, responses) = (evidence.lists, evidence.responses);
+        let method = match position.checked_sub(lists.len()) {
+            None => lists[position].signature_algorithm(),
+            Some(response) => responses[response].signature_algorithm(),
+        };
+        Ok(Self {
+            position,
+            signer,
+            material: issued_material(method, signer, evidence.memory)?,
+        })
+    }
+}
+
 /// One authenticated clear or revoked statement about a chain member.
 #[derive(Clone, Copy)]
 pub(super) struct Record<'d> {
-    /// Position among the lists, then the responses.
-    pub(super) source: usize,
-    pub(super) signer: &'d Certificate<'d>,
-    /// The complete CRL a delta was read with, and its signer.
-    pub(super) base: Option<(usize, &'d Certificate<'d>)>,
+    pub(super) source: SignedSource<'d>,
+    /// The complete CRL a delta was read with.
+    pub(super) base: Option<SignedSource<'d>>,
     pub(super) issued: Instant,
     /// The exclusive end of the statement's freshness (§5.2.5.4).
     pub(super) fresh_before: Option<Instant>,
@@ -122,7 +149,7 @@ impl<'d> Route<'d> {
 #[derive(Clone, Copy)]
 pub(super) struct Retry {
     pub(super) when: RevocationRetry,
-    /// Position of the source that states the status, as in [`Record`].
+    /// Position of the source that states the status, as in [`SignedSource`].
     pub(super) source: usize,
     /// Whether the status is the signer's own and not that of an authority.
     pub(super) of_signer: bool,
@@ -139,7 +166,10 @@ pub(super) struct ChainFacts<'d> {
     pub(super) expiry_evidence: ExpiryEvidence,
     /// The status of each CA member.
     pub(super) statuses: OwnedVec<Status>,
+    /// What the members rest on, one each, then what `relied` does.
     pub(super) materials: OwnedVec<Material>,
+    /// The sources that say a member is not revoked.
+    pub(super) relied: OwnedVec<SignedSource<'d>>,
     pub(super) issuers: OwnedVec<RevocationIssuer>,
     pub(super) retry: Option<Retry>,
     pub(super) history: Option<History<'d>>,
@@ -160,6 +190,7 @@ impl<'d> ChainFacts<'d> {
             expiry_evidence: ExpiryEvidence::Unestablished,
             statuses: memory.vector().into_owned(),
             materials: memory.vector().into_owned(),
+            relied: memory.vector().into_owned(),
             issuers: memory.vector().into_owned(),
             retry: None,
             history: None,
@@ -356,7 +387,7 @@ fn chain_facts<'d, W: Work>(
     let authorities = authority_paths(session, chain, anchor, evidence)?;
     let count = path.members().len();
     let mut statuses = memory.vector();
-    let mut materials = memory.vector();
+    let (mut materials, mut relied) = (memory.vector(), memory.vector());
     let mut issuers = memory.vector();
     let mut members = memory.vector();
     let mut retry = None;
@@ -377,15 +408,24 @@ fn chain_facts<'d, W: Work>(
         let issuer = member
             .checked_sub(1)
             .map_or(anchor, |issuer| path.members()[issuer].certificate());
+        let method = certificate.signature_algorithm();
         materials
-            .try_push(certificate_material(certificate, issuer, memory)?)
+            .try_push(issued_material(method, issuer, memory)?)
             .map_err(Error::from)?;
+        if let Some(record) = assessed.relied.map(|relied| &assessed.records[relied]) {
+            for source in [record.source].into_iter().chain(record.base) {
+                relied.try_push(source).map_err(Error::from)?;
+            }
+        }
         members
             .try_push(MemberRecords {
                 certificate,
                 records: assessed.records,
             })
             .map_err(Error::from)?;
+    }
+    for source in &relied {
+        materials.try_push(source.material).map_err(Error::from)?;
     }
     Ok(ChainFacts {
         chain: if authorities_valid {
@@ -399,6 +439,7 @@ fn chain_facts<'d, W: Work>(
         expiry_evidence: expiry,
         statuses: statuses.into_owned(),
         materials: materials.into_owned(),
+        relied: relied.into_owned(),
         issuers: issuers.into_owned(),
         retry,
         history: Some(History {
@@ -483,6 +524,9 @@ struct MemberStatus<'d> {
     expiry: ExpiryEvidence,
     issuers: OwnedVec<RevocationIssuer>,
     records: OwnedVec<Record<'d>>,
+    /// Which of `records` says that the member is not revoked, if that is its
+    /// status.
+    relied: Option<usize>,
     retry: Option<Retry>,
 }
 
@@ -596,7 +640,11 @@ fn member_status<'d, W: Work>(
     };
     let position = |source: usize| kept.as_ref().map_or(source, |kept| kept[source]);
     let status = assessment.status();
-    let (issuers, records) = records(assessment.statements(), evidence, position)?;
+    let Stated {
+        issuers,
+        records,
+        relied,
+    } = records(assessment.statements(), status, evidence, position)?;
     let signer = member + 1 == path.members().len();
     let maximum = evidence.max_freshness_seconds;
     let retry = retry(status, assessment.statements(), signer, maximum);
@@ -605,6 +653,7 @@ fn member_status<'d, W: Work>(
         expiry: assessment.expiry_evidence(),
         issuers,
         records,
+        relied,
         retry: retry.map(|(when, source)| Retry {
             when,
             source: position(source),
@@ -636,16 +685,26 @@ fn usable<'d>(
     Ok(kept.into_owned())
 }
 
+/// What the statements about one member amount to, as in [`MemberStatus`].
+struct Stated<'d> {
+    issuers: OwnedVec<RevocationIssuer>,
+    records: OwnedVec<Record<'d>>,
+    relied: Option<usize>,
+}
+
 /// The validity of the issuer of every authenticated statement, and the
-/// statements that clear or revoke, whose sources are at `position`.
+/// statements that clear or revoke, whose sources are at `position`. They
+/// make the `status`.
 fn records<'d>(
     statements: &[Statement<'d>],
+    status: Status,
     evidence: &Evidence<'d>,
     position: impl Fn(usize) -> usize,
-) -> Result<(OwnedVec<RevocationIssuer>, OwnedVec<Record<'d>>), Error> {
+) -> Result<Stated<'d>, Error> {
     let memory = evidence.memory;
     let (mut issuers, mut records) = (memory.vector(), memory.vector());
-    for statement in statements {
+    let mut relied = None;
+    for (index, statement) in statements.iter().enumerate() {
         let Some((signer, base_signer)) = signers(statement) else {
             continue;
         };
@@ -659,17 +718,27 @@ fn records<'d>(
             Finding::Revoked(revoked) => Some((revoked.at.instant(), revoked.reason)),
             _ => continue,
         };
+        if matches!(status, Status::NotRevoked { basis, .. } if basis == index) {
+            relied = Some(records.len());
+        }
+        // A delta's finding stands only with its complete CRL.
+        let base = match statement.sources.base.zip(base_signer) {
+            Some((base, signer)) => Some(SignedSource::new(position(base), signer, evidence)?),
+            None => None,
+        };
         records.try_push(Record {
-            source: position(statement.sources.primary),
-            signer,
-            // A delta's finding stands only with its complete CRL.
-            base: statement.sources.base.map(&position).zip(base_signer),
+            source: SignedSource::new(position(statement.sources.primary), signer, evidence)?,
+            base,
             issued: statement.issued.instant(),
             fresh_before: fresh_before(statement, evidence.max_freshness_seconds),
             revoked,
         })?;
     }
-    Ok((issuers.into_owned(), records.into_owned()))
+    Ok(Stated {
+        issuers: issuers.into_owned(),
+        records: records.into_owned(),
+        relied,
+    })
 }
 
 /// The candidate signers of one CRL.

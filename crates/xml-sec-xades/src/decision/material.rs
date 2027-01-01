@@ -238,16 +238,16 @@ pub(super) fn token_materials(
     Ok(materials.into_owned())
 }
 
-/// What the signature of `certificate` rests on (EN 319 102-1 V1.4.1 §5.2.6.4
-/// step 6): the key of `issuer`, which made it. The hash is not known to the
-/// constraints here: the policy admitted the certificate's method when its
-/// signature was checked.
-pub(super) fn certificate_material(
-    certificate: &Certificate<'_>,
+/// What the signature of a certificate, a CRL or an OCSP response by `method`
+/// rests on (EN 319 102-1 V1.4.1 §5.2.6.4 step 6, §5.5.4 step 10): the key of
+/// `issuer`, which made it. The hash is not known to the constraints here: the
+/// policy admitted the method when the signature was checked.
+pub(super) fn issued_material(
+    method: AlgorithmIdentifier<'_>,
     issuer: &Certificate<'_>,
     memory: &Memory,
 ) -> Result<Material, Error> {
-    let family = rsa_family(certificate.signature_algorithm().algorithm());
+    let family = rsa_family(method.algorithm());
     Ok(Material {
         hash: None,
         scheme: Some(scheme_of(issuer, family, memory)?),

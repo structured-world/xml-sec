@@ -350,7 +350,7 @@ pub(crate) fn validate_signing_reference_request(
 /// assert_eq!(resources.len(), 1);
 /// ```
 pub struct LazyExternalResources<'s> {
-    slots: BTreeMap<String, Slot<'s>>,
+    slots: BTreeMap<Cow<'s, str>, Slot<'s>>,
     source: &'s LazyResourceSource<'s>,
     /// The octets among them the caller holds up front
     /// ([`Self::with_supplied`]).
@@ -368,7 +368,11 @@ pub type LazyResourceSource<'s> = dyn Fn(&str, usize) -> Result<Vec<u8>, usize> 
 /// The octets of one listed resource.
 enum Slot<'s> {
     /// The caller's own.
-    Held(&'s [u8]),
+    Held {
+        octets: &'s [u8],
+        /// Whether a use within its limits has read them.
+        is_read: core::cell::Cell<bool>,
+    },
     /// Fetched when first used; `None` inside is a failed fetch.
     Fetched(core::cell::OnceCell<Option<Vec<u8>>>),
 }
@@ -391,7 +395,7 @@ impl<'s> LazyExternalResources<'s> {
         Self {
             slots: keys
                 .into_iter()
-                .map(|key| (key, Slot::Fetched(core::cell::OnceCell::new())))
+                .map(|key| (key.into(), Slot::Fetched(core::cell::OnceCell::new())))
                 .collect(),
             source,
             supplied: None,
@@ -399,9 +403,9 @@ impl<'s> LazyExternalResources<'s> {
         }
     }
 
-    /// Resources whose octets the caller holds, read in place and never
-    /// copied. Like fetched ones they serve authenticated references alone
-    /// and are bounded when used. Of two under one key the last is kept.
+    /// Resources whose keys and octets the caller holds, read in place and
+    /// never copied. Like fetched ones they serve authenticated references
+    /// alone and are bounded when used. Of two under one key the last is kept.
     ///
     /// # Examples
     ///
@@ -409,15 +413,19 @@ impl<'s> LazyExternalResources<'s> {
     /// use xml_sec::xmldsig::uri::LazyExternalResources;
     ///
     /// let payload = b"payload";
-    /// let resources = LazyExternalResources::held([("urn:payload".to_owned(), &payload[..])]);
+    /// let resources = LazyExternalResources::held([("urn:payload", &payload[..])]);
     /// assert_eq!(resources.len(), 1);
     /// ```
     #[must_use]
-    pub fn held(resources: impl IntoIterator<Item = (String, &'s [u8])>) -> Self {
+    pub fn held(resources: impl IntoIterator<Item = (&'s str, &'s [u8])>) -> Self {
+        let held = |octets| Slot::Held {
+            octets,
+            is_read: core::cell::Cell::new(false),
+        };
         Self {
             slots: resources
                 .into_iter()
-                .map(|(key, octets)| (key, Slot::Held(octets)))
+                .map(|(key, octets)| (Cow::Borrowed(key), held(octets)))
                 .collect(),
             source: &|_, _| Err(0),
             supplied: None,
@@ -498,8 +506,11 @@ impl<'s> LazyExternalResources<'s> {
             return Ok(Lookup::Missing { read: 0 });
         };
         let slot = match slot {
-            Slot::Held(octets) if octets.len() > most => return Err(octets.len()),
-            Slot::Held(octets) => return Ok(Lookup::Found(key.as_str(), octets)),
+            Slot::Held { octets, .. } if octets.len() > most => return Err(octets.len()),
+            Slot::Held { octets, is_read } => {
+                is_read.set(true);
+                return Ok(Lookup::Found(key, octets));
+            }
             Slot::Fetched(slot) => slot,
         };
         let mut read = 0;
@@ -519,7 +530,7 @@ impl<'s> LazyExternalResources<'s> {
             slot.get_or_init(|| fetched);
         }
         Ok(match slot.get().and_then(|bytes| bytes.as_deref()) {
-            Some(bytes) => Lookup::Found(key.as_str(), bytes),
+            Some(bytes) => Lookup::Found(key, bytes),
             None => Lookup::Missing { read },
         })
     }
@@ -533,11 +544,11 @@ impl<'s> LazyExternalResources<'s> {
             .map(|slot| core::ptr::from_ref(slot).addr())
     }
 
-    /// The octets of `uri` if the caller holds them or an earlier use fetched
-    /// them; never fetches.
+    /// The octets of `uri` if an earlier use within its limits read them;
+    /// never reads.
     fn at_hand(&self, uri: &str) -> Option<&[u8]> {
         match self.slots.get(uri)? {
-            Slot::Held(octets) => Some(octets),
+            Slot::Held { octets, is_read } => is_read.get().then_some(*octets),
             Slot::Fetched(slot) => slot.get()?.as_deref(),
         }
     }
@@ -3223,10 +3234,8 @@ mod tests {
         // The caller's own octets are not copied, serve no key material before
         // the signature value is checked, and count as fetched ones do.
         let (small, large) = ([1_u8; 4], [2_u8; 9]);
-        let resources = LazyExternalResources::held([
-            ("urn:small".to_owned(), &small[..]),
-            ("urn:large".to_owned(), &large[..]),
-        ]);
+        let resources =
+            LazyExternalResources::held([("urn:small", &small[..]), ("urn:large", &large[..])]);
         let set = ExternalResourceSet::Lazy(&resources);
         let Ok(Lookup::Found("urn:small", octets)) = set.get_key_value("urn:small", 8) else {
             panic!("the resource is held");
@@ -3243,7 +3252,22 @@ mod tests {
         let resolver = UriReferenceResolver::new(&doc)
             .with_lazy_external_resources(&resources)
             .with_external_resource_limits(8, 16);
+        // A fragment is refused before the resource is read, so nothing of
+        // it is hashed past the limit either.
+        assert!(matches!(
+            resolver.dereference("urn:large#part"),
+            Err(TransformError::ExternalResourceFragment(_))
+        ));
+        assert_eq!(
+            resolver.external_resource_fingerprint("urn:large#part"),
+            None
+        );
         assert!(resolver.dereference("urn:small").is_ok());
+        assert!(
+            resolver
+                .external_resource_fingerprint("urn:small")
+                .is_some()
+        );
         assert!(matches!(
             resolver.dereference("urn:large"),
             Err(TransformError::Policy(
@@ -3254,6 +3278,7 @@ mod tests {
                 }
             ))
         ));
+        assert_eq!(resolver.external_resource_fingerprint("urn:large"), None);
     }
 
     #[test]

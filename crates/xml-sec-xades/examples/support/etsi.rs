@@ -65,7 +65,10 @@ const FRESHNESS_IGNORED: u64 = 100 * 366 * 86_400;
 
 /// The policy of a session that verifies under `verification`, deciding under
 /// the constraints of the `compared` profile.
-pub fn policy(verification: VerificationPolicy, compared: &VerificationPolicy) -> ValidationPolicy {
+pub fn policy(
+    verification: VerificationPolicy,
+    compared: &Arc<VerificationPolicy>,
+) -> ValidationPolicy {
     let constraints = ValidationConstraints {
         max_revocation_age_seconds: Some(FRESHNESS_IGNORED),
         // DSS's policy fails a signature without a claimed signing time
@@ -73,7 +76,8 @@ pub fn policy(verification: VerificationPolicy, compared: &VerificationPolicy) -
         required_elements: Elements::NONE.with(Element::ClaimedSigningTime),
         ..ValidationConstraints::default()
     };
-    ValidationPolicy::new(Arc::new(verification), constraints).judging_algorithms_by(compared)
+    ValidationPolicy::new(Arc::new(verification), constraints)
+        .judging_algorithms_by(Arc::clone(compared))
 }
 
 fn instant(seconds: i64) -> Instant {

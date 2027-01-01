@@ -2,7 +2,7 @@ use super::{Catalogue, LongTerm, Record, Token, data, past};
 use crate::decision::TrustedAnchor;
 use crate::decision::catalogue::{Distinct, Placed, distinct};
 use crate::decision::chains::{
-    ChainFacts, History, MemberRecords, PathFacts, Retry, Route, validity,
+    ChainFacts, History, MemberRecords, PathFacts, Retry, Route, SignedSource, validity,
 };
 use alloc::sync::Arc;
 use structured_asn1::Parser;
@@ -66,10 +66,9 @@ fn a_delta_crl_finding_keeps_its_complete_crl_as_provenance() {
     // signer travel with the finding, and a finding whose complete CRL was
     // signed by an uncatalogued certificate cannot be used at all.
     with_catalogue(|memory, [issuer, root, unknown], catalogue| {
-        let read = |base| {
+        let read = |base: Option<SignedSource<'_>>| {
             let record = Record {
-                source: 1,
-                signer: issuer,
+                source: signed(1, issuer, RSA_2048),
                 base,
                 issued: at(1_700_000_000),
                 fresh_before: None,
@@ -78,14 +77,42 @@ fn a_delta_crl_finding_keeps_its_complete_crl_as_provenance() {
             data(&[record], catalogue, memory).unwrap()
         };
 
-        let delta = read(Some((0, root)));
-        let base = delta[0].base.expect("the delta keeps its complete CRL");
+        let short = Scheme {
+            bits: 1024,
+            ..RSA_2048
+        };
+        let found = read(Some(signed(0, root, short)));
+        let delta = found[0].view();
+        let base = delta.base.expect("the delta keeps its complete CRL");
         assert_eq!(base.object, catalogue.source(0));
-        assert_eq!(delta[0].object, catalogue.source(1));
-        assert_ne!(base.issuer, delta[0].issuer);
-        assert!(read(None)[0].base.is_none());
-        assert_eq!(read(Some((0, unknown))).len(), 0);
+        assert_eq!(delta.object, catalogue.source(1));
+        assert_ne!(base.issuer, delta.issuer);
+        // Each is judged by the key that signed it.
+        for (crypto, object, scheme) in [
+            (base.crypto, base.object, short),
+            (delta.crypto, delta.object, RSA_2048),
+        ] {
+            let [crypto] = crypto else {
+                panic!("one signature: {crypto:?}");
+            };
+            assert_eq!(crypto.object, object);
+            assert_eq!(crypto.material.scheme, Some(scheme));
+        }
+        assert!(read(None)[0].view().base.is_none());
+        assert_eq!(read(Some(signed(0, unknown, RSA_2048))).len(), 0);
     });
+}
+
+/// The source at `position`, signed with the `key` of `signer`.
+fn signed<'d>(position: usize, signer: &'d Certificate<'d>, key: Scheme) -> SignedSource<'d> {
+    SignedSource {
+        position,
+        signer,
+        material: Material {
+            hash: None,
+            scheme: Some(key),
+        },
+    }
 }
 
 const RSA_2048: Scheme = Scheme {
@@ -103,9 +130,9 @@ fn one_chain<'d>(
     root: &'d Certificate<'d>,
     (source, fresh_before): (usize, Option<Instant>),
 ) -> ChainFacts<'d> {
+    let source = signed(source, root, RSA_2048);
     let record = Record {
         source,
-        signer: root,
         base: None,
         issued: at(1_789_000_000),
         fresh_before,
@@ -129,13 +156,8 @@ fn one_chain<'d>(
         },
         expiry_evidence: ExpiryEvidence::Unestablished,
         statuses: owned(memory, []),
-        materials: owned(
-            memory,
-            [Material {
-                hash: None,
-                scheme: Some(RSA_2048),
-            }],
-        ),
+        materials: owned(memory, [source.material; 2]),
+        relied: owned(memory, [source]),
         issuers: owned(memory, []),
         retry: None,
         history: Some(History {
@@ -280,6 +302,29 @@ fn an_algorithm_that_ended_after_the_signature_was_proven_does_not_refuse_it() {
 }
 
 #[test]
+fn a_status_signed_with_a_short_key_proves_nothing_at_any_time() {
+    // §5.5.4 step 10 refuses it now, and §5.6.2.2.4 step 2(d) judges the
+    // status by the constraints too: this key was never long enough.
+    let refused = Decision::Finding(SubIndication::CryptoConstraintsFailureNoPoe);
+    with_catalogue(|memory, [issuer, root, _], catalogue| {
+        let decided = |bits| {
+            let key = Scheme { bits, ..RSA_2048 };
+            let source = signed(0, root, key);
+            let mut chain = one_chain(memory, issuer, root, (0, None));
+            chain.materials = owned(memory, [VALUE[0], source.material]);
+            chain.relied = owned(memory, [source]);
+            let history = chain.history.as_mut().unwrap();
+            history.members[0].records[0].source = source;
+            let paths = paths(owned(memory, [chain]), issuer);
+            let every = (&VALUE[..], catalogue.count());
+            decide(memory, catalogue, issuer, &paths, None, every)
+        };
+        assert_eq!(decided(2048), (Decision::Passed, Decision::Passed));
+        assert_eq!(decided(1024), (refused, refused));
+    });
+}
+
+#[test]
 fn a_chain_that_is_no_candidate_in_the_past_leaves_the_others_provable() {
     // §5.6.2.1 takes no chain to an anchor not recognized for the past, so
     // that one of its keys was never long enough refuses nothing: only what
@@ -324,7 +369,9 @@ fn a_decision_on_no_past_chain_keeps_the_status_data_of_the_signer() {
         for deciding in [None, Some(0), Some(1)] {
             let value = Catalogue::VALUE;
             let own = past(value, &VALUE, issuer, &paths, deciding, catalogue, memory).unwrap();
-            assert_eq!(own.own().len(), 1, "{deciding:?}");
+            let members = &own.chains[own.status_chain].members;
+            let of_signer = &members.last().unwrap().data;
+            assert_eq!(of_signer.len(), 1, "{deciding:?}");
         }
     });
 }

@@ -54,7 +54,9 @@ use structured_xades::timestamp::{TokenProfile, TokenView};
 use structured_xades::xml::{Access, Xml as _};
 use xml_sec::document::{DocumentIdentity, NodeIdentity};
 use xml_sec::policy::TimestampTokenEncoding;
-use xml_sec::xmldsig::{DsigError, DsigStatus, FailureReason, VerifiedSession, VerifyResult};
+use xml_sec::xmldsig::{
+    DsigError, DsigStatus, FailureReason, SignatureAlgorithm, VerifiedSession, VerifyResult,
+};
 
 pub use chains::ChainRejection;
 pub(crate) use chains::refuses_chain;
@@ -365,7 +367,7 @@ pub fn decide<W: Work, R>(
     conditions: &Conditions<'_>,
     visitor: impl for<'a> FnOnce(&SignatureDecision<'a>) -> R,
 ) -> Result<R, ValidationError> {
-    if !core::ptr::eq(session.policy(), &raw const **policy.verification()) {
+    if !session.is_under(policy.verification()) {
         return Err(ValidationError::OtherPolicy);
     }
     policy.with_rules(|rules| decide_by(rules, session, signature, conditions, visitor))
@@ -1117,9 +1119,8 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         let deciding = paths
             .deciding(&views, requirements.crypto, conditions.now, memory)
             .map_err(Error::from)?;
-        let method = self.signature_method()?;
         let materials = signature_materials(
-            method,
+            self.admitted_method()?,
             self.result,
             signer,
             self.rules.reference_hashes,
@@ -1232,9 +1233,8 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         Ok(references.into_owned())
     }
 
-    fn signature_method(
-        &self,
-    ) -> Result<Option<xml_sec::xmldsig::SignatureAlgorithm>, ValidationError> {
+    /// The method of the verified signature, if the rules admit it.
+    fn admitted_method(&self) -> Result<Option<SignatureAlgorithm>, ValidationError> {
         if !is_authenticated(self.result) {
             return Ok(None);
         }
@@ -1243,6 +1243,6 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             .select_signature(self.signature)
             .map_err(Error::from)?;
         let method = selected.signature_method().map_err(Error::from)?;
-        Ok(Some(method.algorithm))
+        Ok(Some(method.algorithm).filter(|method| self.rules.admits_method(*method)))
     }
 }

@@ -737,6 +737,9 @@ pub struct VerifyContext<'a> {
     // Shared with the compiled snapshot it came from; copied only when a
     // builder method customizes it, which also drops the snapshot's identity.
     policy: Arc<crate::policy::VerificationPolicy>,
+    /// What `policy` was before one operation read the host's clock into it.
+    /// Only the context of that operation has one.
+    policy_without_time: Option<Arc<crate::policy::VerificationPolicy>>,
     identity: Option<Arc<crate::policy::PolicyIdentity>>,
     provider: &'a dyn crate::provider::CryptoProvider,
     xml_backend: crate::XmlBackend,
@@ -771,6 +774,7 @@ impl<'a> VerifyContext<'a> {
             key: None,
             key_resolver: None,
             policy: Arc::new(crate::policy::VerificationPolicy::default()),
+            policy_without_time: None,
             identity: None,
             provider: crate::provider::default_provider(),
             xml_backend: crate::XmlBackend::default(),
@@ -3310,6 +3314,7 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
                 // Without a host clock this stays `None`; key resolution then
                 // reports the missing verification time. The clock reading
                 // enforces the snapshot as published, so its identity stays.
+                captured.policy_without_time = Some(Arc::clone(&ctx.policy));
                 Arc::make_mut(&mut captured.policy)
                     .key_trust
                     .verification_time = crate::policy::clock::host_now();

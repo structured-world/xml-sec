@@ -1,10 +1,13 @@
 //! An algorithm the policy refuses says something about the document, also
 //! where a certificate status or a timestamp token uses it.
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, sync::Arc};
 
-use structured_asn1::Span;
+use structured_asn1::memory::{Memory, MemoryAccount};
+use structured_asn1::{Parser, Span};
 use structured_cms::ess;
+use structured_cms::signed::SignedData;
+use structured_cms::timestamp::{AuthorityError, AuthoritySource, RecognitionError};
 
 use super::*;
 
@@ -39,6 +42,29 @@ fn signing_certificate(cause: CmsProviderError) -> Fault {
         span,
         source: digest::DigestError::Callback(cause),
     }))
+}
+
+#[test]
+fn an_account_spent_on_a_tokens_authority_or_extensions_is_named() {
+    // Reading any CMS value takes work, and this account has none.
+    let spent = || {
+        let memory = Memory::new(Arc::new(MemoryAccount::new(1 << 10, 0)));
+        let read = SignedData::read(&Parser::der(memory), &[0x30, 0], 0).map(|_| ());
+        read.expect_err("no work to read it with")
+    };
+    for error in [
+        InfoCheckError::Authority(AuthorityError {
+            source: AuthoritySource::Certificate,
+            cause: spent(),
+        }),
+        InfoCheckError::Recognition(RecognitionError::Processing(spent())),
+    ] {
+        assert_eq!(
+            information(&error),
+            Fault::Account(MemoryError::WorkExceeded),
+            "{error:?}"
+        );
+    }
 }
 
 #[test]
