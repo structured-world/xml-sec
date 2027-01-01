@@ -4,7 +4,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use structured_asn1::Parser;
-use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
+use structured_asn1::memory::{Memory, MemoryAccount};
 use structured_ltv::validation::{
     Constraints, Elements, Family, Hash, HashRule, Material, Requirements,
 };
@@ -12,19 +12,13 @@ use structured_pkix::Certificate;
 use structured_pkix::algorithm;
 use structured_pkix::path::EffectiveKey;
 use structured_pkix::temporal::Instant;
-use structured_xades::timestamp::TokenProfile;
-use xml_sec::XmlDocument;
 use xml_sec::policy::CertificateSignatureAlgorithms;
 use xml_sec::provider::X509SignatureAlgorithm;
-use xml_sec::xmldsig::{
-    DefaultKeyResolver, DigestAlgorithm, KeyResolverConfig, PqAlgorithm, SignatureAlgorithm,
-    VerificationRequest, VerifyContext, with_verified_request,
-};
+use xml_sec::xmldsig::{DigestAlgorithm, PqAlgorithm, SignatureAlgorithm};
 
-use super::super::{issued, provable, reading::is_token_readable};
+use super::super::{issued, provable};
 use super::{SignatureMaterials, hash_beside_list, issued_material, method_hashes, octet_bits};
 use super::{suite_of, value_scheme};
-use crate::Document;
 
 /// Signed with `sha256WithRSAEncryption`.
 const PKCS1: &[u8] = include_bytes!("../../../tests/fixtures/levels/root.der");
@@ -247,57 +241,6 @@ fn a_listed_method_answers_for_the_hash_it_names_alone() {
         let found = hash_beside_list(used, digest, admitted);
         assert_eq!(found, judged, "{used:?} {digest:?} {admitted:?}");
     }
-}
-
-#[test]
-fn a_token_the_account_cannot_hold_is_not_read_again() {
-    // A profile that takes BER reads a token that is not DER once more. What
-    // the account refused is no such token: the first refusal is the answer,
-    // after the same work as under the profile that never reads twice.
-    let xml = include_str!("../../../tests/fixtures/levels/b-t.xml");
-    let document = XmlDocument::parse(xml).unwrap();
-    let work = Memory::new(Arc::new(MemoryAccount::new(1 << 24, 1 << 30)));
-    let resolver = DefaultKeyResolver::new(KeyResolverConfig::default());
-    let context = VerifyContext::new().key_resolver(&resolver);
-    let request = VerificationRequest::default();
-    with_verified_request(&document, &context, &request, &work, |session| {
-        let view = session.view();
-        let root = view.node_of_identity(view.root()).unwrap();
-        let token = root
-            .descendants()
-            .find(|node| node.tag_name().name() == "EncapsulatedTimeStamp")
-            .unwrap();
-        let token = view.identity_of(token).unwrap();
-        let document = Document::new(&session);
-        let read = |limit, profile| {
-            let memory = Memory::new(Arc::new(MemoryAccount::new(limit, 1 << 24)));
-            let parser = Parser::der(memory.clone());
-            let reader = parser.read(&[], 0).unwrap();
-            let read = is_token_readable(&document, token, &reader, profile);
-            let read = read.map_err(|error| error.account_refusal());
-            (read, memory.work_used())
-        };
-        let mut refused = 0;
-        for limit in (0..1 << 15).step_by(64) {
-            let once = read(limit, TokenProfile::Etsi);
-            let other = read(limit, TokenProfile::Cms);
-            assert_eq!(other.0, once.0, "{limit}");
-            // Hash maps make the work of equal runs differ by a few units,
-            // and decoding the token again takes thousands.
-            assert!(
-                other.1.abs_diff(once.1) < 200,
-                "{limit}: {other:?} {once:?}"
-            );
-            if once.0 == Err(Some(MemoryError::LimitExceeded)) {
-                refused += 1;
-            } else {
-                assert_eq!(once.0, Ok(true), "{limit}");
-            }
-        }
-        assert_ne!(refused, 0);
-        Ok(())
-    })
-    .unwrap();
 }
 
 #[test]

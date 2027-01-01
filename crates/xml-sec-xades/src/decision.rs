@@ -16,6 +16,7 @@ mod policy;
 mod reading;
 mod signer;
 mod stamps;
+mod timestamps;
 
 use alloc::boxed::Box;
 
@@ -33,9 +34,7 @@ use material::{
     SignatureMaterials, Suite, reference_state, signature_materials, signed_objects, suite_of,
     value_state,
 };
-use reading::{
-    Carried, Signed, Sources, Timestamps, Values, Withheld, declares_signed_properties, leave_out,
-};
+use reading::{Signed, Sources, Values, declares_signed_properties, leave_out};
 use signer::{Candidates, Identified, Search};
 use stamps::{Stamps, TokenScope};
 use structured_asn1::memory::{Memory, OwnedVec, Work};
@@ -53,10 +52,9 @@ use structured_pkix::path::Anchor;
 use structured_pkix::temporal::{Instant, LeapTable};
 use structured_xades::container::Syntax;
 use structured_xades::counter::Binding;
-use structured_xades::timestamp::{TokenProfile, TokenView};
 use structured_xades::xml::{Access, Xml as _};
-use xml_sec::document::{DocumentIdentity, NodeIdentity};
-use xml_sec::policy::TimestampTokenEncoding;
+use timestamps::{Timestamps, Tokens};
+use xml_sec::document::NodeIdentity;
 use xml_sec::xmldsig::{DsigError, DsigStatus, FailureReason, VerifiedSession, VerifyResult};
 
 pub(crate) use catalogue::is_same;
@@ -262,10 +260,9 @@ impl<'a> SignatureDecision<'a> {
         self.token_faults
     }
 
-    /// Timestamp properties over references that were not looked at and are
-    /// not among [`Self::tokens`]: they use the names of ETSI TS 101 903 in an
-    /// EN 319 132-1 signature, and the policy does not admit those or the
-    /// signature uses both kinds.
+    /// Timestamps over references that were not looked at, in the names of
+    /// ETSI TS 101 903 in an EN 319 132-1 signature: the policy does not admit
+    /// those names, or the signature uses both kinds.
     #[must_use]
     pub fn unsupported_timestamps(&self) -> &'a [NodeIdentity] {
         self.unsupported_timestamps
@@ -273,8 +270,9 @@ impl<'a> SignatureDecision<'a> {
 
     /// What each timestamp token that is not among [`Self::tokens`] because it
     /// does not read stamps, in the order of the format; [`Self::unread`] has
-    /// the first cause. Before ETSI TS 101 903 V1.3.2 a readable token over
-    /// the property of such a one is here too: its input is not known.
+    /// the first cause. An `XMLTimeStamp` is one of these. A property that does
+    /// not read counts once, whatever its tokens. A timestamp over one of these is judged all the same: its
+    /// input is the document as it is.
     #[must_use]
     pub fn unread_timestamps(&self) -> &'a [TimestampRole] {
         self.unread_timestamps
@@ -419,25 +417,22 @@ fn decide_by<W: Work, R>(
     // Properties are read only of a signature some key verified, so nothing
     // unsigned is read of another.
     let mut sources = memory.vector().into_owned();
-    let mut timestamps = None;
-    let mut unsupported = memory.vector().into_owned();
+    let mut timestamps = Timestamps::none(memory);
     if let Some(signed) = &signed {
         let (found, cause) = signed.embedded(&document, &access, &reader, memory)?;
         sources = found;
         if let Some(cause) = cause {
             unread.get_or_insert(cause);
         }
-        match signed.timestamps(session, &access, &mut unsupported) {
-            Ok(found) => timestamps = Some(found),
-            Err(error) => leave_out(&mut unread, error)?,
-        }
+        timestamps = signed.timestamps(&document, &access, &reader, &mut unread)?;
     }
     if let Some(enclosing) = &enclosing {
         let from = enclosing.original().parent();
         add_countersigned(&document, &access, &reader, from, &mut sources, &mut unread)?;
     }
     let values = Values::parse(&sources, &reader, memory, &mut unread)?;
-    let scope = Scope {
+    let tokens = timestamps.tokens(&reader, memory, &mut unread)?;
+    Scope {
         session,
         document: &document,
         access: &access,
@@ -446,7 +441,9 @@ fn decide_by<W: Work, R>(
         signed: signed.as_ref(),
         unconfirmed,
         values: &values,
-        unsupported: &unsupported,
+        timestamps: &timestamps,
+        tokens: &tokens,
+        unread: unread.as_ref(),
         countersigns,
         enclosing: enclosing.as_ref(),
         parser: &parser,
@@ -454,46 +451,8 @@ fn decide_by<W: Work, R>(
         stated: &stated,
         rules,
         conditions,
-    };
-    let Some(signed) = &signed else {
-        let none = Unread {
-            cause: unread.as_ref(),
-            timestamps: &[],
-        };
-        return scope.decide(None, none, visitor);
-    };
-    let profile = match session.timestamp_token_encoding() {
-        TimestampTokenEncoding::Declared => TokenProfile::Etsi,
-        TimestampTokenEncoding::Ber => TokenProfile::Cms,
-    };
-    let mut visitor = Some(visitor);
-    if let Some(timestamps) = &timestamps {
-        let all = Unread {
-            cause: unread.as_ref(),
-            timestamps: &[],
-        };
-        match scope.decide_over(timestamps, profile, all, &mut visitor) {
-            Ok(decided) => return decided,
-            Err(error) => leave_out(&mut unread, error)?,
-        }
     }
-    scope.decide_over_rest(signed, timestamps.as_ref(), profile, unread, visitor)
-}
-
-/// What of the unsigned and signed properties the decision goes without.
-#[derive(Clone, Copy)]
-struct Unread<'u> {
-    /// The first cause.
-    cause: Option<&'u ValidationError>,
-    /// What each timestamp property or token passed over stamps.
-    timestamps: &'u [TimestampRole],
-}
-
-/// What one attempt without the properties and tokens passed over comes to.
-enum Step<R> {
-    Decided(Result<R, ValidationError>),
-    /// Those to pass over in the next one.
-    Withhold(Withheld),
+    .decide(visitor)
 }
 
 /// Those of a signature's `materials` whose use can be proven to precede the
@@ -598,15 +557,6 @@ fn add_countersigned<'a, 'v, 's, 'i, W: Work>(
     }
 }
 
-type Tokens<'t> = TokenView<'t, NodeIdentity, DocumentIdentity, u64>;
-
-/// The timestamp properties of the signature and their tokens, frozen.
-struct Pools<'p, 't, 'a, 'v, 's, 'i, W: Work> {
-    operation: &'p Reader<'t>,
-    tokens: &'p Tokens<'t>,
-    timestamps: &'p Timestamps<'p, 'a, 'v, 's, 'i, W>,
-}
-
 /// One signature and everything the decision reads about it.
 struct Scope<'c, 'a, 'v, 's, 'i, W: Work> {
     session: &'c VerifiedSession<'v, 's, 'i, W>,
@@ -620,8 +570,11 @@ struct Scope<'c, 'a, 'v, 's, 'i, W: Work> {
     unconfirmed: bool,
     /// What its unsigned properties embed.
     values: &'c Values<'c>,
-    /// Its timestamps in names that are not read.
-    unsupported: &'c [NodeIdentity],
+    timestamps: &'c Timestamps<'c, 'a, 'v, 's, 'i, W>,
+    /// The tokens of those timestamps that read.
+    tokens: &'c Tokens<'c>,
+    /// The first cause of what does not read.
+    unread: Option<&'c ValidationError>,
     countersigns: Option<bool>,
     enclosing: Option<&'c BindingIn<'a, 'v, 's, 'i, W>>,
     parser: &'c Parser,
@@ -649,12 +602,11 @@ impl<'c> Supplied<'c> {
     }
 }
 
-impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
+impl<'c, W: Work> Scope<'c, '_, '_, '_, '_, W> {
     /// Every certificate the signature, its tokens and its validation data
     /// carry or the caller supplies, with the element carrying each.
     fn certificates<'d>(
         &self,
-        tokens: Option<&'d Tokens<'d>>,
         key_info: &'d [(NodeIdentity, Certificate<'d>)],
         supplied: [&'d [Certificate<'d>]; 2],
         basic: &'d [Placed<'d, &'d BasicResponse<'d>>],
@@ -674,11 +626,11 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         for (node, certificate) in key_info.iter().chain(&self.values.certificates) {
             add(certificate, Some(*node))?;
         }
-        if let Some(tokens) = tokens {
-            for (source, reading) in tokens.sources().iter().zip(tokens.readings()) {
-                for certificate in reading.token().message().certificates() {
-                    add(certificate, Some(source.location().node))?;
-                }
+        for token in self.tokens.all() {
+            let entry = token.entry();
+            let node = entry.source().location().node;
+            for certificate in entry.reading().token().message().certificates() {
+                add(certificate, Some(node))?;
             }
         }
         // A delegated responder's certificate may travel only inside its
@@ -692,143 +644,6 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             add(certificate, None)?;
         }
         distinct(&placed, memory)
-    }
-
-    /// Decide over the tokens of `timestamps`. The outer error is that of a
-    /// pool that did not open, which leaves `visitor` in place.
-    fn decide_over<R, V: for<'d> FnOnce(&SignatureDecision<'d>) -> R>(
-        &self,
-        timestamps: &Timestamps<'_, 'a, 'v, 's, 'i, W>,
-        profile: TokenProfile,
-        unread: Unread<'_>,
-        visitor: &mut Option<V>,
-    ) -> Result<Result<R, ValidationError>, ValidationError> {
-        let decided =
-            timestamps.with_tokens(self.document, self.reader, profile, |operation, tokens| {
-                let pools = Pools {
-                    operation,
-                    tokens: &tokens,
-                    timestamps,
-                };
-                let visitor = visitor.take()?;
-                Some(self.decide(Some(&pools), unread, visitor))
-            })?;
-        Ok(decided.unwrap_or_else(|| Err(Error::Changed.into())))
-    }
-
-    /// Decide over what is left without the properties and tokens that do not
-    /// read: one of them says nothing of the others, and keeps all from being
-    /// read together. `timestamps` are the properties, where they do read.
-    fn decide_over_rest<R, V: for<'d> FnOnce(&SignatureDecision<'d>) -> R>(
-        &self,
-        signed: &Signed<'a, 'v, 's, 'i, W>,
-        timestamps: Option<&Timestamps<'_, 'a, 'v, 's, 'i, W>>,
-        profile: TokenProfile,
-        mut unread: Option<ValidationError>,
-        mut visitor: Option<V>,
-    ) -> Result<R, ValidationError> {
-        let memory = self.parser.memory();
-        let none = memory.vector().into_owned();
-        // Whether the tokens that are left were looked at one by one.
-        let mut is_scanned = timestamps.is_some();
-        let mut withheld = match timestamps {
-            Some(timestamps) => {
-                timestamps.unreadable(signed, self.document, self.reader, profile, none)
-            }
-            None => signed.malformed(self.document, none),
-        };
-        // Passing over a property can change which names are read, and those
-        // read then can have faults of their own: look again until none is
-        // found.
-        loop {
-            let Withheld { elements, roles } = match withheld {
-                Ok(withheld) => withheld,
-                Err(error) => {
-                    leave_out(&mut unread, error)?;
-                    break;
-                }
-            };
-            let (known, was_scanned) = (elements.len(), is_scanned);
-            let step = self.without(signed, elements, |document, read| {
-                let (timestamps, unsupported) = match read {
-                    Ok(read) => read,
-                    Err(error) => {
-                        leave_out(&mut unread, error)?;
-                        is_scanned = false;
-                        return signed.malformed(document, roles).map(Step::Withhold);
-                    }
-                };
-                if is_scanned {
-                    let rest = Unread {
-                        cause: unread.as_ref(),
-                        timestamps: &roles,
-                    };
-                    let scope = Scope {
-                        unsupported,
-                        ..*self
-                    };
-                    match scope.decide_over(timestamps, profile, rest, &mut visitor) {
-                        Ok(decided) => return Ok(Step::Decided(decided)),
-                        Err(error) => leave_out(&mut unread, error)?,
-                    }
-                }
-                is_scanned = true;
-                timestamps
-                    .unreadable(signed, document, self.reader, profile, roles)
-                    .map(Step::Withhold)
-            });
-            withheld = match step {
-                Ok(Step::Decided(decided)) => return decided,
-                Ok(Step::Withhold(found)) => {
-                    let is_first_scan = is_scanned && !was_scanned;
-                    if found.elements.len() == known && !is_first_scan {
-                        break;
-                    }
-                    Ok(found)
-                }
-                Err(error) => Err(error),
-            };
-        }
-        // Which of them do not read cannot be told, so none is known to.
-        let roles = signed.stamped(self.document, self.unsupported, memory)?;
-        let none = Unread {
-            cause: unread.as_ref(),
-            timestamps: &roles,
-        };
-        let visitor = visitor.ok_or(Error::Changed)?;
-        self.decide(None, none, visitor)
-    }
-
-    /// Run `visitor` over the timestamp properties of `signed` as they read
-    /// without `elements`, and those then in names that are not read: which
-    /// names are depends on what is left. It is given the error where they do
-    /// not read.
-    fn without<R>(
-        &self,
-        signed: &Signed<'a, 'v, 's, 'i, W>,
-        elements: OwnedVec<NodeIdentity>,
-        visitor: impl FnOnce(
-            &Document<'a, 'v, 's, 'i, W>,
-            Result<(&Timestamps<'_, 'a, 'v, 's, 'i, W>, &[NodeIdentity]), ValidationError>,
-        ) -> Result<R, ValidationError>,
-    ) -> Result<R, ValidationError> {
-        let session = self.document.session();
-        let document = Document::without(session, elements);
-        let access = Access::new(&document, document.snapshot(), session.execution());
-        // The historical readers list the properties with the signed ones.
-        let again = match signed {
-            Signed::Current { .. } => None,
-            Signed::Historical(_) => match Signed::read(session, &access, self.signature) {
-                Ok(again) => Some(again.ok_or(Error::Changed)?),
-                Err(error) => return visitor(&document, Err(error)),
-            },
-        };
-        let signed = again.as_ref().unwrap_or(signed);
-        let mut unsupported = self.parser.memory().vector().into_owned();
-        match signed.timestamps(session, &access, &mut unsupported) {
-            Ok(timestamps) => visitor(&document, Ok((&timestamps, &unsupported))),
-            Err(error) => visitor(&document, Err(error)),
-        }
     }
 
     /// The values named `local` in the `X509Data` of the signature's
@@ -866,11 +681,9 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         Ok(values.into_owned())
     }
 
-    /// Decide over `pools`, or over the signature alone without them.
+    /// Decide over everything that was read.
     fn decide<R>(
         &self,
-        pools: Option<&Pools<'_, '_, 'a, 'v, 's, 'i, W>>,
-        unread: Unread<'_>,
         visitor: impl for<'d> FnOnce(&SignatureDecision<'d>) -> R,
     ) -> Result<R, ValidationError> {
         let memory = self.parser.memory();
@@ -891,19 +704,9 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             .read(&[], 0)
             .map_err(ValidationError::Operation)?;
         let external = External::read(self.parser, &self.inputs(), &supplied_parent)?;
-        let mut lost = None;
-        let carried = match pools {
-            Some(pools) => Carried::read(pools.tokens, pools.operation, memory, &mut lost)?,
-            None => Carried::none(memory),
-        };
-        let unread = Unread {
-            cause: unread.cause.or(lost.as_ref()),
-            ..unread
-        };
-        let token_view = pools.map(|pools| pools.tokens);
-        let (lists, basic) = self.status_sources(&own_lists, &carried, &external)?;
+        let (lists, basic) = self.status_sources(&own_lists, &external)?;
         let named = [&*supplied.named, configured];
-        let certificates = self.certificates(token_view, &key_info, named, &basic)?;
+        let certificates = self.certificates(&key_info, named, &basic)?;
         let responses = distinct(&basic, memory)?;
         let mut offered = memory.vector();
         for anchor in anchors {
@@ -933,7 +736,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             now: conditions.now,
             memory,
         };
-        let tokens = pools.map_or(0, |pools| pools.tokens.sources().len());
+        let tokens = self.tokens.judged.len();
         let catalogue = Catalogue::new(tokens, &certificates, &lists, &responses, memory)?;
         let mut own = memory.vector();
         for (_, certificate) in &key_info {
@@ -950,20 +753,14 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             &self.result.status,
             &evidence,
         )?;
-        let stamps = match pools {
-            Some(pools) => {
-                let named = (&*supplied.named, &supplied_parent);
-                self.stamps(pools, &key_info, named, &evidence, &catalogue)?
-            }
-            None => Stamps::none(memory),
-        };
-        self.conclude(signer, stamps, &evidence, &catalogue, unread, visitor)
+        let named = (&*supplied.named, &supplied_parent);
+        let stamps = self.stamps(&key_info, named, &evidence, &catalogue)?;
+        self.conclude(signer, stamps, &evidence, &catalogue, visitor)
     }
 
     /// Check every timestamp token of the signature's own properties.
     fn stamps<'d>(
         &self,
-        pools: &'d Pools<'d, 'd, 'a, 'v, 's, 'i, W>,
         key_info: &'d [(NodeIdentity, Certificate<'d>)],
         (named, named_parent): (&'d [Certificate<'d>], &'d Reader<'d>),
         evidence: &Evidence<'d>,
@@ -985,16 +782,17 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         let incorporated = read_certificates(self.parser, &der)?;
         TokenScope {
             access: self.access,
-            timestamps: pools.timestamps,
+            timestamps: self.timestamps,
+            tokens: &self.tokens.judged,
             check: OwnCheck {
                 document: self.document,
-                stamped: pools.timestamps.stamped(),
+                stamped: self.timestamps.stamped(),
                 stated: self.stated,
                 reader: self.reader,
                 utc: self.conditions.utc,
                 reference: Some(END_OF_TIME),
-                tokens: pools.tokens,
-                operation: pools.operation,
+                tokens: self.tokens.set(),
+                operation: self.reader,
                 supplied: [named, &incorporated],
                 supplied_parent: named_parent,
             },
@@ -1046,7 +844,6 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     fn status_sources<'d>(
         &self,
         key_info: &'d [(NodeIdentity, CertificateList<'d>)],
-        carried: &'d Carried<'d>,
         external: &'d External<'d>,
     ) -> Result<
         (
@@ -1075,10 +872,11 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             })
         };
         let embedded = key_info.iter().chain(&self.values.lists);
-        for (node, list) in embedded.chain(&carried.lists) {
+        for (node, list) in embedded.chain(&self.tokens.lists) {
             add_list(list, Some(*node))?;
         }
-        for (node, response) in self.values.responses.iter().chain(&carried.responses) {
+        let embedded = self.values.responses.iter();
+        for (node, response) in embedded.chain(&self.tokens.responses) {
             add_response(response, Some(*node))?;
         }
         for list in external.crls() {
@@ -1097,7 +895,6 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         mut stamps: Stamps,
         evidence: &Evidence<'d>,
         catalogue: &Catalogue<'_>,
-        unread: Unread<'_>,
         visitor: impl for<'r> FnOnce(&SignatureDecision<'r>) -> R,
     ) -> Result<R, ValidationError> {
         let memory = evidence.memory;
@@ -1116,10 +913,10 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             chains: &[],
             tokens: &[],
             token_faults: &stamps.faults,
-            unsupported_timestamps: self.unsupported,
-            unread_timestamps: unread.timestamps,
+            unsupported_timestamps: &self.timestamps.unsupported,
+            unread_timestamps: &self.tokens.unread,
             truncated: truncated || stamps.truncated,
-            unread: unread.cause,
+            unread: self.unread,
         };
         // A reference the policy refuses was never digested: the constraints
         // on the signature fail before any building block runs.
@@ -1165,7 +962,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             paths: &views,
             truncated: paths.truncated,
             order: Order::Coherent,
-            signature_timestamp: stamps.has_signature_timestamp(unread.timestamps),
+            signature_timestamp: stamps.has_signature_timestamp(&self.tokens.unread),
             signature_timestamps: &stamps.signature,
             claimed_signing_time: claimed_time,
             utc: Some(conditions.utc),

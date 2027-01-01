@@ -28,6 +28,7 @@ struct Found {
     best: Option<i64>,
     tokens: Vec<(TimestampRole, TokenIntegrity, Option<Decision>)>,
     faults: usize,
+    lost: Vec<TimestampRole>,
     unread: bool,
 }
 
@@ -42,6 +43,7 @@ fn found(decision: &SignatureDecision<'_>) -> Found {
             .map(|token| (token.role(), token.integrity(), token.current()))
             .collect(),
         faults: decision.token_faults().len(),
+        lost: decision.unread_timestamps().to_vec(),
         unread: decision.unread().is_some(),
     }
 }
@@ -147,10 +149,9 @@ fn an_archived_historical_signature_has_both_tokens_judged() {
 }
 
 #[test]
-fn a_timestamp_over_an_unreadable_one_is_left_out_with_it() {
-    // An archive timestamp takes in the signature timestamps before it. Once
-    // one of them does not read, its own input is not known, so its imprint
-    // is no evidence of a change; a timestamp beside it still counts.
+fn a_timestamp_over_an_unreadable_one_is_still_judged() {
+    // An archive timestamp takes in the signature timestamps before it as the
+    // document has them, whether their tokens or their fields read or not.
     let fixture = Fixture::historical();
     for (profile, response) in &RESPONSES[1..] {
         let mut document = timestamped(&fixture, *profile, response);
@@ -195,16 +196,170 @@ fn a_timestamp_over_an_unreadable_one_is_left_out_with_it() {
             let found = read(&unreadable);
             assert!(found.unread, "{profile:?}");
             assert_eq!(found.decision, Decision::Passed, "{profile:?}: {found:?}");
+            let roles_and_integrity: Vec<_> = found
+                .tokens
+                .iter()
+                .map(|token| (token.0, token.1))
+                .collect();
             assert_eq!(
-                found.tokens,
-                [(
-                    TimestampRole::Signature,
-                    TokenIntegrity::Intact,
-                    Some(Decision::Passed)
-                )],
+                roles_and_integrity,
+                [
+                    (TimestampRole::Signature, TokenIntegrity::Intact),
+                    (archived.0, archived.1)
+                ],
                 "{profile:?}"
             );
         }
+    }
+}
+
+/// The answers of another TSA, whose certificate its tokens carry, to requests
+/// for the signature, its two signature timestamps and its references, the
+/// token of the first timestamp being `AAAA`.
+const OVER_UNREADABLE: [(Profile, &[u8]); 2] = [
+    (
+        Profile::V111,
+        include_bytes!("../fixtures/content/x-unreadable-v111.tsr"),
+    ),
+    (
+        Profile::V122,
+        include_bytes!("../fixtures/content/x-unreadable-v122.tsr"),
+    ),
+];
+
+/// The signature of `profile` with an unreadable signature timestamp before
+/// its own one, empty reference properties and a timestamp over them all that
+/// has the token of `response` and names `targets`.
+fn over_unreadable(profile: Profile, response: &[u8], targets: [&str; 5]) -> XmlDocument {
+    let (_, own) = RESPONSES
+        .into_iter()
+        .find(|(own, _)| *own == profile)
+        .expect("a fixture of the vocabulary");
+    let document = timestamped(&Fixture::historical(), profile, own);
+    let xml = document.as_xml();
+    let open = "<ns1:SignatureTimeStamp ";
+    let close = "</ns1:SignatureTimeStamp>";
+    let start = xml.find(open).expect("a timestamp");
+    let end = xml.find(close).expect("its end") + close.len();
+    let named = |id: &str| xml[start..end].replacen(open, &format!("{open}Id=\"{id}\" "), 1);
+    let with_token = |stamp: &str, token: &str| {
+        let value = stamp.find("TimeStamp>").expect("a token") + "TimeStamp>".len();
+        let rest = stamp[value..].find('<').expect("its end tag");
+        [&stamp[..value], token, &stamp[value + rest..]].concat()
+    };
+    let broken = with_token(&named("broken"), "AAAA");
+    let references = ["CompleteCertificateRefs", "CompleteRevocationRefs"].map(|name| {
+        let namespace = profile.namespace();
+        format!("<x:{name} xmlns:x=\"{namespace}\" Id=\"{name}\"></x:{name}>")
+    });
+    // The input names one element: V1.1.1 in a HashDataInfo with transforms of
+    // its own, V1.2.2 in an Include.
+    let input = match profile {
+        Profile::V111 => "HashDataInfo",
+        _ => "Include",
+    };
+    let stamp = named("outer").replace("SignatureTimeStamp", "SigAndRefsTimeStamp");
+    let first = stamp.find(&format!("<ns1:{input}")).expect("its input");
+    let last = match profile {
+        Profile::V111 => stamp.find("<ns1:EncapsulatedTimeStamp"),
+        _ => stamp.find("<ds:CanonicalizationMethod"),
+    }
+    .expect("the end of its input");
+    let inputs = targets.map(|id| stamp[first..last].replacen("#sig-value", &format!("#{id}"), 1));
+    // RFC 3161 §2.4.2: the token follows the status in the response.
+    let token = response
+        .windows(2)
+        .skip(1)
+        .position(|pair| pair == [0x30, 0x82])
+        .expect("a token")
+        + 1;
+    let token = structured_base64::STANDARD
+        .encode(&response[token..])
+        .expect("the token is encoded");
+    let outer = [&stamp[..first], &inputs.concat(), &stamp[last..]].concat();
+    let added = [
+        broken,
+        named("own"),
+        references.concat(),
+        with_token(&outer, &token),
+    ]
+    .concat();
+    XmlDocument::parse([&xml[..start], &added, &xml[end..]].concat()).expect("the document parses")
+}
+
+/// What a timestamp over the signature and its references names, in the order
+/// of ETSI TS 101 903 V1.1.1 §7.6.1 and V1.2.2 §7.6.1.
+const TARGETS: [&str; 5] = [
+    "sig-value",
+    "broken",
+    "own",
+    "CompleteCertificateRefs",
+    "CompleteRevocationRefs",
+];
+
+#[test]
+fn a_token_over_an_unreadable_one_is_intact() {
+    // The input is the octets of the elements. A CMS token that does not read
+    // is among them like any other text, so nothing of the input is lost.
+    for (profile, response) in OVER_UNREADABLE {
+        let found = decided(&over_unreadable(profile, response, TARGETS), &CRLS);
+        let tokens: Vec<_> = found
+            .tokens
+            .iter()
+            .map(|token| (token.0, token.1))
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                (TimestampRole::Signature, TokenIntegrity::Intact),
+                (
+                    TimestampRole::SignatureAndReferences,
+                    TokenIntegrity::Intact
+                )
+            ],
+            "{profile:?}"
+        );
+        assert_eq!(found.decision, Decision::Passed, "{profile:?}: {found:?}");
+        assert_eq!((found.faults, found.unread), (0, true), "{profile:?}");
+    }
+}
+
+#[test]
+fn an_xml_timestamp_is_there_and_does_not_read() {
+    // The original grammars have the element, so the property itself reads. It
+    // is a signature timestamp all the same, which a delay is measured to.
+    for (profile, response) in RESPONSES {
+        let document = timestamped(&Fixture::historical(), profile, response);
+        let xml = document.as_xml();
+        let name = "EncapsulatedTimeStamp>";
+        let tag = xml.find(name).expect("a token");
+        let start = xml[..tag].rfind('<').expect("its tag");
+        let end = xml.rfind(name).expect("its end tag") + name.len();
+        let prefix = &xml[start + 1..tag];
+        let token = format!("<{prefix}XMLTimeStamp><Token/></{prefix}XMLTimeStamp>");
+        let xml = [&xml[..start], &token, &xml[end..]].concat();
+        let document = XmlDocument::parse(&xml).expect("the document parses");
+        let found = decided(&document, &CRLS);
+        assert!(found.tokens.is_empty() && found.unread, "{profile:?}");
+        assert_eq!(found.lost, [TimestampRole::Signature], "{profile:?}");
+        assert_eq!(found.best, Some(AT), "{profile:?}");
+    }
+}
+
+#[test]
+fn an_input_that_is_lost_is_no_mismatch_and_proves_nothing() {
+    // The same token in a property that names an element the document does not
+    // have: what it stamps is not known, so there is a cause and no imprint
+    // compared.
+    for (profile, response) in OVER_UNREADABLE {
+        let mut targets = TARGETS;
+        targets[1] = "absent";
+        let found = decided(&over_unreadable(profile, response, targets), &CRLS);
+        let outer = found.tokens.last().expect("the outer token");
+        assert_eq!(outer.0, TimestampRole::SignatureAndReferences);
+        assert_eq!(outer.1, TokenIntegrity::Rejected, "{profile:?}");
+        assert_ne!(outer.2, Some(Decision::Passed), "{profile:?}");
+        assert_eq!(found.faults, 1, "{profile:?}");
     }
 }
 

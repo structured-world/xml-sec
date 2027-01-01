@@ -7,9 +7,9 @@
 //! of that validation data the document holds and which it lacks.
 
 use super::{
-    Error, External, Inputs, N, NoFormats, Outcome, TimestampFailure, Tokens, actor_paths,
-    bound_paths, census, incorporated_certificates, participant_paths, read_certificates,
-    status_sources, token_signer, unrecognized,
+    Error, External, Inputs, N, NoFormats, Outcome, TimestampFailure, TokenSet, Tokens,
+    actor_paths, bound_paths, census, incorporated_certificates, participant_paths,
+    read_certificates, status_sources, token_signer, unrecognized,
 };
 use crate::accuracy;
 use crate::basic::{ValidationError, counter_fact};
@@ -334,8 +334,9 @@ impl<'v, 's, 'i, W: Work> Scope<'_, '_, 'v, 's, 'i, '_, W> {
         let mut actors = self.parser.memory().vector();
         for ordinal in 0..tokens.sources().len() {
             let property = tokens.sources()[ordinal].property();
+            let all = TokenSet::Complete(tokens);
             let Some((certificate, parent)) =
-                token_signer(tokens, ordinal, certificates, supplied_parent)?
+                token_signer(all, ordinal, certificates, supplied_parent)?
             else {
                 return Ok(Err((property, TimestampFailure::MissingSigner)));
             };

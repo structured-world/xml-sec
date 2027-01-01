@@ -23,7 +23,7 @@ features = ["produce", "xslt"]
 
 [dependencies]
 xml-sec = { version = "0.12.0", path = "../..", default-features = false, features = ["xmldsig", "c14n", "cms"] }
-structured-xades = { version = "0.37",default-features = false, features = ["alloc"] }
+structured-xades = { version = "0.37.1", default-features = false, features = ["alloc"] }
 structured-asn1 = { version = "0.37",default-features = false, features = ["alloc"] }
 structured-pkix = { version = "0.37",default-features = false, features = ["alloc"] }
 structured-cms = { version = "0.37",default-features = false, features = ["alloc"] }

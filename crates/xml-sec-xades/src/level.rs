@@ -49,12 +49,12 @@ use structured_xades::prepare::Prepared;
 use structured_xades::reference::VisitError;
 use structured_xades::renewed::{self, PairCheck, PairOutcome};
 use structured_xades::timestamp::{
-    self, CarriedMaterial, Check, Input, RequirementError, Role, TimestampSelection, TokenProfile,
-    TokenView,
+    self, CarriedMaterial, Check, Input, RequirementError, RetainedReading, Role,
+    TimestampSelection, TokenEntry, TokenProfile, TokenReading, TokenView,
 };
 use structured_xades::unsigned::Requirements;
 use structured_xades::xml::{Access, Xml};
-use structured_xades::{binding, extended, legacy};
+use structured_xades::{binding, legacy};
 use xml_sec::document::{DocumentIdentity, NodeIdentity};
 use xml_sec::policy::TimestampTokenEncoding;
 use xml_sec::xmldsig::cms::CmsProvider;
@@ -435,19 +435,58 @@ fn certificate_pool<'p, 't>(
 /// A completed negative fact about one timestamp property.
 type TokenFailure = (N, TimestampFailure);
 
+/// One token read apart from those beside it.
+pub(crate) type Reading<'t> = RetainedReading<'t, N, D, G>;
+
+/// The tokens a check finds its own token and that token's signer among.
+#[derive(Clone, Copy)]
+pub(crate) enum TokenSet<'p, 't> {
+    /// Every token of the properties, all of which read.
+    Complete(&'p Tokens<'t>),
+    /// Those that read.
+    Readable {
+        /// The tokens of the properties that read, which are checked.
+        judged: &'p [Reading<'t>],
+        /// Those of the properties that do not, which have certificates only.
+        loose: &'p [Reading<'t>],
+    },
+}
+
+impl<'p, 't> TokenSet<'p, 't> {
+    /// The token to check at `ordinal`.
+    fn entry(self, ordinal: usize) -> TokenEntry<'p, 't, N, D, G> {
+        match self {
+            Self::Complete(tokens) => tokens.entry(ordinal).expect("ordinal within the pool"),
+            Self::Readable { judged, .. } => judged[ordinal].entry(),
+        }
+    }
+
+    /// Every token that reads.
+    fn readings(self) -> impl Iterator<Item = &'p TokenReading<'t>> {
+        let (complete, judged, loose) = match self {
+            Self::Complete(tokens) => (tokens.readings(), &[][..], &[][..]),
+            Self::Readable { judged, loose } => (&[][..], judged, loose),
+        };
+        let apart = judged.iter().chain(loose);
+        complete
+            .iter()
+            .chain(apart.map(|token| token.entry().reading()))
+    }
+}
+
 /// The certificate token `ordinal` names as its signer, with its own reader.
 fn token_signer<'p, 't>(
-    tokens: &'p Tokens<'t>,
+    tokens: TokenSet<'p, 't>,
     ordinal: usize,
     [supplied, incorporated]: [&'p [Certificate<'t>]; 2],
     supplied_parent: &'p Reader<'t>,
 ) -> Result<Option<(&'p Certificate<'t>, &'p Reader<'t>)>, ValidationError> {
-    let reading = &tokens.readings()[ordinal];
+    let reading = tokens.entry(ordinal).reading();
     let named = reading.token().signer().sid();
     let carried = reading.token().message().certificates();
     // RFC 5652 §5.1: a token may omit the signer's certificate, which the
     // document's own validation data, or another token, then supplies.
-    let others = tokens.readings().iter().map(|other| {
+    let others = tokens.readings().map(|other| {
         let certificates = other.token().message().certificates();
         (certificates, other.reader())
     });
@@ -553,7 +592,7 @@ fn token_check<'p, 't, W: Work>(
         // An incorporated token is archived evidence: this instant only
         // refuses one generated after the time being validated at.
         reference: Some(stage.signer_time),
-        tokens: pools.tokens,
+        tokens: TokenSet::Complete(pools.tokens),
         operation: pools.operation,
         supplied,
         supplied_parent,
@@ -571,13 +610,20 @@ pub(crate) enum Stamped<'p, X: Xml> {
         /// their tokens.
         counters: Option<&'p Stamps>,
     },
-    /// EN 319 132-1 properties read without the rules of a baseline profile.
+    /// Properties of any vocabulary read one by one, without the rules of a
+    /// baseline profile: each at its place, none for one that does not read.
+    Apart(&'p [Option<Stamp<'p, X>>]),
+}
+
+/// One timestamp property read apart from those beside it.
+pub(crate) enum Stamp<'p, X: Xml> {
+    /// An EN 319 132-1 property.
     Extended {
         bound: &'p binding::Selected<X>,
-        properties: &'p extended::Properties<X>,
+        stamp: timestamp::Timestamp<X>,
     },
-    /// The properties of a historical vocabulary.
-    Historical(&'p legacy::Inventory<'p, X>),
+    /// A property of a historical vocabulary.
+    Historical(legacy::BoundOccurrence<'p, X>),
 }
 
 impl<X: Xml> Clone for Stamped<'_, X> {
@@ -599,7 +645,7 @@ pub(crate) struct OwnCheck<'p, 't, 'a, 'v, 's, 'i, W: Work> {
     pub(crate) utc: &'t LeapTable<'t>,
     /// A token generated after this instant is refused.
     pub(crate) reference: Option<Instant>,
-    pub(crate) tokens: &'p Tokens<'t>,
+    pub(crate) tokens: TokenSet<'p, 't>,
     pub(crate) operation: &'p Reader<'t>,
     pub(crate) supplied: [&'p [Certificate<'t>]; 2],
     pub(crate) supplied_parent: &'p Reader<'t>,
@@ -668,14 +714,15 @@ impl<'p, 't, W: Work> OwnCheck<'p, 't, '_, '_, '_, '_, W> {
         cms: &CmsProvider<'_>,
         ordinal: usize,
     ) -> Result<Result<TokenActor<'p, 't>, Refusal>, ValidationError> {
-        let tokens = self.tokens;
-        let source = &tokens.sources()[ordinal];
+        // The entry carries the token in the encoding its profile accepted, so
+        // no branch below re-reads it in another encoding.
+        let entry = self.tokens.entry(ordinal);
+        let (source, reading) = (entry.source(), entry.reading());
         let Some((certificate, parent)) =
-            token_signer(tokens, ordinal, self.supplied, self.supplied_parent)?
+            token_signer(self.tokens, ordinal, self.supplied, self.supplied_parent)?
         else {
             return Ok(Err(Refusal::MissingSigner));
         };
-        let reading = &tokens.readings()[ordinal];
         let policy_accuracy =
             accuracy::select_outside(self.stated, reading.token(), reading.reader(), self.reader)?;
         let context = CheckContext {
@@ -693,9 +740,6 @@ impl<'p, 't, W: Work> OwnCheck<'p, 't, '_, '_, '_, '_, W> {
             provider: cms,
             context: &context,
         };
-        // The pool's entry carries the token in the encoding its profile
-        // accepted, so neither branch re-reads it in another encoding.
-        let entry = tokens.entry(ordinal).expect("ordinal within the pool");
         let (cause, actor) = match self.stamped {
             Stamped::Baseline { prepared, counters } => {
                 let roots = prepared.timestamps();
@@ -721,16 +765,25 @@ impl<'p, 't, W: Work> OwnCheck<'p, 't, '_, '_, '_, '_, W> {
                     unreachable!("a pool without countersignature properties holds root tokens")
                 }
             }
-            Stamped::Extended { bound, properties } => check.check_actor_from(
-                bound,
-                &properties.timestamps()[source.stamp_index()],
-                entry,
-                self.operation,
-                unrecognized(),
-                refusal,
-            ),
-            Stamped::Historical(inventory) => {
-                inventory.check_actor_from(&check, entry, self.operation, unrecognized(), refusal)
+            Stamped::Apart(stamps) => {
+                let stamp = stamps[source.stamp_index()].as_ref();
+                match stamp.expect("a checked token is of a property that reads") {
+                    Stamp::Extended { bound, stamp } => check.check_actor_from(
+                        bound,
+                        stamp,
+                        entry,
+                        self.operation,
+                        unrecognized(),
+                        refusal,
+                    ),
+                    Stamp::Historical(stamp) => stamp.check_actor_from(
+                        &check,
+                        entry,
+                        self.operation,
+                        unrecognized(),
+                        refusal,
+                    ),
+                }
             }
         }
         .map_err(|error| ValidationError::Timestamp(Box::new(error)))?;
