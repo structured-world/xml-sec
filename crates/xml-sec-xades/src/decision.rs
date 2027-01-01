@@ -977,6 +977,11 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         for (_, certificate) in key_info.iter().chain(&self.values.certificates) {
             der.try_push(certificate.as_bytes()).map_err(Error::from)?;
         }
+        for response in evidence.responses {
+            for certificate in response.certificates() {
+                der.try_push(certificate.as_bytes()).map_err(Error::from)?;
+            }
+        }
         let incorporated = read_certificates(self.parser, &der)?;
         TokenScope {
             access: self.access,

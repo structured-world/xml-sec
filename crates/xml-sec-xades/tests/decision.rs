@@ -46,6 +46,7 @@ const B_T: &str = include_str!("fixtures/levels/b-t.xml");
 const B_T_NO_ACCURACY: &str = include_str!("fixtures/levels/b-t-no-accuracy.xml");
 const B_T_PARALLEL: &str = include_str!("fixtures/levels/b-t-parallel.xml");
 const B_LT: &str = include_str!("fixtures/levels/b-lt.xml");
+const B_LT_UNCERTIFIED_TOKEN: &str = include_str!("fixtures/levels/b-lt-uncertified-token.xml");
 const B_LT_REVOKED: &str = include_str!("fixtures/levels/b-lt-tsa-revoked.xml");
 const B_LT_CONFLICTING: &str = include_str!("fixtures/levels/b-lt-conflicting-status.xml");
 const B_LT_COUNTERSIGNED: &str = include_str!("fixtures/levels/b-lt-countersigned.xml");
@@ -1629,6 +1630,61 @@ fn with_token_revocations(xml: &str, choices: &[&[u8]]) -> String {
         .encode(&carrying)
         .expect("base64");
     format!("{}{encoded}{}", &xml[..start], &xml[end..])
+}
+
+/// `response` with `certificates` as those its responder sends along, which are
+/// outside what it signs (RFC 6960 §4.2.1).
+fn with_response_certificates(response: &[u8], certificates: &[&[u8]]) -> Vec<u8> {
+    let fields = elements(contents(response));
+    let kind_and_basic = elements(contents(contents(fields[1])));
+    let basic = elements(contents(contents(kind_and_basic[1])));
+    let along = der(0xa0, &der(0x30, &certificates.concat()));
+    let basic = der(0x30, &[&basic[..3].concat(), &*along].concat());
+    let wrapped = der(0x30, &[kind_and_basic[0], &*der(0x04, &basic)].concat());
+    der(0x30, &[fields[0], &*der(0xa0, &wrapped)].concat())
+}
+
+#[test]
+fn a_timestamp_signer_is_found_wherever_the_evidence_carries_it() {
+    // RFC 5652 §5.1 lets a token omit its signer's certificate. With the
+    // document's own copies removed, another token or an OCSP response may
+    // still bring it.
+    let anchors = [recognized(ROOT)];
+    let (_, data) = B_LT_UNCERTIFIED_TOKEN
+        .split_once("<xadesv141:TimeStampValidationData>")
+        .expect("timestamp validation data");
+    let authorities = embedded(data, "EncapsulatedX509Certificate");
+    let mut bare = B_LT_UNCERTIFIED_TOKEN.to_owned();
+    for name in [
+        "xadesv141:TimeStampValidationData",
+        "xades:CertificateValues",
+    ] {
+        let close = format!("</{name}>");
+        while let Some(start) = bare.find(&format!("<{name}>")) {
+            let end = bare[start..].find(&close).expect("closed") + start + close.len();
+            bare.replace_range(start..end, "");
+        }
+    }
+    let close = "</xades:SignatureTimeStamp>";
+    let stamp = B_LT.find("<xades:SignatureTimeStamp").expect("a timestamp")
+        ..B_LT.find(close).expect("a closed timestamp") + close.len();
+    let beside = B_LT[stamp].replace("Id=\"ts\"", "Id=\"other\"");
+    let two = bare.replacen(close, &format!("{close}{beside}"), 1);
+    let response = with_response_certificates(
+        &embedded(B_LT, "EncapsulatedOCSPValue")[0],
+        &slices(&authorities),
+    );
+    let first = |xml: &str, responses: &[&[u8]]| {
+        let case = Case {
+            held: [&[ISSUER], &[], responses],
+            ..Case::new(xml, &anchors)
+        };
+        case.run(|found| found.tokens()[0].integrity())
+            .expect("the decision completes")
+    };
+    assert_eq!(first(&bare, &[]), TokenIntegrity::MissingSigner);
+    assert_eq!(first(&two, &[]), TokenIntegrity::Intact);
+    assert_eq!(first(&bare, &[&response]), TokenIntegrity::Intact);
 }
 
 #[test]

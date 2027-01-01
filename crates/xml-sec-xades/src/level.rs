@@ -446,12 +446,17 @@ fn token_signer<'p, 't>(
     let named = reading.token().signer().sid();
     let carried = reading.token().message().certificates();
     // RFC 5652 §5.1: a token may omit the signer's certificate, which the
-    // document's own validation data then supplies.
-    for (certificates, parent) in [
+    // document's own validation data, or another token, then supplies.
+    let others = tokens.readings().iter().map(|other| {
+        let certificates = other.token().message().certificates();
+        (certificates, other.reader())
+    });
+    let own = [
         (carried, reading.reader()),
         (supplied, supplied_parent),
         (incorporated, supplied_parent),
-    ] {
+    ];
+    for (certificates, parent) in own.into_iter().chain(others) {
         for certificate in certificates {
             if matches!(
                 matches_certificate_in(named, certificate, parent)
@@ -465,8 +470,9 @@ fn token_signer<'p, 't>(
     Ok(None)
 }
 
-/// The document's certificates as DER. Each value was read in a session of its
-/// own, so a check that needs a shared parent reads these bytes again.
+/// The document's certificates as DER, those its OCSP responses carry
+/// included. Each value was read in a session of its own, so a check that needs
+/// a shared parent reads these bytes again.
 pub(crate) fn incorporated_certificates<'p>(
     view: &Material<'p>,
     memory: &Memory,
@@ -474,6 +480,11 @@ pub(crate) fn incorporated_certificates<'p>(
     let mut certificates = memory.vector();
     for value in view.values() {
         if let Value::Certificate(certificate) = &value.value {
+            certificates.try_push(certificate.as_bytes())?;
+        }
+    }
+    for basic in view.basic_responses() {
+        for certificate in basic.response().certificates() {
             certificates.try_push(certificate.as_bytes())?;
         }
     }

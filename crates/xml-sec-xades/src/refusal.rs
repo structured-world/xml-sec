@@ -25,7 +25,8 @@ const UNSUPPORTED: SubIndication = SubIndication::Custom(Custom::UnsupportedAlgo
 /// that [`decide`](crate::decide) has nothing to decide on.
 ///
 /// `None` when the refusal says nothing about the signature: an exhausted
-/// account or limit, a failing provider or a contradictory request.
+/// account or limit, a failing provider, or a request that contradicts itself
+/// or lacks facts about UTC.
 #[must_use]
 pub fn refusal_finding(error: &DsigError) -> Option<SubIndication> {
     if account_refusal(error).is_some() {
@@ -97,7 +98,17 @@ fn provider(error: &ProviderError) -> Option<SubIndication> {
 
 fn key(error: &KeyResolutionError) -> Option<SubIndication> {
     match error {
-        KeyResolutionError::SystemTime => None,
+        // The path was not checked to its end: a limit stopped it, or the
+        // caller's own facts about UTC did not reach. Another certificate
+        // would not help.
+        KeyResolutionError::SystemTime
+        | KeyResolutionError::Chain(
+            X509ChainError::PathIncomplete(_)
+            | X509ChainError::DepthExceeded(_)
+            | X509ChainError::InvalidDepth
+            | X509ChainError::MissingUtcFacts
+            | X509ChainError::CrlTimeUncertain { .. },
+        ) => None,
         KeyResolutionError::Chain(X509ChainError::Provider(error)) => provider(error),
         KeyResolutionError::UnsupportedDigestAlgorithm(_)
         | KeyResolutionError::Chain(

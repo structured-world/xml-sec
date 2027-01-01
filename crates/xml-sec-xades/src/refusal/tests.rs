@@ -103,6 +103,28 @@ fn a_limit_a_provider_or_an_account_says_nothing_about_the_signature() {
 }
 
 #[test]
+fn a_path_check_that_did_not_finish_says_nothing_about_the_signer() {
+    use structured_pkix::path::Truncation;
+    use structured_pkix::temporal::Uncertainty;
+    // No other certificate would help: a larger limit or the caller's own UTC
+    // facts would.
+    for error in [
+        X509ChainError::PathIncomplete(Truncation::Depth),
+        X509ChainError::PathIncomplete(Truncation::Paths),
+        X509ChainError::DepthExceeded(4),
+        X509ChainError::InvalidDepth,
+        X509ChainError::MissingUtcFacts,
+        X509ChainError::CrlTimeUncertain {
+            index: 0,
+            reason: Uncertainty::OutsideCoverage,
+        },
+    ] {
+        let error = DsigError::KeyResolution(KeyResolutionError::Chain(error));
+        assert_eq!(refusal_finding(&error), None, "{error:?}");
+    }
+}
+
+#[test]
 fn a_mechanism_this_build_lacks_is_not_a_failed_signature() {
     let uri = || String::from("urn:unknown");
     let chain = |error| DsigError::KeyResolution(KeyResolutionError::Chain(error));

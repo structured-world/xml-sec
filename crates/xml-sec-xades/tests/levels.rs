@@ -363,6 +363,18 @@ fn a_token_signer_the_caller_supplies_only_as_an_anchor_is_found() {
         matches!(&missing, Ok(Outcome::Assessed(found)) if found == &[TokenIntegrity::MissingSigner]),
         "{missing:?}"
     );
+    // Another token beside it may carry the certificate of the same authority.
+    let close = "</xades:SignatureTimeStamp>";
+    let stamp = B_LT.find("<xades:SignatureTimeStamp").expect("a timestamp")
+        ..B_LT.find(close).expect("a closed timestamp") + close.len();
+    let beside = B_LT[stamp].replace("Id=\"ts\"", "Id=\"other\"");
+    let two = xml.replacen(close, &format!("{close}{beside}"), 1);
+    let found = signer_trusted_integrities(&two, AT, &[ROOT]);
+    assert!(
+        matches!(&found, Ok(Outcome::Assessed(found))
+            if found == &[TokenIntegrity::Intact, TokenIntegrity::Intact]),
+        "{found:?}"
+    );
     let mut anchors: Vec<&[u8]> = certificates.iter().map(Vec::as_slice).collect();
     anchors.push(ROOT);
     let found = signer_trusted_integrities(&xml, AT, &anchors);
