@@ -269,6 +269,20 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         super::super::super::pkix::path_bounds(self.context.policy.key_trust.max_x509_chain_depth)
     }
 
+    /// The bounds of a search for the paths to a certificate: those of
+    /// [`Self::certificate_path_bounds`], and as many paths as the key-trust
+    /// policy admits (`max_x509_candidate_paths`).
+    pub fn certificate_path_search_bounds(&self) -> structured_pkix::path::Bounds {
+        let path = self.certificate_path_bounds();
+        structured_pkix::path::Bounds {
+            depth: path.depth,
+            work: path.work,
+            policies: path.policies,
+            paths: self.context.policy.key_trust.max_x509_candidate_paths,
+            ..structured_pkix::path::Bounds::default()
+        }
+    }
+
     /// How this operation's key-trust policy took a signer that is itself a
     /// trust anchor (EN 319 102-1 V1.4.1 §5.2.6.4 step 1).
     pub fn trust_anchor_signer(&self) -> crate::policy::TrustAnchorSigner {

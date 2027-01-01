@@ -35,7 +35,7 @@ use material::{
 use reading::{
     Carried, Signed, Sources, Timestamps, Values, Withheld, declares_signed_properties, leave_out,
 };
-use signer::Candidates;
+use signer::{Candidates, Identified};
 use stamps::{Stamps, TokenScope};
 use structured_asn1::memory::{Memory, OwnedVec, Work};
 use structured_asn1::{Parser, Reader};
@@ -946,7 +946,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
                 key_info: &own,
             },
             &self.result.status,
-            memory,
+            &evidence,
         )?;
         let stamps = match pools {
             Some(pools) => {
@@ -1086,7 +1086,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
     /// The process over the established facts.
     fn conclude<'d, R>(
         &self,
-        signer: Option<&'d Certificate<'d>>,
+        signer: Option<Identified<'d>>,
         mut stamps: Stamps,
         evidence: &Evidence<'d>,
         catalogue: &Catalogue<'_>,
@@ -1103,7 +1103,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
             best_signature_time: None,
             claimed_time,
             syntax: self.signed.map(Signed::syntax),
-            signer,
+            signer: signer.map(|signer| signer.certificate),
             signer_status: None,
             countersigns: self.countersigns,
             chains: &[],
@@ -1117,7 +1117,11 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         // A reference the policy refuses was never digested: the constraints
         // on the signature fail before any building block runs.
         let refused = self.policy_refuses_reference();
-        let Some(signer) = signer.filter(|_| !refused) else {
+        let Some(Identified {
+            certificate: signer,
+            key,
+        }) = signer.filter(|_| !refused)
+        else {
             if refused {
                 found.decision = Decision::Finding(SubIndication::SigConstraintsFailure);
             }
@@ -1131,7 +1135,7 @@ impl<'c, 'a, 'v, 's, 'i, W: Work> Scope<'c, 'a, 'v, 's, 'i, W> {
         let materials = signature_materials(
             self.admitted_method()?,
             self.result,
-            signer,
+            key,
             self.rules.reference_hashes,
             memory,
         )?;

@@ -27,8 +27,8 @@ mod tests;
 /// `id-dsa`, 1.2.840.10040.4.1 (RFC 3279 §2.3.2).
 const DSA_KEY: [u8; 7] = [0x2a, 0x86, 0x48, 0xce, 0x38, 0x04, 0x01];
 
-/// The hashes both vocabularies name, with their DER identifiers (RFC 5754
-/// §2, RFC 8702 §2 and RFC 3370 §2.1 for SHA-1).
+/// The hashes a decision judges, with their DER identifiers (RFC 5754 §2,
+/// RFC 8702 §2 and RFC 3370 §2.1 for SHA-1).
 const HASHES: [(DigestAlgorithm, &[u8], Hash); 8] = [
     (
         DigestAlgorithm::Sha1,
@@ -58,8 +58,8 @@ const UNKNOWN_SCHEME: Scheme = Scheme {
     subgroup_bits: None,
 };
 
-/// The hash an XML digest method computes; [`Hash::Other`] when the shared
-/// vocabulary has no name for it.
+/// The hash an XML digest method computes; [`Hash::Other`], which no
+/// constraint admits, for one that is not among [`HASHES`].
 pub(super) fn hash_of(digest: DigestAlgorithm) -> Hash {
     HASHES
         .iter()
@@ -77,9 +77,9 @@ pub(super) struct Suite {
     pub(super) mask: Option<Hash>,
 }
 
-/// The suite of `algorithm`. A method the shared vocabulary cannot describe
-/// (HMAC, `EdDSA` with a context or prehash, post-quantum, one with SHA3-224)
-/// has none.
+/// The suite of `algorithm`. HMAC is no asymmetric signature and has none. Nor
+/// do the methods not mapped here, which then fail the constraints: `EdDSA`
+/// with a context or prehash, the post-quantum ones and those with SHA3-224.
 pub(super) fn suite_of(algorithm: SignatureAlgorithm) -> Option<Suite> {
     use SignatureAlgorithm as S;
     let pure = |family| Suite {
@@ -242,9 +242,11 @@ pub(super) fn token_materials(
         })?;
     }
     let family = rsa_family(method.algorithm());
+    // The token was verified with the key as the certificate states it.
+    let key = EffectiveKey::standing(authority.tbs().public_key());
     materials.try_push(Material {
         hash: None,
-        scheme: Some(scheme_of(authority, family, memory)?),
+        scheme: Some(scheme_of(key, family, memory)?),
     })?;
     Ok(materials.into_owned())
 }
@@ -304,7 +306,7 @@ impl IssuedMaterial {
 
 /// What the signature of a certificate, a CRL or an OCSP response by `method`
 /// rests on (EN 319 102-1 V1.4.1 §5.2.6.4 step 6, §5.5.4 step 10), made with
-/// the key of `issuer`.
+/// the key `issuer`.
 ///
 /// Where the policy judged by has a list of methods `admitted` for them, that
 /// list decides, exactly: one it names needs no hash of the other constraints,
@@ -312,7 +314,7 @@ impl IssuedMaterial {
 /// the constraints judge the hashes, as those of a timestamp token.
 pub(super) fn issued_material(
     method: AlgorithmIdentifier<'_>,
-    issuer: &Certificate<'_>,
+    issuer: EffectiveKey<'_>,
     admitted: Option<&CertificateSignatureAlgorithms>,
     memory: &Memory,
 ) -> Result<IssuedMaterial, Error> {
@@ -375,14 +377,18 @@ fn octet_bits(bytes: &[u8]) -> Option<u32> {
     Some(bits - bytes[start].leading_zeros())
 }
 
-/// The key of `certificate` as a constraint judges it. An RSA key serves
-/// PKCS #1 v1.5 and PSS alike, so the caller names the family it is used in.
-pub(super) fn scheme_of(
-    certificate: &Certificate<'_>,
-    rsa_family: Family,
-    memory: &Memory,
-) -> Result<Scheme, Error> {
-    let spki = certificate.tbs().public_key();
+/// Whether `key` lacks the parameters its algorithm has, which its issuer may
+/// then supply (RFC 5280 §6.1.4(e), RFC 3279 §2.3.2 and §2.3.5).
+pub(super) fn lacks_parameters(key: EffectiveKey<'_>) -> bool {
+    let algorithm = key.key().algorithm().algorithm();
+    (algorithm.as_bytes() == DSA_KEY || algorithm == oid::EC_PUBLIC_KEY)
+        && key.parameters().is_none()
+}
+
+/// `key` as a constraint judges it. An RSA key serves PKCS #1 v1.5 and PSS
+/// alike, so the caller names the family it is used in.
+fn scheme_of(key: EffectiveKey<'_>, rsa_family: Family, memory: &Memory) -> Result<Scheme, Error> {
+    let spki = key.key();
     let algorithm = spki.algorithm().algorithm();
     let sized = |family, bits: Option<u32>, subgroup_bits| {
         bits.map_or(UNKNOWN_SCHEME, |bits| Scheme {
@@ -401,7 +407,7 @@ pub(super) fn scheme_of(
         );
     }
     if algorithm == oid::EC_PUBLIC_KEY {
-        let key = readable(ec::read(EffectiveKey::standing(spki), memory))?;
+        let key = readable(ec::read(key, memory))?;
         return Ok(key.map_or(UNKNOWN_SCHEME, |key| {
             let bits = match key.point().coordinate_len() {
                 // P-521 coordinates fill 66 octets with 521 bits.
@@ -414,7 +420,7 @@ pub(super) fn scheme_of(
         }));
     }
     if algorithm.as_bytes() == DSA_KEY {
-        let key = readable(dsa::read(EffectiveKey::standing(spki), memory))?;
+        let key = readable(dsa::read(key, memory))?;
         return Ok(key.as_ref().and_then(|key| key.parameters()).map_or(
             UNKNOWN_SCHEME,
             |parameters| {
@@ -474,7 +480,7 @@ pub(super) struct SignatureMaterials {
 pub(super) fn signature_materials(
     method: Option<SignatureAlgorithm>,
     result: &VerifyResult,
-    signer: &Certificate<'_>,
+    signer: EffectiveKey<'_>,
     admitted: &[Hash],
     memory: &Memory,
 ) -> Result<SignatureMaterials, Error> {

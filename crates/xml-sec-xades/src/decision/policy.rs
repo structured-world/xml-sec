@@ -153,6 +153,10 @@ impl<'a> Rules<'a> {
 /// in the salt length or the mask; [`decide`](crate::decide) asks the policy
 /// itself about the method. A verification policy names no expiry dates;
 /// nothing here has one.
+///
+/// Not every method a policy can admit is taken over: those with SHA3-224,
+/// `EdDSA` with a context or prehash and the post-quantum ones are not, and a
+/// signature by one fails the constraints.
 #[derive(Debug, Clone)]
 pub struct AlgorithmConstraints {
     hashes: Vec<HashRule>,

@@ -2,7 +2,8 @@
 //! about itself (EN 319 102-1 V1.4.1 §5.2.3).
 
 use super::catalogue::is_same;
-use super::material::readable;
+use super::chains::{Evidence, inherited_key};
+use super::material::{lacks_parameters, readable};
 use super::reading::Signed;
 use crate::basic::ValidationError;
 use crate::{Document, Error};
@@ -27,23 +28,41 @@ pub(super) struct Candidates<'c, 'd> {
     pub(super) key_info: &'c [&'d Certificate<'d>],
 }
 
-/// Whether the key that verified `signature` is `certificate`'s.
-fn verified_with<W: Work>(
+/// A signing certificate and its key, with the parameters the key inherits
+/// from the issuer where the certificate leaves them out.
+#[derive(Clone, Copy)]
+pub(super) struct Identified<'d> {
+    pub(super) certificate: &'d Certificate<'d>,
+    pub(super) key: EffectiveKey<'d>,
+}
+
+/// `certificate` with its key, if that is the one that verified `signature`.
+fn verified_with<'d, W: Work>(
     document: &Document<'_, '_, '_, '_, W>,
     signature: NodeIdentity,
-    certificate: &Certificate<'_>,
-    memory: &Memory,
-) -> Result<bool, Error> {
-    let key = EffectiveKey::standing(certificate.tbs().public_key());
-    document
-        .session()
-        .with_key_association_in(signature, key, memory, |association| {
-            Ok::<_, core::convert::Infallible>(association == KeyAssociation::Same)
-        })
-        .map_err(|error| match error {
-            CatalogueError::Processing(error) => error.into(),
-            CatalogueError::Visitor(never) => match never {},
-        })
+    certificate: &'d Certificate<'d>,
+    evidence: &Evidence<'d>,
+) -> Result<Option<Identified<'d>>, Error> {
+    let session = document.session();
+    let verified = |key| {
+        session
+            .with_key_association_in(signature, key, evidence.memory, |association| {
+                Ok::<_, core::convert::Infallible>(association == KeyAssociation::Same)
+            })
+            .map_err(|error| match error {
+                CatalogueError::Processing(error) => error.into(),
+                CatalogueError::Visitor(never) => match never {},
+            })
+    };
+    let standing = EffectiveKey::standing(certificate.tbs().public_key());
+    let key = if verified(standing)? {
+        Some(standing)
+    } else if lacks_parameters(standing) {
+        inherited_key(session, certificate, evidence, verified)?
+    } else {
+        None
+    };
+    Ok(key.map(|key| Identified { certificate, key }))
 }
 
 /// The signer of a signature some key verified: the certificate with that key
@@ -62,17 +81,22 @@ pub(super) fn identify<'d, 'a, 'v, 's, 'i, W: Work>(
     signed: Option<&Signed<'a, 'v, 's, 'i, W>>,
     candidates: &Candidates<'_, 'd>,
     status: &DsigStatus,
-    memory: &Memory,
-) -> Result<Option<&'d Certificate<'d>>, ValidationError> {
+    evidence: &Evidence<'d>,
+) -> Result<Option<Identified<'d>>, ValidationError> {
+    let memory = evidence.memory;
     match status {
         DsigStatus::Invalid(FailureReason::KeyNotFound) => return Ok(None),
         DsigStatus::Invalid(FailureReason::SignatureMismatch) => {
-            return Ok(leaf(candidates.key_info, memory)?);
+            let leaf = leaf(candidates.key_info, memory)?;
+            return Ok(leaf.map(|certificate| Identified {
+                certificate,
+                key: EffectiveKey::standing(certificate.tbs().public_key()),
+            }));
         }
         _ => {}
     }
     let named = signed.filter(|signed| signed.references() != 0);
-    let pools: [&[&Certificate<'_>]; 2] = match (signed, named) {
+    let pools: [&[&'d Certificate<'d>]; 2] = match (signed, named) {
         (_, Some(_)) => [candidates.known, &[]],
         // Without a reference these properties protect the certificate by
         // signing the `KeyInfo` that carries it (ETSI TS 101 903 §7.2.2).
@@ -80,15 +104,15 @@ pub(super) fn identify<'d, 'a, 'v, 's, 'i, W: Work>(
         (None, None) => [candidates.key_info, candidates.known],
     };
     for certificate in pools.into_iter().flatten().copied() {
-        if !verified_with(document, signature, certificate, memory)? {
+        let Some(identified) = verified_with(document, signature, certificate, evidence)? else {
             continue;
-        }
+        };
         let Some(named) = named else {
-            return Ok(Some(certificate));
+            return Ok(Some(identified));
         };
         for index in 0..named.references() {
-            if named.names(document, index, certificate, memory)? {
-                return Ok(Some(certificate));
+            if named.names(document, index, identified, memory)? {
+                return Ok(Some(identified));
             }
         }
     }

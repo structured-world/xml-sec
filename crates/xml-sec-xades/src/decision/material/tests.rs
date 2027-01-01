@@ -10,6 +10,7 @@ use structured_ltv::validation::{
 };
 use structured_pkix::Certificate;
 use structured_pkix::algorithm;
+use structured_pkix::path::EffectiveKey;
 use structured_pkix::temporal::Instant;
 use structured_xades::timestamp::TokenProfile;
 use xml_sec::XmlDocument;
@@ -41,9 +42,8 @@ fn a_certificate_is_judged_in_the_family_of_its_own_signature() {
         (&pkcs1, &pss, Family::RsaPkcs1),
     ] {
         let method = certificate.signature_algorithm();
-        let scheme = issued_material(method, issuer, None, &memory)
-            .unwrap()
-            .scheme;
+        let key = EffectiveKey::standing(issuer.tbs().public_key());
+        let scheme = issued_material(method, key, None, &memory).unwrap().scheme;
         assert_eq!((scheme.family, scheme.bits), (family, 2048));
     }
 }
@@ -97,7 +97,8 @@ fn the_method_of_issued_data_is_judged_by_the_list_of_the_policy() {
             [Some(Hash::Other), None],
         ),
     ] {
-        let found = issued_material(method, &pkcs1, admitted.as_ref(), &memory).unwrap();
+        let key = EffectiveKey::standing(pkcs1.tbs().public_key());
+        let found = issued_material(method, key, admitted.as_ref(), &memory).unwrap();
         assert_eq!(found.hashes, hashes, "{admitted:?}");
         // The hash is judged apart from the key, never as a suite.
         let materials: Vec<_> = found.materials().collect();

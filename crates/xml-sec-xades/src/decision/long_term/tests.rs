@@ -1,8 +1,12 @@
-use super::{Catalogue, LongTerm, Record, Token, data, past, relied_crypto};
+use super::{
+    Catalogue, LongTerm, PastDelegate, PastStatement, Record, Statements, Token, member_turn, past,
+    relied_crypto,
+};
 use crate::decision::TrustedAnchor;
 use crate::decision::catalogue::{Distinct, Placed, distinct};
 use crate::decision::chains::{
-    ChainFacts, Delegation, History, MemberRecords, PathFacts, Retry, Route, SignedSource, validity,
+    ChainFacts, Delegation, History, MemberRecords, PathFacts, Retry, Route, SignedSource,
+    SignerRecords, validity,
 };
 use crate::decision::issued;
 use crate::decision::material::IssuedMaterial;
@@ -85,8 +89,7 @@ fn a_delta_crl_finding_keeps_its_complete_crl_as_provenance() {
                 revoked: None,
                 reasons: Reasons::ALL,
             };
-            let mut delegates = owned(memory, []);
-            data(&[record], &mut delegates, catalogue, memory).unwrap()
+            of_first_member(&[record], catalogue, memory).0
         };
 
         let short = Scheme {
@@ -117,6 +120,23 @@ fn a_delta_crl_finding_keeps_its_complete_crl_as_provenance() {
     });
 }
 
+/// The statements `records` are about the first member of a chain, and the
+/// delegates that made them, of whom nothing is said.
+fn of_first_member(
+    records: &[Record<'_>],
+    catalogue: &Catalogue<'_>,
+    memory: &Memory,
+) -> (OwnedVec<PastStatement>, OwnedVec<PastDelegate>) {
+    let mut statements = Statements {
+        signers: &[],
+        catalogue,
+        memory,
+        delegates: owned(memory, []),
+    };
+    let found = statements.data(records, member_turn(0), None).unwrap();
+    (found, statements.delegates)
+}
+
 /// The source at `position`, signed with the `key` of `signer`.
 fn signed<'d>(position: usize, signer: &'d Certificate<'d>, key: Scheme) -> SignedSource<'d> {
     SignedSource {
@@ -136,6 +156,7 @@ fn made_by(key: Scheme) -> IssuedMaterial {
 }
 
 /// The path of a signer of status data below the anchor itself, until `until`.
+/// The signer is exempt from revocation checks.
 fn apart(until: i64) -> Delegation {
     Delegation {
         validity: Validity {
@@ -144,6 +165,7 @@ fn apart(until: i64) -> Delegation {
         },
         material: made_by(RSA_2048),
         issuers: 0,
+        exempt: true,
     }
 }
 
@@ -176,10 +198,8 @@ fn a_status_keeps_the_path_of_a_signer_that_is_not_on_the_chain() {
                 revoked: None,
                 reasons: Reasons::ALL,
             };
-            let mut delegates = owned(memory, []);
             // Two statements by one signer have one path.
-            let records = [record, record];
-            let found = data(&records, &mut delegates, catalogue, memory).unwrap();
+            let (found, delegates) = of_first_member(&[record, record], catalogue, memory);
             assert_eq!(delegates.len(), usize::from(limits.contains(&true)));
             let objects = |crypto: &[CryptoObject]| -> Vec<Object> {
                 crypto.iter().map(|used| used.object).collect()
@@ -194,9 +214,9 @@ fn a_status_keeps_the_path_of_a_signer_that_is_not_on_the_chain() {
                     assert_eq!(kept.delegate, has.then_some(0));
                     if has {
                         let signer = certificate(source.signer);
-                        assert_eq!(delegates[0].signer, signer);
+                        assert_eq!(delegates[0].signer.object, signer);
                         assert_eq!(delegates[0].validity.not_after, at(1_750_000_000));
-                        assert_eq!(objects(&delegates[0].crypto), [signer]);
+                        assert_eq!(objects(&delegates[0].signer.crypto), [signer]);
                         expected.push(signer);
                     }
                     let relied = relied_crypto(source, catalogue, memory).unwrap();
@@ -223,6 +243,86 @@ fn a_status_proven_after_the_path_of_its_signer_ended_is_not_used() {
         };
         assert_eq!(decided(1_790_000_001), Decision::Passed);
         assert_ne!(decided(1_789_999_999), Decision::Passed);
+    });
+}
+
+#[test]
+fn the_revocation_of_a_separate_signer_is_waived_by_an_exemption_alone() {
+    // EN 319 102-1 V1.4.1 §5.1.4.1: a check is left out where the constraints
+    // say so, not where nothing is known. The signer's own path holds all
+    // along, so that its revocation status alone decides. Only a responder
+    // with id-pkix-ocsp-nocheck has an exemption (RFC 6960 §4.2.2.2.1). Both
+    // the signer of a list and that of the complete list of a delta are held
+    // to it.
+    with_catalogue(|memory, [issuer, root, _], catalogue| {
+        // `own` is who states what of the separate signer, if anyone does.
+        let decided = |exempt, is_base, own: Option<Record<'_>>| {
+            let mut chain = one_chain(memory, issuer, root, (0, None));
+            let history = chain.history.as_mut().unwrap();
+            let separate = SignedSource {
+                delegation: Some(Delegation {
+                    exempt,
+                    ..apart(1_799_000_000)
+                }),
+                ..signed(0, root, RSA_2048)
+            };
+            let record = &mut history.members[0].records[0];
+            if is_base {
+                record.source = signed(1, issuer, RSA_2048);
+                record.base = Some(separate);
+            } else {
+                record.source = separate;
+            }
+            if !exempt {
+                let signer = SignerRecords {
+                    certificate: root,
+                    records: owned(memory, own),
+                };
+                history.signers = owned(memory, [signer]);
+            }
+            let paths = paths(owned(memory, [chain]), issuer);
+            let ended = Some(at(1_795_000_000));
+            let every = (&VALUE[..], catalogue.count());
+            decide(memory, catalogue, issuer, &paths, ended, every).1
+        };
+        // Fresh throughout: it bounds the trust in the signer no further.
+        let said = |source, revoked| Record {
+            source,
+            base: None,
+            issued: at(1_789_000_000),
+            fresh_before: Some(at(1_900_000_000)),
+            revoked,
+            reasons: Reasons::ALL,
+        };
+        let by_another = signed(1, issuer, RSA_2048);
+        // The token proves the signature at 1_790_000_000.
+        let early = Some((at(1_789_500_000), None));
+        for is_base in [false, true] {
+            assert_eq!(decided(true, is_base, None), Decision::Passed);
+            let clear = Some(said(by_another, None));
+            assert_eq!(decided(false, is_base, clear), Decision::Passed);
+            for unestablished in [
+                None,
+                Some(said(by_another, early)),
+                // Its own word for itself is none.
+                Some(said(signed(1, root, RSA_2048), None)),
+                // Nor is that of a signer on a like path of its own, which
+                // would rest on this one's in turn.
+                Some(said(
+                    SignedSource {
+                        delegation: Some(Delegation {
+                            exempt: false,
+                            ..apart(1_799_000_000)
+                        }),
+                        ..by_another
+                    },
+                    None,
+                )),
+            ] {
+                let found = decided(false, is_base, unestablished);
+                assert_ne!(found, Decision::Passed, "{is_base}");
+            }
+        }
     });
 }
 
@@ -352,6 +452,7 @@ fn one_chain<'d>(
         history: Some(History {
             validity: validity(target),
             members: owned(memory, [member]),
+            signers: owned(memory, []),
         }),
     }
 }

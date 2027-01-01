@@ -20,7 +20,7 @@ use xml_sec::XmlDocument;
 use xml_sec::error::account_refusal;
 use xml_sec::policy::{
     CertificateSignatureAlgorithms, Instant as PolicyInstant, ManifestProcessing, RsaPssPermission,
-    VerificationPolicy, XadesSyntax,
+    VerificationPolicy, VerificationTrustMode, XadesSyntax,
 };
 use xml_sec::provider::X509SignatureAlgorithm;
 use xml_sec::xmldsig::{
@@ -29,7 +29,7 @@ use xml_sec::xmldsig::{
     VerifyingKey, with_verified_request,
 };
 #[cfg(feature = "produce")]
-use xml_sec::xmldsig::{RsaSigningKey, SignContext};
+use xml_sec::xmldsig::{DsaSigningKey, RsaSigningKey, SignContext, SigningKey};
 use xml_sec_xades::{
     AlgorithmConstraints, ChainDecision, ChainRejection, Conditions, ConfiguredResponder,
     SignatureDecision, TimestampRole, TokenDecision, TokenIntegrity, TrustedAnchor,
@@ -77,9 +77,9 @@ struct Admitted<'a> {
     digests: &'a [DigestAlgorithm],
     signatures: &'a [SignatureAlgorithm],
     rsa_bits: usize,
-    /// The RSA methods of certificates and revocation data, where the policy
-    /// lists them.
-    certificates: Option<&'a [DigestAlgorithm]>,
+    /// The methods of certificates and revocation data, where the policy lists
+    /// them.
+    certificates: Option<&'a [X509SignatureAlgorithm]>,
 }
 
 /// What the fixtures use.
@@ -98,12 +98,9 @@ impl Admitted<'_> {
             ..VerificationPolicy::default()
         };
         policy.key_trust.rsa_keys.minimum_modulus_bits = self.rsa_bits;
-        if let Some(digests) = self.certificates {
-            let methods = digests.iter().copied();
-            let methods = methods.map(X509SignatureAlgorithm::RsaPkcs1v15);
-            policy.key_trust.certificate_signature_algorithms =
-                Some(CertificateSignatureAlgorithms::Allowlist(methods.collect()));
-        }
+        policy.key_trust.certificate_signature_algorithms = self.certificates.map(|methods| {
+            CertificateSignatureAlgorithms::Allowlist(methods.iter().copied().collect())
+        });
         policy
     }
 }
@@ -165,6 +162,10 @@ struct Case<'a> {
     resolves_key: bool,
     /// Certificates, CRLs and OCSP responses the caller holds.
     held: [&'a [&'a [u8]]; 3],
+    /// The largest number of paths the policy lets a search find, in a session
+    /// that judges no chain itself; else the default one, in a session that
+    /// does.
+    max_paths: Option<usize>,
 }
 
 /// A resolver that finds no key.
@@ -201,6 +202,7 @@ impl<'a> Case<'a> {
             root: ROOT,
             resolves_key: true,
             held: [&[]; 3],
+            max_paths: None,
         }
     }
 
@@ -228,6 +230,11 @@ impl<'a> Case<'a> {
             .session_time
             .map(|at| PolicyInstant::new(at, 0).expect("a whole second"));
         policy.key_trust.rsa_keys.minimum_modulus_bits = self.session_rsa_bits;
+        if let Some(paths) = self.max_paths {
+            policy.key_trust.verify_x509_chains = false;
+            policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
+            policy.key_trust.max_x509_candidate_paths = paths;
+        }
         policy.uris.references = self.references;
         policy.xades_syntax = self.syntax;
         policy.manifest_processing = self.manifests;
@@ -541,7 +548,8 @@ fn certificates_and_revocation_data_answer_to_the_list_of_their_methods() {
     // which a policy can refuse there and admit in the signature itself.
     let anchors = [recognized(ROOT)];
     let refused = Decision::Finding(SubIndication::CryptoConstraintsFailureNoPoe);
-    let (sha256, sha384) = (DigestAlgorithm::Sha256, DigestAlgorithm::Sha384);
+    let [sha256, sha384] =
+        [DigestAlgorithm::Sha256, DigestAlgorithm::Sha384].map(X509SignatureAlgorithm::RsaPkcs1v15);
     for (certificates, expected) in [
         (&[sha256][..], Decision::Passed),
         (&[sha384], refused),
@@ -1206,6 +1214,13 @@ fn over_a_sha512_manifest(method: &str) -> String {
 /// The same with these certificates, where the first one is of the same key.
 #[cfg(feature = "produce")]
 fn over_a_manifest_by(method: &str, certificates: [&[u8]; 2]) -> String {
+    let key = RsaSigningKey::from_pkcs8_pem(CONTENT_KEY).expect("the fixture key");
+    over_a_manifest_with(&key, method, certificates)
+}
+
+/// The same with a key of its own.
+#[cfg(feature = "produce")]
+fn over_a_manifest_with(key: &dyn SigningKey, method: &str, certificates: [&[u8]; 2]) -> String {
     let certificate = |der: &[u8]| {
         let text = structured_base64::STANDARD.encode(der);
         let text = text.expect("a short certificate");
@@ -1227,9 +1242,114 @@ fn over_a_manifest_by(method: &str, certificates: [&[u8]; 2]) -> String {
         certificate(certificates[0]),
         certificate(certificates[1]),
     );
-    let key = RsaSigningKey::from_pkcs8_pem(CONTENT_KEY).expect("the fixture key");
-    let signed = SignContext::new(&key).sign_template(&template);
+    let signed = SignContext::new(key).sign_template(&template);
     signed.expect("the template signs").output
+}
+
+#[cfg(feature = "produce")]
+#[test]
+fn a_signer_that_inherits_its_key_parameters_is_the_signer() {
+    // RFC 3279 §2.3.2 and RFC 5280 §6.1.4(e): the certificate of a DSA key may
+    // leave out its parameters, which are then those of its issuer. The key
+    // that verified the signature has them, and the constraints judge them. The
+    // authority here has the same key, and is not the signer.
+    use issued::{DSA_AUTHORITY, DSA_KEY, DSA_LIST, DSA_SIGNER};
+    let [authority, signer, list] = [DSA_AUTHORITY, DSA_SIGNER, DSA_LIST].map(issued::der);
+    let key = DsaSigningKey::from_pkcs8_encrypted_pem(DSA_KEY, "secret123");
+    let key = key.expect("the test key");
+    let method = "<ds:SignatureMethod Algorithm=\"http://www.w3.org/2009/xmldsig11#dsa-sha256\"/>";
+    let xml = over_a_manifest_with(&key, method, [&signer, &authority]);
+    let found = Case {
+        root: &authority,
+        held: [&[], &[&list], &[]],
+        algorithms: Admitted {
+            signatures: &[SignatureAlgorithm::DsaSha256],
+            certificates: Some(&[X509SignatureAlgorithm::Dsa(DigestAlgorithm::Sha1)]),
+            ..ADMITTED
+        },
+        ..Case::new(&xml, &[recognized(&authority)])
+    }
+    .run(|found| (found.decision(), found.signer() == Some(signer.as_slice())));
+    let found = found.expect("the decision completes");
+    assert_eq!(found, (Decision::Passed, true));
+}
+
+/// What is decided of a signer under [`issued::ROLLOVER_OLD`] with the CRL of
+/// the root, these of the authority and these further certificates of it.
+#[cfg(feature = "produce")]
+fn rolled_over(lists: &[&str], further: &[&str]) -> Decision {
+    use issued::{ROLLOVER_OLD, ROLLOVER_ROOT, ROLLOVER_ROOT_LIST, ROLLOVER_SIGNER};
+    let [root, authority, signer] = [ROLLOVER_ROOT, ROLLOVER_OLD, ROLLOVER_SIGNER].map(issued::der);
+    let xml = over_a_manifest_by(RSA_SHA256, [&signer, &authority]);
+    let lists = [ROLLOVER_ROOT_LIST].iter().chain(lists);
+    let lists: Vec<_> = lists.map(|list| issued::der(list)).collect();
+    let further: Vec<_> = further.iter().map(|one| issued::der(one)).collect();
+    let lists: Vec<&[u8]> = lists.iter().map(Vec::as_slice).collect();
+    let further: Vec<&[u8]> = further.iter().map(Vec::as_slice).collect();
+    Case {
+        root: &root,
+        held: [&further, &lists, &[]],
+        ..Case::new(&xml, &[recognized(&root)])
+    }
+    .decision()
+}
+
+#[cfg(feature = "produce")]
+#[test]
+fn an_authority_valid_for_longer_than_its_anchor_signs_lists() {
+    // The anchor is an input of path validation and no member of the path
+    // (RFC 5280 §6.1.1(d)), so its validity does not bound the authority's.
+    let found = rolled_over(&[issued::ROLLOVER_OLD_LIST], &[]);
+    assert_eq!(found, Decision::Passed);
+}
+
+#[cfg(feature = "produce")]
+#[test]
+fn a_list_by_the_next_key_of_the_authority_needs_no_ocsp_response() {
+    // RFC 5280 §6.3.3(f): the certificate of the key that signed the CRL has a
+    // path of its own to the same anchor. Only CRLs are there.
+    use issued::{ROLLOVER_NEW, ROLLOVER_NEW_LIST};
+    let found = rolled_over(&[ROLLOVER_NEW_LIST], &[ROLLOVER_NEW]);
+    assert_eq!(found, Decision::Passed);
+    // Without the certificate the CRL is no evidence.
+    let unknown = rolled_over(&[ROLLOVER_NEW_LIST], &[]);
+    let missing = SubIndication::CertificateChainGeneralFailure;
+    assert_eq!(unknown, Decision::Finding(missing));
+}
+
+#[cfg(feature = "produce")]
+#[test]
+fn a_superseded_list_does_not_hold_the_decision_to_its_issuer() {
+    // EN 319 102-1 V1.4.1 §5.2.6.4 step 8 is about the revocation data used:
+    // the latest list decides, and the certificate of the key that signed the
+    // one before it has ended.
+    use issued::{ROLLOVER_ENDED, ROLLOVER_ENDED_LIST, ROLLOVER_OLD_LIST};
+    let both = rolled_over(&[ROLLOVER_ENDED_LIST, ROLLOVER_OLD_LIST], &[ROLLOVER_ENDED]);
+    assert_eq!(both, Decision::Passed);
+    let alone = rolled_over(&[ROLLOVER_ENDED_LIST], &[ROLLOVER_ENDED]);
+    let ended = SubIndication::RevocationOutOfBoundsNoPoe;
+    assert_eq!(alone, Decision::Finding(ended));
+}
+
+#[cfg(feature = "produce")]
+#[test]
+fn the_policy_bounds_the_paths_a_decision_searches() {
+    // The signer names an authority with two certificates, so two prospective
+    // chains lead to the root before any signature is checked.
+    use issued::{ROLLOVER_NEW, ROLLOVER_OLD, ROLLOVER_ROOT, ROLLOVER_SIGNER};
+    let [root, old, new, signer] =
+        [ROLLOVER_ROOT, ROLLOVER_OLD, ROLLOVER_NEW, ROLLOVER_SIGNER].map(issued::der);
+    let xml = over_a_manifest_by(RSA_SHA256, [&signer, &old]);
+    for (paths, found) in [(1, (true, 0)), (2, (false, 2))] {
+        let searched = Case {
+            root: &root,
+            held: [&[&new], &[], &[]],
+            max_paths: Some(paths),
+            ..Case::new(&xml, &[recognized(&root)])
+        }
+        .run(|found| (found.is_truncated(), found.chains().len()));
+        assert_eq!(searched.expect("the decision completes"), found, "{paths}");
+    }
 }
 
 #[cfg(feature = "produce")]

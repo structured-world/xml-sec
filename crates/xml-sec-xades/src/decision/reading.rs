@@ -8,6 +8,7 @@
 //! references honoured and its timestamps read.
 
 use super::catalogue::sort;
+use super::signer::Identified;
 use crate::basic::ValidationError;
 use crate::fault::{is_reference_unusable, is_unreadable};
 use crate::level::Stamped;
@@ -24,7 +25,6 @@ use structured_ltv::validation::{Element, Elements};
 use structured_pkix::Certificate;
 use structured_pkix::crl::CertificateList;
 use structured_pkix::ocsp::{BasicResponse, Response};
-use structured_pkix::path::EffectiveKey;
 use structured_xades::binary::{
     self, Error as BinaryError, Located, Location, PkiEncoding, TokenError,
 };
@@ -188,14 +188,14 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
         }
     }
 
-    /// Whether the signed reference `index` names `certificate` by its
-    /// digest. A reference that does not read, or whose digest the policy
-    /// refuses, names none.
+    /// Whether the signed reference `index` names the certificate of `signer`
+    /// by its digest. A reference that does not read, or whose digest the
+    /// policy refuses, names none.
     pub(super) fn names(
         &self,
         document: &Doc<'a, 'v, 's, 'i, W>,
         index: usize,
-        certificate: &Certificate<'_>,
+        Identified { certificate, key }: Identified<'_>,
         memory: &Memory,
     ) -> Result<bool, ValidationError> {
         let failed = match self {
@@ -216,7 +216,6 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
                 let SignerCertificate::References(references) = prepared.signer() else {
                     return Ok(false);
                 };
-                let key = EffectiveKey::standing(certificate.tbs().public_key());
                 match legacy::check_signer(document, prepared, certificate, key, document, memory) {
                     Ok(checked) => {
                         return Ok(matches!(checked.certificate, CertificateMatch::Digest(node)

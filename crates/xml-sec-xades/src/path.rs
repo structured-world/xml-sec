@@ -6,7 +6,7 @@ use structured_asn1::Parser;
 use structured_asn1::memory::{HashWork, Memory, MemoryError, OwnedVec, Work};
 use structured_ltv::pki::{CheckedPath, PathOutcome};
 use structured_pkix::path::{
-    Anchor, Bounds, BuildError, Context as PathContext, EffectiveKey, Interval, Policy, Truncation,
+    Anchor, BuildError, Context as PathContext, EffectiveKey, Interval, Policy, Truncation,
     ValidationContext, Verified, Verify as PathVerify,
 };
 use structured_pkix::signature::SignatureValue;
@@ -618,17 +618,11 @@ pub(crate) fn discover<'d, W: Work>(
     interval: Interval,
 ) -> Result<Result<CheckedPath<'d>, PathFailure>, Error> {
     let memory = authorities.memory;
-    let bounds = session.certificate_path_bounds();
     let context = PathContext {
         execution: memory,
         anchors: authorities.anchored,
         interval,
-        bounds: Bounds {
-            depth: bounds.depth,
-            work: bounds.work,
-            policies: bounds.policies,
-            ..Bounds::default()
-        },
+        bounds: session.certificate_path_search_bounds(),
         policy: Policy::default(),
         verifier: &Unverified,
         watch: &(),
