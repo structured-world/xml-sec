@@ -43,6 +43,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
 
+      # The core with its companions and the signature SDK have separate
+      # versions, and release-plz's own title can name only a shared one.
+      - name: Name the released versions in the title
+        if: steps.release-pr.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_PR: ${{ steps.release-pr.outputs.pr }}
+          RELEASE_PR_NUMBER: ${{ fromJSON(steps.release-pr.outputs.pr).number }}
+        run: |
+          title=$(cargo run --quiet -p xml-sec-tools -- release-title "$RELEASE_PR")
+          gh pr edit "$RELEASE_PR_NUMBER" --title "$title"
+
       # release-plz raises the version in Cargo.toml only. The dependency
       # declarations the documentation shows follow it on the release PR's
       # branch, which CI then checks like any other branch. The action has

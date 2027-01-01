@@ -41,7 +41,7 @@ use xml_sec::XmlDocument;
 use xml_sec::document::NodeIdentity;
 use xml_sec::policy::{
     Instant, PolicyCompileContext, PolicyCompiler, PolicyProfile, PolicyViolation,
-    SignatureConstraints, TrustAnchorSigner, VerificationPolicy,
+    SignatureConstraints, VerificationPolicy, XadesSyntax,
 };
 use xml_sec::provider::{ProviderError, RustCryptoProvider};
 use xml_sec::xmldsig::UriTypeSet;
@@ -52,8 +52,8 @@ use xml_sec::xmldsig::{
     VerifyingKey, X509ChainError, with_verified_request,
 };
 use xml_sec_xades::{
-    EnclosingError, Inputs, Level, Outcome, Requirements, Syntax, TimestampRole, TokenIntegrity,
-    ValidationError, check_tokens, validate, validate_basic, validate_ts101903,
+    AlgorithmConstraints, Inputs, Level, Outcome, Requirements, Syntax, TimestampRole, validate,
+    validate_basic, validate_ts101903,
 };
 
 type Failure = Box<dyn std::error::Error>;
@@ -228,33 +228,14 @@ fn pool(text: &str) -> Vec<Vec<u8>> {
     pool
 }
 
-/// Every place in document order at which `text` carries each certificate,
-/// CRL and OCSP response: its own element, or the timestamp token that
-/// carries the certificate. One value may stand in several signatures, and
-/// an archive timestamp covers it when any of its places lies in that
-/// timestamp's imprint. [`declarations`] places archive timestamps in the
-/// same order of the same parse.
-fn document_positions(text: &str) -> Vec<(Vec<u8>, Vec<usize>)> {
-    let mut found: Vec<(Vec<u8>, Vec<usize>)> = Vec::new();
-    let mut add =
-        |value: Vec<u8>, at: usize| match found.iter_mut().find(|(known, _)| *known == value) {
-            Some(known) => known.1.push(at),
-            None => found.push((value, vec![at])),
-        };
-    for field in [tokens::Field::Certificate, CRL, OCSP] {
-        for (at, value) in tokens::values_at(text, field) {
-            add(value, at);
-        }
-    }
-    for (at, token) in tokens::values_at(text, tokens::Field::TIMESTAMP) {
-        for certificate in etsi::token_details(&token)
-            .map(|facts| facts.certificates)
-            .unwrap_or_default()
-        {
-            add(certificate, at);
-        }
-    }
-    found
+/// The certificates of `pool` that read as X.509: a `ds:X509Certificate`
+/// that holds none is no certificate to supply.
+fn readable(pool: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let parser = Parser::der(account());
+    pool.iter()
+        .filter(|bytes| Certificate::read(&parser, bytes, 0).is_ok())
+        .cloned()
+        .collect()
 }
 
 /// The claimed signing time of each of the document's signatures, in
@@ -386,11 +367,6 @@ fn conditions(xml: &str, anchors: &Path) -> Result<Value, Failure> {
 
 use tokens::{DS, is_xades};
 
-/// The `XAdES` field of an incorporated CRL (EN 319 132-1 section 5.4.3).
-const CRL: tokens::Field = tokens::Field::Xades("EncapsulatedCRLValue");
-/// The `XAdES` field of an incorporated OCSP response (section 5.4.3).
-const OCSP: tokens::Field = tokens::Field::Xades("EncapsulatedOCSPValue");
-
 /// The first `XAdES` child `name` of `node`.
 fn xades_child<'a, 'i>(
     node: roxmltree::Node<'a, 'i>,
@@ -436,20 +412,6 @@ fn declarations(text: &str) -> Vec<etsi::Declared> {
                 .find(|child| is_ds(child, "SignatureMethod"))
                 .and_then(|method| method.attribute("Algorithm"))
                 .and_then(SignatureAlgorithm::from_uri);
-            declared.digests = info
-                .children()
-                .filter(|child| is_ds(child, "Reference"))
-                .filter_map(|reference| {
-                    reference
-                        .children()
-                        .find(|child| is_ds(child, "DigestMethod"))
-                })
-                .map(|method| {
-                    method
-                        .attribute("Algorithm")
-                        .and_then(DigestAlgorithm::from_uri)
-                })
-                .collect();
         }
         signed_claims(signature, &mut declared);
         // The signature's own ds:KeyInfo is its direct child (XMLDSig 1.1
@@ -519,44 +481,22 @@ fn own_timestamps(signature: roxmltree::Node<'_, '_>, declared: &mut etsi::Decla
         for element in encapsulated {
             // A token whose base64 does not decode is still this signature's
             // token: it is reported, never dropped from the census.
-            let token = match tokens::base64(element) {
-                Ok(token) => token,
-                Err(error) => {
-                    declared
-                        .undecodable_timestamps
-                        .push(format!("{name}: {error}"));
-                    continue;
-                }
-            };
-            match name {
-                "SignatureTimeStamp" => declared.signature_timestamps.push(token),
-                "SigAndRefsTimeStamp" | "SigAndRefsTimeStampV2" => {
-                    declared.validation_timestamps.push(token);
-                    declared.refs_only.push(false);
-                }
-                "RefsOnlyTimeStamp" | "RefsOnlyTimeStampV2" => {
-                    declared.validation_timestamps.push(token);
-                    declared.refs_only.push(true);
-                }
-                "AllDataObjectsTimeStamp" => declared
-                    .content_timestamps
-                    .push((TimestampRole::AllDataObjects, token)),
-                "IndividualDataObjectsTimeStamp" => declared
-                    .content_timestamps
-                    .push((TimestampRole::IndividualDataObjects, token)),
-                "ArchiveTimeStamp" => {
-                    declared.archive_timestamps.push(token);
-                    // Every token of one property stamps the same input: the
-                    // property's place decides what each covers.
-                    declared
-                        .archive_positions
-                        .push(tokens::node_order(property));
-                    declared
-                        .archive_coverage
-                        .push(archive_coverage(signature, property));
-                }
-                _ => {}
+            if let Err(error) = tokens::base64(element) {
+                declared
+                    .undecodable_timestamps
+                    .push(format!("{name}: {error}"));
+                continue;
             }
+            declared.tokens.push(match name {
+                "SignatureTimeStamp" => TimestampRole::Signature,
+                "SigAndRefsTimeStamp" | "SigAndRefsTimeStampV2" => {
+                    TimestampRole::SignatureAndReferences
+                }
+                "RefsOnlyTimeStamp" | "RefsOnlyTimeStampV2" => TimestampRole::ReferencesOnly,
+                "AllDataObjectsTimeStamp" => TimestampRole::AllDataObjects,
+                "IndividualDataObjectsTimeStamp" => TimestampRole::IndividualDataObjects,
+                _ => TimestampRole::Archive,
+            });
         }
     }
 }
@@ -566,33 +506,13 @@ fn is_ds_element(node: &roxmltree::Node<'_, '_>, local: &str) -> bool {
     node.is_element() && node.tag_name().name() == local && node.tag_name().namespace() == Some(DS)
 }
 
-/// The first and last place in document order of `node` and its
-/// descendants.
-fn span(node: roxmltree::Node<'_, '_>) -> (usize, usize) {
-    let first = tokens::node_order(node);
-    (
-        first,
-        node.descendants()
-            .next_back()
-            .map_or(first, tokens::node_order),
-    )
-}
-
-/// The places, as inclusive ranges in document order, an archive timestamp
-/// `property` of `signature` takes into its imprint (EN 319 132-1 section
-/// 5.5.2): the data objects its `SignedInfo` references name, wherever they
-/// stand, when their transforms keep every element, the signature itself
-/// left out of a target that encloses it; its `KeyInfo`; its
-/// `ds:Object`s other than the one holding its `QualifyingProperties`; and
-/// each unsigned signature property before `property`. Another signature's
-/// validation data is covered only as part of a referenced data object.
 /// Whether the transforms of `reference` keep every element of the subtree
 /// its URI names, but for the signature that holds it. A reference signs its
-/// output after the transforms (`XMLDSig` 1.1 section 4.4.3.2, EN 319 132-1
-/// section 5.5.2.3 for an archive imprint): canonicalization keeps every
-/// element of its input and the enveloped-signature transform drops only the
-/// enclosing signature; any other transform (`XPath`, Base64, XSLT, ...) may
-/// drop nodes, so its reference establishes no coverage of a named node.
+/// output after the transforms (`XMLDSig` 1.1 section 4.4.3.2):
+/// canonicalization keeps every element of its input and the
+/// enveloped-signature transform drops only the enclosing signature; any
+/// other transform (`XPath`, Base64, XSLT, ...) may drop nodes, so its
+/// reference signs no node by name.
 fn preserves_target(reference: roxmltree::Node<'_, '_>) -> bool {
     const PRESERVING: [&str; 7] = [
         "http://www.w3.org/2000/09/xmldsig#enveloped-signature",
@@ -613,71 +533,6 @@ fn preserves_target(reference: roxmltree::Node<'_, '_>) -> bool {
                 .attribute("Algorithm")
                 .is_some_and(|algorithm| PRESERVING.contains(&algorithm))
         })
-}
-
-fn archive_coverage(
-    signature: roxmltree::Node<'_, '_>,
-    property: roxmltree::Node<'_, '_>,
-) -> Vec<(usize, usize)> {
-    let document = signature.document();
-    let (signature_first, signature_last) = span(signature);
-    let qualifying = qualifying_properties(signature);
-    let mut ranges = Vec::new();
-    let references = signature
-        .children()
-        .filter(|info| is_ds_element(info, "SignedInfo"))
-        .flat_map(|info| info.children())
-        .filter(|reference| is_ds_element(reference, "Reference"));
-    for reference in references {
-        if !preserves_target(reference) {
-            continue;
-        }
-        let Some(target) = reference.attribute("URI").and_then(uri_target) else {
-            continue;
-        };
-        let named = match target {
-            Target::Root => Some(document.root_element()),
-            Target::Id(id) => document.descendants().find(|node| {
-                node.is_element()
-                    && ["Id", "ID", "id"]
-                        .iter()
-                        .any(|name| node.attribute(*name) == Some(id.as_str()))
-            }),
-        };
-        let Some((first, last)) = named.map(span) else {
-            continue;
-        };
-        // A target that encloses this signature is read without it: the
-        // enveloped-signature transform removes it, and no reference can
-        // take in the signature value it is part of.
-        if first <= signature_first && signature_last <= last {
-            if first < signature_first {
-                ranges.push((first, signature_first - 1));
-            }
-            if signature_last < last {
-                ranges.push((signature_last + 1, last));
-            }
-        } else {
-            ranges.push((first, last));
-        }
-    }
-    for child in signature.children().filter(roxmltree::Node::is_element) {
-        let holds_properties = qualifying
-            .is_some_and(|properties| properties.ancestors().any(|ancestor| ancestor == child));
-        if is_ds_element(&child, "KeyInfo")
-            || (is_ds_element(&child, "Object") && !holds_properties)
-        {
-            ranges.push(span(child));
-        }
-    }
-    ranges.extend(
-        property
-            .prev_siblings()
-            .skip(1)
-            .filter(roxmltree::Node::is_element)
-            .map(span),
-    );
-    ranges
 }
 
 /// The `QualifyingProperties` of `signature`: in one of its own `ds:Object`s,
@@ -761,85 +616,6 @@ fn signed_claims(signature: roxmltree::Node<'_, '_>, declared: &mut etsi::Declar
         if let Some(value) = value {
             declared.certificate_references.push((method, value));
         }
-    }
-}
-
-/// The profile's constraints in the ETSI process's vocabulary, owned: none
-/// of them expires, as the profiles have no time dimension.
-struct Rules {
-    hashes: Vec<structured_ltv::validation::HashRule>,
-    schemes: Vec<structured_ltv::validation::SchemeRule>,
-    suites: Vec<(Family, Vec<Hash>)>,
-    /// The digests the profile accepts in a `Reference`. The ETSI
-    /// vocabulary, like DSS's, has one hash list for every material, so it
-    /// also holds the suites' hashes; a reference digest outside this list
-    /// is presented to it as unknown.
-    reference_digests: Vec<Hash>,
-}
-
-impl Rules {
-    /// `then` over these rules as the ETSI process's requirements.
-    fn lend<R>(&self, then: impl FnOnce(&structured_ltv::validation::Requirements<'_>) -> R) -> R {
-        let suites: Vec<structured_ltv::validation::SuiteRule<'_>> = self
-            .suites
-            .iter()
-            .map(|(family, hashes)| structured_ltv::validation::SuiteRule {
-                family: *family,
-                key_bits: None,
-                hashes,
-            })
-            .collect();
-        then(&structured_ltv::validation::Requirements {
-            crypto: structured_ltv::validation::Constraints {
-                hashes: &self.hashes,
-                schemes: &self.schemes,
-                suites: &suites,
-                rsa_exponent_bits: None,
-            },
-            // DSS's policy fails a signature without a claimed signing time
-            // (`SigningTime Level="FAIL"`); no other element is required.
-            elements: structured_ltv::validation::Elements::NONE
-                .with(structured_ltv::validation::Element::ClaimedSigningTime),
-            timestamp_delay: None,
-        })
-    }
-}
-
-fn rules(catalogue: &Catalogue) -> Rules {
-    let mut hashes: Vec<Hash> = catalogue.digests.clone();
-    hashes.extend(catalogue.suites.iter().filter_map(|(_, hash)| *hash));
-    hashes.dedup();
-    let mut suites: Vec<(Family, Vec<Hash>)> = Vec::new();
-    for (family, hash) in &catalogue.suites {
-        let entry = if let Some(entry) = suites.iter_mut().find(|(known, _)| known == family) {
-            entry
-        } else {
-            suites.push((*family, Vec::new()));
-            suites.last_mut().expect("just pushed")
-        };
-        entry.1.extend(*hash);
-    }
-    Rules {
-        hashes: hashes
-            .into_iter()
-            .map(|hash| structured_ltv::validation::HashRule { hash, until: None })
-            .collect(),
-        // Every family keeps its minimum: certificates are restricted by key
-        // size alone, while the suites below restrict the signature itself.
-        schemes: catalogue
-            .minimum_bits
-            .iter()
-            .map(|(family, bits)| structured_ltv::validation::SchemeRule {
-                family: *family,
-                min_bits: *bits,
-                // DSA's subgroup is sized as TS 119 312 Table D.2 sizes the
-                // discontinued 1024-bit tier.
-                min_subgroup_bits: if *family == Family::Dsa { 160 } else { 0 },
-                until: None,
-            })
-            .collect(),
-        suites,
-        reference_digests: catalogue.digests.clone(),
     }
 }
 
@@ -1101,10 +877,7 @@ fn signature_row(
     });
     if let Some(declared) = declared {
         row["declared_timestamps"] =
-            (declared.tokens().len() + declared.undecodable_timestamps.len()).into();
-        if let Some(refusal) = &declared.token_refusal {
-            row["token_refusal"] = refusal.clone().into();
-        }
+            (declared.tokens.len() + declared.undecodable_timestamps.len()).into();
     }
     row
 }
@@ -1139,14 +912,15 @@ fn facts(
     let bytes = std::fs::read(xml)?;
     let text = ascii_view(&bytes);
     let trusted = read_anchors(anchors)?;
-    let carried = pool(&text);
-    let policy = facts_policy(profile, at, resources)?;
-    let direct_trust = policy.key_trust.trust_anchor_signer == TrustAnchorSigner::Accepted;
+    let carried = readable(&pool(&text));
+    let policy = Arc::new(facts_policy(profile, at, resources)?);
     let resolver = DefaultKeyResolver::new(KeyResolverConfig {
         trusted_certs: trusted.clone(),
         ..KeyResolverConfig::default()
     });
-    let context = VerifyContext::new().policy(policy).key_resolver(&resolver);
+    let context = VerifyContext::new()
+        .shared_policy(Arc::clone(&policy))
+        .key_resolver(&resolver);
     let document = match XmlDocument::parse_bytes(&bytes) {
         Ok(document) => document,
         Err(error) => return Ok(json!({ "parse": error.to_string() })),
@@ -1178,33 +952,22 @@ fn facts(
         external_resources: (!resources.is_empty()).then_some(resources),
         ..VerificationRequest::default()
     };
-    let mut declared = settled_declarations(&text, &document, &expected, [&carried, &trusted], at)?;
-    establish_timestamps(
+    let declared = settled_declarations(&text, &document, &expected, [&carried, &trusted], at)?;
+    let etsi_inputs = etsi::Inputs {
+        pool: &carried,
+        anchors: &trusted,
+        now: at,
+        utc: &utc,
+        accuracies: &accuracies,
+    };
+    let (integrity, integrity_refusal) = integrity(
         &document,
         &request,
         &account,
-        &inputs(Requirements::Timestamped),
-        &mut declared,
+        &policy,
+        &declared,
+        &etsi_inputs,
     )?;
-    let rules = rules(&catalogue(&profile_policy(profile, at, true)?)?);
-    let crls = tokens::values(&text, CRL);
-    let responses = tokens::values(&text, OCSP);
-    let positions = document_positions(&text);
-    let (integrity, integrity_refusal) = rules.lend(|requirements| {
-        let etsi_inputs = etsi::Inputs {
-            pool: &carried,
-            anchors: &trusted,
-            crls: &crls,
-            responses: &responses,
-            now: at,
-            requirements,
-            utc: &utc,
-            direct_trust,
-            positions: &positions,
-            reference_digests: &rules.reference_digests,
-        };
-        integrity(&document, &request, &account, at, &declared, &etsi_inputs)
-    })?;
     let verified = with_verified_request(&document, &context, &request, &account, |session| {
         let entries = session.evidence().signatures();
         // Ids are reported only when both readings see the same signatures.
@@ -1239,130 +1002,6 @@ fn facts(
         facts["request"] = json!({ "error": kind(&debug), "detail": error.to_string() });
     }
     Ok(facts)
-}
-
-/// Sets each signature's [`etsi::Declared::token_integrity`], or why none of
-/// its tokens was checked: xml-sec-xades establishes each token's imprint and
-/// TSA signature once, at no time of its own, for the ETSI process to place
-/// against the validation time.
-fn establish_timestamps(
-    document: &XmlDocument,
-    request: &VerificationRequest<'_>,
-    account: &Memory,
-    level_inputs: &Inputs<'_>,
-    declared: &mut [etsi::Declared],
-) -> Result<(), Failure> {
-    let Some(at) = declared
-        .iter()
-        .flat_map(etsi::Declared::tokens)
-        .filter_map(|(_, _, token)| etsi::token_details(token).map(|token| token.generated))
-        .max()
-    else {
-        return Ok(());
-    };
-    // A token's own checks need neither the signer's path nor its validity
-    // when the token was generated, so no chain is checked here: each
-    // signature is verified with its signing certificate's key as the
-    // caller's own key for it, an archive timestamp made after that
-    // certificate expired stays checkable, and one signature's newer token
-    // never decides another's.
-    let direct = SigningKeys::new(declared);
-    let mut policy = profile_policy(PolicyProfile::XadesConformant, at, false)?;
-    if request.external_resources.is_some() {
-        policy.uris.references = UriTypeSet::ALL;
-    }
-    let context = VerifyContext::new().policy(policy).key_resolver(&direct);
-    // A document the discovery of signatures refuses leaves every token
-    // unjudged, for that reason.
-    let identities = match context.signature_identities(document) {
-        Ok(identities) => identities,
-        Err(error) => {
-            for declared in declared.iter_mut() {
-                declared.token_refusal = Some(format!("signature discovery: {error}"));
-            }
-            return Ok(());
-        }
-    };
-    let bound = direct.bound(&identities, declared);
-    let trusted: Vec<CallerTrustedSignatureKey<'_>> = bound
-        .iter()
-        .map(|(signature, key)| CallerTrustedSignatureKey {
-            signature: *signature,
-            key,
-        })
-        .collect();
-    let request = VerificationRequest {
-        expected_targets: request.expected_targets,
-        external_resources: request.external_resources,
-        trusted_keys: &trusted,
-        ..VerificationRequest::default()
-    };
-    let run = with_verified_request(document, &context, &request, account, |session| {
-        for (index, entry) in session.evidence().signatures().iter().enumerate() {
-            let Some(declared) = declared.get_mut(index) else {
-                continue;
-            };
-            if declared.tokens().is_empty() {
-                continue;
-            }
-            // Each token's own imprint and signature, checked token by token
-            // (EN 319 102-1 V1.4.1 clause 5.4); its paths, statuses and the
-            // level's requirements are the ETSI process's to judge. The
-            // archive level prepares every timestamp property; a signature
-            // without archive timestamps is read at B-T.
-            let levels = if declared.archive_timestamps.is_empty() {
-                &[Requirements::Timestamped][..]
-            } else {
-                &[Requirements::Archival, Requirements::Timestamped][..]
-            };
-            let mut refusals = Vec::new();
-            for requirements in levels {
-                let checked = check_tokens(
-                    &session,
-                    entry.identity(),
-                    &Inputs {
-                        requirements: *requirements,
-                        ..*level_inputs
-                    },
-                    |results| {
-                        results
-                            .iter()
-                            .map(|result| {
-                                // A token whose signer is not available stays
-                                // unjudged; every other result is its finding.
-                                let integrity = match result.integrity() {
-                                    TokenIntegrity::MissingSigner => None,
-                                    judged => Some(judged),
-                                };
-                                (result.role(), result.token().to_vec(), integrity)
-                            })
-                            .collect::<Vec<_>>()
-                    },
-                );
-                match checked {
-                    Ok(Outcome::Assessed(found)) => {
-                        declared.token_integrity = found;
-                        refusals.clear();
-                        break;
-                    }
-                    Ok(outcome) => refusals.push(format!("{requirements:?}: {outcome:?}")),
-                    Err(error) => refusals.push(format!("{requirements:?}: {error:?}")),
-                }
-            }
-            if !refusals.is_empty() {
-                declared.token_refusal = Some(refusals.join("; "));
-            }
-        }
-        Ok(())
-    });
-    // A refused request establishes no token of any signature.
-    if let Err(error) = run {
-        for declared in declared.iter_mut() {
-            declared.token_integrity.clear();
-            declared.token_refusal = Some(format!("{error:?}"));
-        }
-    }
-    Ok(())
 }
 
 /// The local name of the element `node` names in `document`.
@@ -1701,7 +1340,7 @@ impl KeyResolver for SigningKeys {
 type Established = (Vec<(Value, Value)>, Option<Value>);
 
 /// Each signature's integrity (EN 319 102-1 5.2.7) and its ETSI indication
-/// under the compared profile's constraints (`inputs`). Integrity is
+/// under the constraints of the `compared` profile. Integrity is
 /// established under the widest profile with the signing certificate's key
 /// and no chain checked, so the references and value are known even where
 /// no path validates at `at` or the compared profile refuses the signature.
@@ -1709,7 +1348,7 @@ fn integrity(
     document: &XmlDocument,
     request: &VerificationRequest<'_>,
     account: &Memory,
-    at: i64,
+    compared: &Arc<VerificationPolicy>,
     declared: &[etsi::Declared],
     inputs: &etsi::Inputs<'_>,
 ) -> Result<Established, Failure> {
@@ -1720,10 +1359,18 @@ fn integrity(
     // references are admitted: unless the caller supplies their bytes to both
     // validators, they are signed data that cannot be obtained (5.2.7.4
     // step 1).
-    let mut policy = profile_policy(PolicyProfile::XadesConformant, at, false)?;
+    let mut policy = profile_policy(PolicyProfile::XadesConformant, inputs.now, false)?;
     policy.signature_constraints = SignatureConstraints::General;
     policy.uris.references = UriTypeSet::new(true, true, true);
-    let context = VerifyContext::new().policy(policy).key_resolver(&direct);
+    // DSS reads every vocabulary under every policy.
+    policy.xades_syntax = XadesSyntax::WithHistoricalVocabularies;
+    // Whether a signer that is itself an anchor is trusted without further
+    // checks (5.2.6.4 step 1(b)) is the compared profile's to say.
+    policy.key_trust.trust_anchor_signer = compared.key_trust.trust_anchor_signer;
+    let policy = etsi::policy(policy, compared);
+    let context = VerifyContext::new()
+        .shared_policy(Arc::clone(policy.verification()))
+        .key_resolver(&direct);
     // A document the discovery of signatures refuses (a policy ceiling, say)
     // is a refusal of the request, reported like any other.
     let identities = match context.signature_identities(document) {
@@ -1749,18 +1396,9 @@ fn integrity(
     let run = with_verified_request(document, &context, &request, account, |session| {
         for (index, entry) in session.evidence().signatures().iter().enumerate() {
             let declared = declared.get(index).unwrap_or(&unknown);
-            // EN 319 132-1 §5.2.7.2: a CounterSignature property's signature
-            // signs the embedding signature's SignatureValue. Its format
-            // still lets it be verified (EN 319 102-1 §5.2.2.1), so one that
-            // covers no such value fails that data item's hash instead.
-            let uncountersigned = matches!(
-                validate_basic(&session, entry.identity(), &[], |_| ()),
-                Err(ValidationError::Enclosing(error))
-                    if matches!(*error, EnclosingError::Counter(_))
-            );
             let at = |now| {
                 let inputs = etsi::Inputs { now, ..*inputs };
-                etsi::indication(&session, entry.result(), declared, &inputs, uncountersigned)
+                etsi::decide(&session, entry, &policy, declared, &inputs)
             };
             let mut computed = at(inputs.now);
             if computed["indication"] == "TOTAL_PASSED" {
@@ -1793,87 +1431,6 @@ fn valid_until(bounds: &[i64], at: impl Fn(i64) -> Value) -> Value {
         .map_or(Value::Null, |bound| json!(bound))
 }
 
-/// The hash a digest method computes, when both constraint vocabularies
-/// name it.
-fn hash_of(digest: DigestAlgorithm) -> Option<Hash> {
-    Some(etsi::hash_of(digest)).filter(|hash| *hash != Hash::Other)
-}
-
-/// The family and message hash of a fixed asymmetric signature method.
-/// Parameterized RSA-PSS, HMAC, the prehashed and context `EdDSA` variants
-/// and post-quantum methods have no entry in either constraint vocabulary.
-fn suite_of(algorithm: SignatureAlgorithm) -> Option<(Family, Option<Hash>)> {
-    use SignatureAlgorithm as S;
-    let (family, digest) = match algorithm {
-        S::Ed25519 => return Some((Family::Ed25519, None)),
-        S::Ed448 => return Some((Family::Ed448, None)),
-        S::DsaSha1 => (Family::Dsa, DigestAlgorithm::Sha1),
-        S::DsaSha256 => (Family::Dsa, DigestAlgorithm::Sha256),
-        S::RsaSha1 => (Family::RsaPkcs1, DigestAlgorithm::Sha1),
-        S::RsaSha224 => (Family::RsaPkcs1, DigestAlgorithm::Sha224),
-        S::RsaSha256 => (Family::RsaPkcs1, DigestAlgorithm::Sha256),
-        S::RsaSha384 => (Family::RsaPkcs1, DigestAlgorithm::Sha384),
-        S::RsaSha512 => (Family::RsaPkcs1, DigestAlgorithm::Sha512),
-        S::RsaPssSha1 => (Family::RsaPss, DigestAlgorithm::Sha1),
-        S::RsaPssSha224 => (Family::RsaPss, DigestAlgorithm::Sha224),
-        S::RsaPssSha256 => (Family::RsaPss, DigestAlgorithm::Sha256),
-        S::RsaPssSha384 => (Family::RsaPss, DigestAlgorithm::Sha384),
-        S::RsaPssSha512 => (Family::RsaPss, DigestAlgorithm::Sha512),
-        S::RsaPssSha3_256 => (Family::RsaPss, DigestAlgorithm::Sha3_256),
-        S::RsaPssSha3_384 => (Family::RsaPss, DigestAlgorithm::Sha3_384),
-        S::RsaPssSha3_512 => (Family::RsaPss, DigestAlgorithm::Sha3_512),
-        S::EcdsaSha1 => (Family::Ecdsa, DigestAlgorithm::Sha1),
-        S::EcdsaSha224 => (Family::Ecdsa, DigestAlgorithm::Sha224),
-        S::EcdsaSha256 => (Family::Ecdsa, DigestAlgorithm::Sha256),
-        S::EcdsaSha384 => (Family::Ecdsa, DigestAlgorithm::Sha384),
-        S::EcdsaSha512 => (Family::Ecdsa, DigestAlgorithm::Sha512),
-        S::EcdsaSha3_256 => (Family::Ecdsa, DigestAlgorithm::Sha3_256),
-        S::EcdsaSha3_384 => (Family::Ecdsa, DigestAlgorithm::Sha3_384),
-        S::EcdsaSha3_512 => (Family::Ecdsa, DigestAlgorithm::Sha3_512),
-        _ => return None,
-    };
-    Some((family, Some(hash_of(digest)?)))
-}
-
-/// What a compiled profile accepts, in the vocabulary both comparisons
-/// share: the `SignatureValue` suites, the `Reference` digests and the
-/// smallest key of each family, signer and issuer keys alike.
-struct Catalogue {
-    suites: Vec<(Family, Option<Hash>)>,
-    digests: Vec<Hash>,
-    minimum_bits: Vec<(Family, u32)>,
-}
-
-fn catalogue(policy: &VerificationPolicy) -> Result<Catalogue, Failure> {
-    let mut suites: Vec<_> = SignatureAlgorithm::ALL
-        .into_iter()
-        .filter(|algorithm| policy.check_signature_algorithm(*algorithm).is_ok())
-        .filter_map(suite_of)
-        .collect();
-    suites.dedup();
-    let digests = DigestAlgorithm::ALL
-        .into_iter()
-        .filter(|digest| policy.check_digest_algorithm(*digest).is_ok())
-        .filter_map(hash_of)
-        .collect();
-    let rsa = u32::try_from(policy.key_trust.rsa_keys.minimum_modulus_bits)?;
-    let dsa = u32::try_from(policy.key_trust.dsa_keys.minimum_modulus_bits)?;
-    Ok(Catalogue {
-        suites,
-        digests,
-        // The provider implements P-256 and larger curves only, and the fixed
-        // EdDSA variants have no size dimension.
-        minimum_bits: vec![
-            (Family::RsaPkcs1, rsa),
-            (Family::RsaPss, rsa),
-            (Family::Dsa, dsa),
-            (Family::Ecdsa, 256),
-            (Family::Ed25519, 0),
-            (Family::Ed448, 0),
-        ],
-    })
-}
-
 /// DSS's name of a signature family (`EncryptionAlgorithm`).
 fn dss_family(family: Family) -> &'static str {
     match family {
@@ -1882,7 +1439,8 @@ fn dss_family(family: Family) -> &'static str {
         Family::Dsa => "DSA",
         Family::Ecdsa => "ECDSA",
         Family::Ed25519 | Family::Ed448 => "EdDSA",
-        Family::Other => "other",
+        // No policy of a profile lists the rest.
+        _ => "other",
     }
 }
 
@@ -1895,6 +1453,7 @@ fn dss_hash(hash: Hash) -> &'static str {
         Hash::Sha256 => "SHA256",
         Hash::Sha384 => "SHA384",
         Hash::Sha512 => "SHA512",
+        Hash::Sha3_224 => "SHA3-224",
         Hash::Sha3_256 => "SHA3-256",
         Hash::Sha3_384 => "SHA3-384",
         Hash::Sha3_512 => "SHA3-512",
@@ -1907,32 +1466,33 @@ fn dss_hash(hash: Hash) -> &'static str {
 /// The profile's constraints in DSS's policy vocabulary, for the harness to
 /// write the DSS validation policy both comparisons run under.
 fn constraints(profile: PolicyProfile) -> Result<Value, Failure> {
-    let catalogue = catalogue(&profile_policy(profile, INSTANT_ANY, true)?)?;
-    let mut families: Vec<&str> = catalogue
-        .suites
-        .iter()
-        .map(|(family, _)| dss_family(*family))
-        .collect();
+    let policy = profile_policy(profile, INSTANT_ANY, true)?;
+    let (mut families, mut hashes, sized) =
+        AlgorithmConstraints::from_policy(&policy).with(|admitted| {
+            let families: Vec<&str> = admitted
+                .suites
+                .iter()
+                .map(|suite| dss_family(suite.family))
+                .collect();
+            let hashes: Vec<&str> = admitted
+                .hashes
+                .iter()
+                .map(|rule| dss_hash(rule.hash))
+                .collect();
+            // Certificates are restricted by key size alone over every family
+            // with a minimum: both validators take their certificate families
+            // from this one list.
+            let sized: Vec<(&str, u32)> = admitted
+                .schemes
+                .iter()
+                .map(|scheme| (dss_family(scheme.family), scheme.min_bits))
+                .collect();
+            (families, hashes, sized)
+        });
     families.sort_unstable();
     families.dedup();
-    let mut hashes: Vec<&str> = catalogue
-        .suites
-        .iter()
-        .filter_map(|(_, hash)| *hash)
-        .chain(catalogue.digests.iter().copied())
-        .map(dss_hash)
-        .collect();
     hashes.sort_unstable();
     hashes.dedup();
-    // Certificates are restricted by key size alone over every family with
-    // a minimum, as [`rules`] restricts them: both validators take their
-    // certificate families from this one list.
-    let sized: Vec<(&str, u32)> = catalogue
-        .minimum_bits
-        .iter()
-        .filter(|(family, _)| *family != Family::Other)
-        .map(|(family, bits)| (dss_family(*family), *bits))
-        .collect();
     let mut certificate_families: Vec<&str> = sized.iter().map(|(family, _)| *family).collect();
     certificate_families.sort_unstable();
     certificate_families.dedup();

@@ -219,9 +219,9 @@ fn census_stage<W: Work, R>(
     let parser = session.certificate_parser();
     let x509 = parser.memory();
     let signers = path::signers(session, signature, &[], x509)?;
-    let decoded = path::key_info_certificates(session, &signers, x509)?;
+    let decoded = path::key_info_certificates(session, signers.iter().map(|(id, _)| *id), x509)?;
     let candidates = path::candidates(&decoded, [inputs.anchors, inputs.certificates], x509)?;
-    let selection = path::select(&signers, &candidates, &parser, x509)?;
+    let selection = path::select(&signers, &candidates, inputs.anchors, &parser, x509)?;
     let paths = path::check(session, &selection, (signature, None), x509)?;
     let root = match paths.get(signature, x509) {
         Ok(root) => root,

@@ -9,6 +9,13 @@
 //! to B-LTA over the document's own timestamps and validation material.
 //! [`check_tokens`] reports each timestamp token's own checks, every token
 //! answered, where [`validate`] stops at the first that fails.
+//! [`decide`] concludes one signature by the validation processes of ETSI
+//! EN 319 102-1 under one [`ValidationPolicy`], the one the session was
+//! verified under, and the caller's explicit [`Conditions`]: every chain of
+//! the signer and of each timestamp authority, their statuses and what each
+//! timestamp proves to have existed. [`refusal_finding`] names the finding for
+//! a signature the `XMLDSig` processing refused before there was a value to
+//! decide on.
 //! Under a policy that admits ETSI TS 101 903 V1.2.2, [`validate_ts101903`]
 //! validates the BES form of a signature in that syntax, to which the
 //! EN 319 132-1 levels do not apply. [`Document`] also implements the
@@ -81,7 +88,7 @@ extern crate alloc;
 #[doc = include_str!("../README.md")]
 pub struct Readme;
 
-use structured_asn1::memory::{MemoryError, Work};
+use structured_asn1::memory::{MemoryError, OwnedVec, Work};
 use xml_sec::document::{DocumentIdentity, NodeIdentity};
 use xml_sec::xmldsig::extension::{ScalarError, TreeError};
 use xml_sec::xmldsig::{DsigError, VerifiedSession, X509ChainError};
@@ -95,9 +102,11 @@ mod binary;
 mod content;
 #[cfg(feature = "produce")]
 mod create;
+mod decision;
 #[cfg(feature = "produce")]
 mod draft;
 mod evidence;
+mod fault;
 mod historical_xml;
 mod level;
 mod path;
@@ -106,6 +115,7 @@ mod placement;
 mod profile;
 #[cfg(feature = "produce")]
 pub mod properties;
+mod refusal;
 mod signature;
 mod status;
 mod tokens;
@@ -137,12 +147,18 @@ pub use create::{
     Assessment, Countersignature, CreateError, DataObject, Envelope, ManifestEntry, Placement,
     Prefixes, Request, Signer, SuppliedEntry, countersign, create, request_content_timestamps,
 };
+pub use decision::{
+    AlgorithmConstraints, ChainDecision, ChainRejection, Conditions, SignatureDecision,
+    TokenDecision, TokenFault, TrustedAnchor, ValidationConstraints, ValidationPolicy, decide,
+};
 #[cfg(feature = "produce")]
 pub use draft::{Draft, DraftError};
 pub use level::{
     ConfiguredResponder, Inputs, Level, NoCredential, RenewalFailure, TimestampFailure, validate,
+    validate_on_decided_paths,
 };
-pub use path::CounterPathError;
+pub use path::{CounterPathError, DecidedPath};
+pub use refusal::refusal_finding;
 pub use status::{StatusError, StatusFailure};
 pub use structured_xades::container::Syntax;
 pub use structured_xades::unsigned::Requirements;
@@ -158,21 +174,67 @@ pub type Snapshot = structured_xades::xml::Snapshot<DocumentIdentity, u64>;
 /// charges the caller's execution before data-dependent work.
 pub struct Document<'s, 'view, 'scope, 'inputs, W: Work> {
     session: &'s VerifiedSession<'view, 'scope, 'inputs, W>,
+    /// Elements that navigation passes over, sorted.
+    withheld: OwnedVec<NodeIdentity>,
+    /// The only property that navigation finds in its groups.
+    single: Option<Single>,
     /// The one change of the open transaction this generation was staged
     /// in, when it adds an evidence record this crate drafted.
     #[cfg(feature = "produce")]
     sealing: Option<evidence::Sealing>,
 }
 
+/// One property looked at alone.
+#[derive(Clone, Copy)]
+struct Single {
+    /// The elements that seem to have no other child than it.
+    groups: [Option<NodeIdentity>; 2],
+    /// The one of them that holds it.
+    group: NodeIdentity,
+    node: NodeIdentity,
+}
+
 impl<'s, 'view, 'scope, 'inputs, W: Work> Document<'s, 'view, 'scope, 'inputs, W> {
     /// Attach the adapter to a verified session; this performs no work.
     #[must_use]
     pub fn new(session: &'s VerifiedSession<'view, 'scope, 'inputs, W>) -> Self {
+        Self::without(session, session.execution().memory().vector().into_owned())
+    }
+
+    /// The document as it reads without the elements `withheld`, sorted, for
+    /// navigation only: what covers their octets still covers them.
+    pub(crate) fn without(
+        session: &'s VerifiedSession<'view, 'scope, 'inputs, W>,
+        withheld: OwnedVec<NodeIdentity>,
+    ) -> Self {
         Self {
             session,
+            withheld,
+            single: None,
             #[cfg(feature = "produce")]
             sealing: None,
         }
+    }
+
+    /// The property looked at alone, where `parent` is one of its groups.
+    fn single_in(&self, parent: NodeIdentity) -> Option<Single> {
+        self.single
+            .filter(|single| single.groups.contains(&Some(parent)))
+    }
+
+    /// What navigation passes over, to add to.
+    fn passed_over(&self) -> Result<OwnedVec<NodeIdentity>, Error> {
+        let mut elements = self.session.execution().memory().vector();
+        elements.try_extend_from_slice(&self.withheld)?;
+        Ok(elements.into_owned())
+    }
+
+    fn is_withheld<Q: Work>(&self, node: NodeIdentity, work: &Q) -> Result<bool, MemoryError> {
+        if self.withheld.is_empty() {
+            return Ok(false);
+        }
+        work.charge_work(u64::from(usize::BITS - self.withheld.len().leading_zeros()))?;
+        Ok(self.withheld.binary_search(&node).is_ok())
     }
 
     /// The verified session this adapter reads.
@@ -210,7 +272,7 @@ pub enum Error {
     Certificate(#[from] X509ChainError),
     /// The current execution refused work or storage.
     #[error("XAdES adapter resource failure: {0}")]
-    Resource(MemoryError),
+    Resource(#[source] MemoryError),
     /// The signature is not part of the verified request.
     #[error("signature is not part of the verified request")]
     UnknownSignature,

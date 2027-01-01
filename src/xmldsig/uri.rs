@@ -350,7 +350,7 @@ pub(crate) fn validate_signing_reference_request(
 /// assert_eq!(resources.len(), 1);
 /// ```
 pub struct LazyExternalResources<'s> {
-    slots: BTreeMap<String, core::cell::OnceCell<Option<Vec<u8>>>>,
+    slots: Slots<'s>,
     source: &'s LazyResourceSource<'s>,
     /// The octets among them the caller holds up front
     /// ([`Self::with_supplied`]).
@@ -364,6 +364,51 @@ pub struct LazyExternalResources<'s> {
 /// octets the operation can take, the resource's octets, or `Err` with the
 /// octets a failed fetch transferred.
 pub type LazyResourceSource<'s> = dyn Fn(&str, usize) -> Result<Vec<u8>, usize> + 's;
+
+/// The octets of a fetched resource, once it was used; `None` inside is a
+/// failed fetch.
+type Fetched = core::cell::OnceCell<Option<Vec<u8>>>;
+
+/// The listed resources by key.
+enum Slots<'s> {
+    Fetched(BTreeMap<String, Fetched>),
+    /// The caller's own, in strictly ascending order of their keys.
+    Held(&'s [HeldResource<'s>]),
+}
+
+/// One listed resource.
+enum Slot<'a> {
+    Fetched(&'a Fetched),
+    Held(&'a HeldResource<'a>),
+}
+
+/// A resource whose key and octets the caller holds, for
+/// [`LazyExternalResources::held`].
+#[derive(Debug)]
+pub struct HeldResource<'s> {
+    key: &'s str,
+    octets: &'s [u8],
+    /// Whether a use within its limits has read them.
+    is_read: core::cell::Cell<bool>,
+}
+
+impl<'s> HeldResource<'s> {
+    /// The resource `octets` under `key`.
+    #[must_use]
+    pub fn new(key: &'s str, octets: &'s [u8]) -> Self {
+        Self {
+            key,
+            octets,
+            is_read: core::cell::Cell::new(false),
+        }
+    }
+
+    /// The key it is listed under.
+    #[must_use]
+    pub fn key(&self) -> &'s str {
+        self.key
+    }
+}
 
 /// What a lookup of an external resource found.
 enum Lookup<'a> {
@@ -381,14 +426,46 @@ impl<'s> LazyExternalResources<'s> {
     #[must_use]
     pub fn new(keys: impl IntoIterator<Item = String>, source: &'s LazyResourceSource<'s>) -> Self {
         Self {
-            slots: keys
-                .into_iter()
-                .map(|key| (key, core::cell::OnceCell::new()))
-                .collect(),
+            slots: Slots::Fetched(keys.into_iter().map(|key| (key, Fetched::new())).collect()),
             source,
             supplied: None,
             read_earlier: None,
         }
+    }
+
+    /// Resources whose keys and octets the caller holds, read in place and
+    /// never copied. Like fetched ones they serve authenticated references
+    /// alone and are bounded when used.
+    ///
+    /// The caller's own slice is the index, so nothing is allocated here.
+    /// `None` unless it is in strictly ascending order of the keys: two
+    /// resources under one key would make the order of the slice decide which
+    /// of them is signed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::uri::{HeldResource, LazyExternalResources};
+    ///
+    /// let mut held = [
+    ///     HeldResource::new("urn:payload", b"payload"),
+    ///     HeldResource::new("urn:annex", b"annex"),
+    /// ];
+    /// assert!(LazyExternalResources::held(&held).is_none());
+    /// held.sort_unstable_by_key(HeldResource::key);
+    /// let resources = LazyExternalResources::held(&held).expect("two keys in order");
+    /// assert_eq!(resources.len(), 2);
+    /// ```
+    #[must_use]
+    pub fn held(resources: &'s [HeldResource<'s>]) -> Option<Self> {
+        resources
+            .is_sorted_by(|one, next| one.key < next.key)
+            .then_some(Self {
+                slots: Slots::Held(resources),
+                source: &|_, _| Err(0),
+                supplied: None,
+                read_earlier: None,
+            })
     }
 
     /// Declares the resources among the keys whose octets the caller already
@@ -446,13 +523,30 @@ impl<'s> LazyExternalResources<'s> {
     /// How many resources the caller listed.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.slots.len()
+        match &self.slots {
+            Slots::Fetched(slots) => slots.len(),
+            Slots::Held(slots) => slots.len(),
+        }
     }
 
     /// Whether the caller listed no resource.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
+        self.len() == 0
+    }
+
+    /// The resource listed under `uri`, with its stored key.
+    fn slot(&self, uri: &str) -> Option<(&str, Slot<'_>)> {
+        match &self.slots {
+            Slots::Fetched(slots) => slots
+                .get_key_value(uri)
+                .map(|(key, slot)| (key.as_str(), Slot::Fetched(slot))),
+            Slots::Held(slots) => {
+                let position = slots.binary_search_by_key(&uri, |slot| slot.key).ok()?;
+                let slot = &slots[position];
+                Some((slot.key, Slot::Held(slot)))
+            }
+        }
     }
 
     /// The listed key `uri` and its octets, fetched on first use for an
@@ -460,8 +554,16 @@ impl<'s> LazyExternalResources<'s> {
     /// resource longer than that, whose octets are dropped, never kept. A
     /// failed fetch reports the octets it transferred once, when it fails.
     fn get_key_value(&self, uri: &str, most: usize) -> Result<Lookup<'_>, usize> {
-        let Some((key, slot)) = self.slots.get_key_value(uri) else {
+        let Some((key, slot)) = self.slot(uri) else {
             return Ok(Lookup::Missing { read: 0 });
+        };
+        let slot = match slot {
+            Slot::Held(held) if held.octets.len() > most => return Err(held.octets.len()),
+            Slot::Held(held) => {
+                held.is_read.set(true);
+                return Ok(Lookup::Found(key, held.octets));
+            }
+            Slot::Fetched(slot) => slot,
         };
         let mut read = 0;
         if slot.get().is_none() {
@@ -480,7 +582,7 @@ impl<'s> LazyExternalResources<'s> {
             slot.get_or_init(|| fetched);
         }
         Ok(match slot.get().and_then(|bytes| bytes.as_deref()) {
-            Some(bytes) => Lookup::Found(key.as_str(), bytes),
+            Some(bytes) => Lookup::Found(key, bytes),
             None => Lookup::Missing { read },
         })
     }
@@ -489,14 +591,19 @@ impl<'s> LazyExternalResources<'s> {
     /// for the whole operation without fetching it: the set stays borrowed
     /// and unchanged while the operation runs.
     fn slot_address(&self, uri: &str) -> Option<usize> {
-        self.slots
-            .get(uri)
-            .map(|slot| core::ptr::from_ref(slot).addr())
+        self.slot(uri).map(|(_, slot)| match slot {
+            Slot::Fetched(slot) => core::ptr::from_ref(slot).addr(),
+            Slot::Held(slot) => core::ptr::from_ref(slot).addr(),
+        })
     }
 
-    /// The octets of `uri` if an earlier use fetched them; never fetches.
-    fn fetched(&self, uri: &str) -> Option<&[u8]> {
-        self.slots.get(uri)?.get()?.as_deref()
+    /// The octets of `uri` if an earlier use within its limits read them;
+    /// never reads.
+    fn at_hand(&self, uri: &str) -> Option<&[u8]> {
+        match self.slot(uri)?.1 {
+            Slot::Held(held) => held.is_read.get().then_some(held.octets),
+            Slot::Fetched(slot) => slot.get()?.as_deref(),
+        }
     }
 }
 
@@ -527,7 +634,7 @@ impl<'a> ExternalResourceSet<'a> {
     fn lists(self, uri: &str) -> bool {
         match self {
             Self::Map(resources) => resources.contains_key(uri),
-            Self::Lazy(resources) => resources.slots.contains_key(uri),
+            Self::Lazy(resources) => resources.slot(uri).is_some(),
         }
     }
 
@@ -536,7 +643,7 @@ impl<'a> ExternalResourceSet<'a> {
     fn at_hand(self, uri: &str) -> Option<&'a [u8]> {
         match self {
             Self::Map(resources) => resources.get(uri).map(Vec::as_slice),
-            Self::Lazy(resources) => resources.fetched(uri),
+            Self::Lazy(resources) => resources.at_hand(uri),
         }
     }
 
@@ -2386,6 +2493,30 @@ impl<'a> UriReferenceResolver<'a> {
         })
     }
 
+    /// Give `visit` the ID that `uri` names an element by, as dereference reads
+    /// it; none for a URI that names none or is of another form.
+    pub(crate) fn with_same_document_id_in<R>(
+        &self,
+        uri: &str,
+        budget: Option<&NodeSetMaterializationBudget>,
+        scratch: &impl UriScratch,
+        visit: impl FnOnce(Option<&str>) -> R,
+    ) -> Result<R, TransformError> {
+        let Some(fragment) = uri.strip_prefix('#') else {
+            return Ok(visit(None));
+        };
+        let semantics = self.same_document_id_semantics;
+        let normalized = match Self::normalize_fragment_in(fragment, budget, semantics, scratch) {
+            Ok(normalized) => normalized,
+            Err(TransformError::InvalidFragment) => return Ok(visit(None)),
+            Err(error) => return Err(error),
+        };
+        let fragment = normalized.view(scratch)?;
+        scratch.charge(fragment.len())?;
+        let id = Self::id_fragment(fragment, semantics);
+        Ok(visit(id.map(|(id, _)| id)))
+    }
+
     /// Borrowed association prefilter, sharing the normal URI grammar and ID
     /// index without constructing errors for unrelated or malformed references.
     #[cfg(feature = "xmlenc")]
@@ -3173,6 +3304,66 @@ mod tests {
             resolver.key_material_resource("urn:cert#").unwrap(),
             Some(&[0x30, 0x00][..])
         );
+    }
+
+    #[test]
+    fn held_resources_are_read_in_place_and_within_the_limits() {
+        // The caller's own octets are not copied, serve no key material before
+        // the signature value is checked, and count as fetched ones do.
+        let (small, large) = ([1_u8; 4], [2_u8; 9]);
+        let held = [
+            HeldResource::new("urn:large", &large),
+            HeldResource::new("urn:small", &small),
+        ];
+        let resources = LazyExternalResources::held(&held).unwrap();
+        // Out of order, and one key twice.
+        for other in [["urn:small", "urn:large"], ["urn:small", "urn:small"]] {
+            let held = other.map(|key| HeldResource::new(key, &small));
+            assert!(LazyExternalResources::held(&held).is_none());
+        }
+        let set = ExternalResourceSet::Lazy(&resources);
+        let Ok(Lookup::Found("urn:small", octets)) = set.get_key_value("urn:small", 8) else {
+            panic!("the resource is held");
+        };
+        assert_eq!(octets.as_ptr_range(), small.as_ptr_range());
+        assert!(matches!(set.get_key_value("urn:large", 8), Err(9)));
+        assert!(matches!(
+            set.get_key_value("urn:other", 8),
+            Ok(Lookup::Missing { read: 0 })
+        ));
+        assert!(set.key_material("urn:small").is_none());
+
+        let doc = Document::parse("<root/>").unwrap();
+        let resolver = UriReferenceResolver::new(&doc)
+            .with_lazy_external_resources(&resources)
+            .with_external_resource_limits(8, 16);
+        // A fragment is refused before the resource is read, so nothing of
+        // it is hashed past the limit either.
+        assert!(matches!(
+            resolver.dereference("urn:large#part"),
+            Err(TransformError::ExternalResourceFragment(_))
+        ));
+        assert_eq!(
+            resolver.external_resource_fingerprint("urn:large#part"),
+            None
+        );
+        assert!(resolver.dereference("urn:small").is_ok());
+        assert!(
+            resolver
+                .external_resource_fingerprint("urn:small")
+                .is_some()
+        );
+        assert!(matches!(
+            resolver.dereference("urn:large"),
+            Err(TransformError::Policy(
+                crate::policy::PolicyViolation::ResourceLimit {
+                    maximum: 8,
+                    actual: 9,
+                    ..
+                }
+            ))
+        ));
+        assert_eq!(resolver.external_resource_fingerprint("urn:large"), None);
     }
 
     #[test]

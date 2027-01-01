@@ -22,7 +22,7 @@ fn a_stale_requirement_is_reported_and_rewritten_in_place() {
                 xml-sec = \"0.4.1\"\n\
                 xml-sec = { version = \"0.6\" }\n\
                 ```\n";
-    let (aligned, stale) = align(text, "0.6");
+    let (aligned, stale) = align(text, "xml-sec", "0.6");
     assert_eq!(
         stale,
         [
@@ -53,7 +53,7 @@ fn a_single_quoted_requirement_is_reported_and_keeps_its_quotes() {
     let text = "xml-sec = '0.4'\n\
                 xml-sec = { version = '0.5', features = [\"xmldsig\"] }\n\
                 xml-sec = '0.6'\n";
-    let (aligned, stale) = align(text, "0.6");
+    let (aligned, stale) = align(text, "xml-sec", "0.6");
     assert_eq!(
         stale,
         [
@@ -81,7 +81,7 @@ fn other_packages_and_path_declarations_are_left_alone() {
     let text = "xml-sec-config = \"0.1\"\n\
                 xml-sec = { path = \"../..\", features = [\"std\"] }\n\
                 cargo add xml-sec\n";
-    let (aligned, stale) = align(text, "0.6");
+    let (aligned, stale) = align(text, "xml-sec", "0.6");
     assert_eq!(stale, []);
     assert_eq!(aligned, text);
 }
@@ -99,7 +99,23 @@ fn the_check_fails_on_drift_and_the_write_fixes_it() {
     write("README.md", "xml-sec = { version = \"0.4\" }\n");
     write("docs/guide/install.md", "xml-sec = \"0.5\"\n");
     write("crates/xml-sec-cli/README.md", "no dependency here\n");
-    let error = execute(base.path(), "0.6", false).unwrap_err();
+    // The SDK has a release line of its own, also beside the core's.
+    write(
+        "sdk/README.md",
+        "structured-signature = \"0.1\"\nxml-sec = \"0.5\"\n",
+    );
+    let lines = [
+        ("xml-sec", "0.6".to_owned()),
+        ("structured-signature", "0.2".to_owned()),
+    ];
+    let error = execute(base.path(), &lines, false).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("sdk/README.md:1: structured-signature 0.1 where the release line is 0.2"),
+        "{}",
+        error.message
+    );
     assert!(
         error.message.contains("README.md:1: xml-sec 0.4"),
         "{}",
@@ -112,8 +128,12 @@ fn the_check_fails_on_drift_and_the_write_fixes_it() {
         "{}",
         error.message
     );
-    execute(base.path(), "0.6", true).unwrap();
-    execute(base.path(), "0.6", false).unwrap();
+    execute(base.path(), &lines, true).unwrap();
+    execute(base.path(), &lines, false).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(base.path().join("sdk/README.md")).unwrap(),
+        "structured-signature = \"0.2\"\nxml-sec = \"0.6\"\n"
+    );
     assert_eq!(
         std::fs::read_to_string(base.path().join("docs/guide/install.md")).unwrap(),
         "xml-sec = \"0.6\"\n"
@@ -148,6 +168,7 @@ fn the_documents_are_the_readme_the_guides_and_crate_readmes() {
             Path::new("crates/x/README.md"),
             Path::new("docs/a.md"),
             Path::new("docs/deep/b.md"),
+            Path::new("sdk/README.md"),
         ]
     );
 }

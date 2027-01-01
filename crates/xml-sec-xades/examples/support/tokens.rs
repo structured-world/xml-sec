@@ -135,30 +135,19 @@ pub fn base64(node: roxmltree::Node<'_, '_>) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("{error:?}"))
 }
 
-/// Every base64 value of `field` in `text`.
+/// Every base64 value of `field` in `text`, in document order. Only elements
+/// count: the same text in a comment, a processing instruction or an
+/// attribute is no value. A document that does not parse carries none.
 pub fn values(text: &str, field: Field) -> Vec<Vec<u8>> {
-    values_at(text, field)
+    encoded(text, field)
         .into_iter()
-        .map(|(_, value)| value)
+        .filter_map(Result::ok)
         .collect()
 }
 
-/// [`values`], each with its element's place in document order, the order
-/// [`node_order`] gives every element of `text`. An element an entity
-/// supplies is where the entity is referenced, not where it is declared.
-/// Only elements count: the same text in a comment, a processing
-/// instruction or an attribute is no value. A document that does not parse
-/// carries none.
-pub fn values_at(text: &str, field: Field) -> Vec<(usize, Vec<u8>)> {
-    encoded_at(text, field)
-        .into_iter()
-        .filter_map(|(at, value)| Some((at, value.ok()?)))
-        .collect()
-}
-
-/// Every element of `field` in `text` with its place in document order and
-/// its decoded value, or why it does not decode.
-pub fn encoded_at(text: &str, field: Field) -> Vec<(usize, Result<Vec<u8>, String>)> {
+/// The decoded value of every element of `field` in `text`, or why it does
+/// not decode.
+pub fn encoded(text: &str, field: Field) -> Vec<Result<Vec<u8>, String>> {
     let Ok(document) = roxmltree::Document::parse_with_options(
         text,
         roxmltree::ParsingOptions {
@@ -171,14 +160,8 @@ pub fn encoded_at(text: &str, field: Field) -> Vec<(usize, Result<Vec<u8>, Strin
     document
         .descendants()
         .filter(|node| field.holds(node))
-        .map(|element| (node_order(element), base64(element)))
+        .map(base64)
         .collect()
-}
-
-/// The place of `node` in document order: the parser numbers the nodes of
-/// one parse in the order it reads them, entity replacement text included.
-pub fn node_order(node: roxmltree::Node<'_, '_>) -> usize {
-    node.id().get_usize()
 }
 
 /// A DER certificate and a token's encoded policy identifier.
@@ -190,7 +173,7 @@ pub type Authority = (Vec<u8>, Vec<u8>);
 pub fn token_authorities(text: &str, carried: &[Vec<u8>]) -> (Vec<Authority>, Vec<String>) {
     let mut found = Vec::new();
     let mut failures = Vec::new();
-    for (_, token) in encoded_at(text, Field::TIMESTAMP) {
+    for token in encoded(text, Field::TIMESTAMP) {
         // A token whose base64 does not decode is as unreadable as one whose
         // CMS does not parse.
         let token = match token {

@@ -77,11 +77,59 @@ fn wait_for(
 
 /// The published packages, each after the ones it depends on, with the text
 /// before the version in its release tag.
-const PUBLICATION_ORDER: [(&str, &str); 3] = [
+const PUBLICATION_ORDER: [(&str, &str); 4] = [
     (xslt_package::PACKAGE, "xml-sec-xslt-v"),
-    ("xml-sec", "v"),
+    (CORE, "v"),
     ("xml-sec-xades", "xml-sec-xades-v"),
+    ("structured-signature", "structured-signature-v"),
 ];
+
+const CORE: &str = "xml-sec";
+
+/// The title of a release pull request, from the description release-plz
+/// gives of it. release-plz itself can name a version only where all packages
+/// share one, and the SDK has its own. The core's version stands for the
+/// `xml-sec-*` packages released with it; the others are named.
+fn title(pull_request: &str) -> Result<String, String> {
+    let description: Value = serde_json::from_str(pull_request)
+        .map_err(|error| format!("release pull request: {error}"))?;
+    let mut releases = Vec::new();
+    for release in description["releases"].as_array().into_iter().flatten() {
+        let (Some(package), Some(version)) = (
+            release["package_name"].as_str(),
+            release["version"].as_str(),
+        ) else {
+            return Err(format!("a release without a package or version: {release}"));
+        };
+        releases.push((package, version));
+    }
+    let core = releases.iter().find(|(package, _)| *package == CORE);
+    let mut names: Vec<String> = core
+        .map(|(_, version)| format!("v{version}"))
+        .into_iter()
+        .collect();
+    for (package, version) in &releases {
+        let is_named_by_core = core.is_some_and(|(_, core)| {
+            core == version && (*package == CORE || package.starts_with("xml-sec-"))
+        });
+        if !is_named_by_core {
+            names.push(format!("{package} v{version}"));
+        }
+    }
+    if names.is_empty() {
+        return Err("the pull request releases no package".into());
+    }
+    Ok(format!("chore(release): {}", names.join(", ")))
+}
+
+pub(crate) fn release_title(args: impl Iterator<Item = String>) -> Result<(), Failure> {
+    let args: Vec<_> = args.collect();
+    let [pull_request] = args.as_slice() else {
+        return Err("usage: release-title PULL_REQUEST_JSON".into());
+    };
+    println!("{}", title(pull_request)?);
+    Ok(())
+}
 
 /// GitHub dispatches one event per tag, in no guaranteed order. Wait before
 /// obtaining the short-lived publishing token, never publish a sibling here.

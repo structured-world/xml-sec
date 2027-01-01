@@ -1,4 +1,7 @@
-use super::{Action, Coverage, Runner, execute, parse_env, plan, remapped_flags, unpacked_package};
+use super::{
+    Action, Coverage, Runner, drop_leftovers, execute, parse_env, plan, remapped_flags,
+    unpacked_package,
+};
 use crate::repo::{Failure, Run, Step, require};
 use serde_json::{Value, json};
 use std::os::unix::process::ExitStatusExt as _;
@@ -43,10 +46,12 @@ impl Run for Recorder {
 
     fn stdout(&mut self, step: &Step) -> Result<(ExitStatus, String), String> {
         let status = self.outcome(line(step));
-        Ok((
-            status,
-            "CARGO_LLVM_COV=1\nLLVM_PROFILE_FILE='/target/x-%p.profraw'\n".into(),
-        ))
+        let listing = if step.args.first().is_some_and(|arg| arg == "metadata") {
+            "{\"packages\":[]}"
+        } else {
+            "CARGO_LLVM_COV=1\nLLVM_PROFILE_FILE='/target/x-%p.profraw'\n"
+        };
+        Ok((status, listing.into()))
     }
 
     fn combined(&mut self, step: &Step) -> Result<(ExitStatus, String), String> {
@@ -75,6 +80,11 @@ impl Runner for Recorder {
 
     fn create_dir(&mut self, path: &Path) -> Result<(), String> {
         self.calls.push(format!("mkdir {}", path.display()));
+        Ok(())
+    }
+
+    fn drop_leftovers(&mut self, metadata: &Value) -> Result<(), String> {
+        self.calls.push(format!("drop leftovers of {metadata}"));
         Ok(())
     }
 
@@ -164,8 +174,8 @@ fn the_runner_preserves_every_source_and_merges_every_object_for_the_85_percent_
     execute(&actions, Some(&coverage), &mut recorder).unwrap();
     let calls = &recorder.calls;
     for expected in [
-        "cargo deny --all-features check --config deny.toml advisories sources licenses",
-        "cargo deny --manifest-path fuzz/Cargo.toml --all-features check --config deny.toml advisories sources licenses",
+        "cargo deny --all-features --config deny.toml check advisories sources licenses",
+        "cargo deny --manifest-path fuzz/Cargo.toml --all-features --config deny.toml check advisories sources licenses",
         "cargo clippy --workspace --lib --all-features -- -D warnings -D unsafe_code",
         "tokens /test/module --workspace --all-features",
         "cargo llvm-cov report --package * --json --summary-only --output-path /evidence/coverage-llvm.json -v",
@@ -199,6 +209,8 @@ fn the_runner_preserves_every_source_and_merges_every_object_for_the_85_percent_
             < index(calls, "cargo llvm-cov show-env")
     );
     assert!(index(calls, "mkdir /evidence") < index(calls, "rustup"));
+    // The instrumented build starts without what an earlier graph left.
+    assert!(index(calls, "drop leftovers of {\"packages\":[]}") < index(calls, "tokens"));
     // The libxmlsec1-compatible library is exercised by its C programs, which
     // run against the instrumented build before the report merges profiles.
     let capi = index(
@@ -355,6 +367,43 @@ fn unpacked_package_is_the_single_directory_named_for_the_crate() {
 }
 
 #[test]
+fn the_build_of_a_package_that_left_the_graph_is_removed() {
+    // A restored dependency cache brings back the test binaries of a package
+    // that was renamed or removed. The report then asks for its sources.
+    let root = tempfile::tempdir().unwrap();
+    let packages = json!([{ "name": "kept" }, { "name": "kept-too" }]);
+    let metadata = json!({ "packages": packages, "target_directory": root.path() });
+    // A target without a build has nothing to remove.
+    drop_leftovers(&metadata).unwrap();
+    let build = root.path().join("debug/build");
+    for package in ["kept", "kept-too", "kept-sdk"] {
+        std::fs::create_dir_all(build.join(package).join("0123/out")).unwrap();
+    }
+    drop_leftovers(&metadata).unwrap();
+    let mut left: Vec<_> = std::fs::read_dir(&build)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["kept", "kept-too"]);
+
+    // Intermediate output may have a directory of its own.
+    let apart = tempfile::tempdir().unwrap();
+    let old = apart.path().join("debug/build/kept-sdk");
+    std::fs::create_dir_all(&old).unwrap();
+    let metadata = json!({
+        "packages": packages,
+        "target_directory": root.path(),
+        "build_directory": apart.path(),
+    });
+    drop_leftovers(&metadata).unwrap();
+    assert!(!old.exists());
+    // Without a package list every build would look left over.
+    assert!(drop_leftovers(&json!({ "target_directory": root.path() })).is_err());
+    assert!(build.join("kept").exists());
+}
+
+#[test]
 fn every_failed_gate_stops_qualification_with_the_original_exit_status() {
     // A report or later command must never mask setup, safety or test failure.
     let coverage = coverage("");
@@ -364,6 +413,7 @@ fn every_failed_gate_stops_qualification_with_the_original_exit_status() {
         "cargo clippy",
         "rustup",
         "cargo llvm-cov clean",
+        "cargo metadata",
         "cargo llvm-cov show-env",
         "tokens",
         "cargo llvm-cov report",

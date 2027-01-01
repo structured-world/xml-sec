@@ -150,8 +150,8 @@ mod draft {
             sealing: Sealing,
         ) -> Self {
             Self {
-                session,
                 sealing: Some(sealing),
+                ..Self::new(session)
             }
         }
     }

@@ -24,7 +24,7 @@ pub enum TreeError {
     Base64(&'static str),
     /// Current shared execution refused the work before it was performed.
     #[error("XML tree resource failure: {0}")]
-    Resource(MemoryError),
+    Resource(#[source] MemoryError),
 }
 
 /// One original node, borrowed only for the visitor.

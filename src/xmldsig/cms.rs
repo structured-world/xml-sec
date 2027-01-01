@@ -78,7 +78,7 @@ pub enum CmsProviderError {
     Digest(DsigError),
     /// The current execution refused work or storage.
     #[error("CMS provider resource refusal: {0}")]
-    Resource(MemoryError),
+    Resource(#[source] MemoryError),
     /// A finalized prehash reached a provider that only selects raw mode.
     #[error("finalized-prehash verification is not selected by this provider")]
     PrehashNotSelected,
