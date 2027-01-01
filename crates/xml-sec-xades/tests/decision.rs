@@ -2052,6 +2052,53 @@ fn text_among_the_unsigned_properties_is_no_failure_of_the_signature() {
 }
 
 #[test]
+fn text_in_a_container_of_values_leaves_the_values() {
+    // The certificates and status of the timestamp authority are in
+    // `TimeStampValidationData`. Nothing signs it, so text put before them
+    // must not hide them; each piece of text is a part at its own node.
+    use structured_xades::prepare::Error as Prepare;
+    use structured_xades::properties::Error as Property;
+    use structured_xades::xml::ChildError;
+    let anchors = [recognized(ROOT)];
+    let name = "TimeStampValidationData";
+    let start = B_LT.find(name).expect("the container");
+    let start = start + B_LT[start..].find('>').expect("its tag") + 1;
+    let end = B_LT.rfind(name).expect("its end");
+    let end = B_LT[..end].rfind("</").expect("its end tag");
+    let xml = [
+        &B_LT[..start],
+        "one",
+        &B_LT[start..end],
+        "two",
+        &B_LT[end..],
+    ]
+    .concat();
+    let found = |xml: &str| {
+        Case::new(xml, &anchors)
+            .run(|found| {
+                for part in found.unread_parts() {
+                    let ValidationError::Prepare(error) = part.cause() else {
+                        panic!("{:?}", part.cause());
+                    };
+                    let Prepare::Property(Property::Child(ChildError::Text { node })) = **error
+                    else {
+                        panic!("{error:?}");
+                    };
+                    assert_eq!((part.node(), part.token()), (node, None));
+                }
+                let mut nodes: Vec<_> = found.unread_parts().iter().map(UnreadPart::node).collect();
+                nodes.dedup();
+                let tokens: Vec<_> = found.tokens().iter().map(TokenDecision::current).collect();
+                (found.decision(), tokens, nodes.len())
+            })
+            .expect("the decision completes")
+    };
+    let passed = vec![Some(Decision::Passed)];
+    assert_eq!(found(B_LT), (Decision::Passed, passed.clone(), 0));
+    assert_eq!(found(&xml), (Decision::Passed, passed, 2));
+}
+
+#[test]
 fn an_xml_timestamp_is_one_that_does_not_read() {
     // ETSI TS 101 903 V1.4.2 §7.1.4 leaves the format of an XML token open.
     let anchors = [recognized(ROOT)];

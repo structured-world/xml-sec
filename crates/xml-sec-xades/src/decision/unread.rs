@@ -20,8 +20,8 @@ pub struct UnreadPart {
 impl UnreadPart {
     /// The element it is, or is in: an encapsulated value or token, a property,
     /// the `QualifyingProperties` whose timestamps are known by name alone, or
-    /// the signature whose properties do not read as a whole. Character data
-    /// where none belongs is a node of its own.
+    /// the signature whose properties do not read as a whole. For character
+    /// data between properties it is the text node.
     #[must_use]
     pub fn node(&self) -> NodeIdentity {
         self.node

@@ -310,10 +310,7 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
         let namespace = layout.syntax().namespace();
         let local = "UnsignedSignatureProperties";
         let group = grouped(access, unsigned, Name { namespace, local })?;
-        if let Some(node) = group.text {
-            let error = child(ChildError::Text { node });
-            found.unread.leave_out(node, error)?;
-        }
+        found.leave_out_text(&group)?;
         for node in group.properties {
             let mut values = false;
             for local in VALUES {
@@ -333,14 +330,12 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
                 container = container || named(access, node, Name { namespace, local })?;
             }
             if container {
-                for values in access.children(node) {
-                    match values {
-                        Ok(values) => {
-                            let catalogue = material::read(access, values);
-                            found.add(document, values, catalogue, reader)?;
-                        }
-                        Err(error) => found.unread.leave_out(node, child(error))?,
-                    }
+                let mut group = Group::empty(access);
+                group.add_children(access, node)?;
+                found.leave_out_text(&group)?;
+                for values in group.properties {
+                    let catalogue = material::read(access, values);
+                    found.add(document, values, catalogue, reader)?;
                 }
             }
         }
@@ -348,33 +343,33 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
     }
 }
 
-/// The properties in the groups of one name.
+/// The properties in the groups of one name, or in one container of them.
 pub(super) struct Group {
     pub(super) properties: OwnedVec<NodeIdentity>,
-    /// The first character data between them, which a group does not have.
-    text: Option<NodeIdentity>,
+    /// The character data between them, which a group does not have.
+    texts: OwnedVec<NodeIdentity>,
 }
 
-/// The properties in the children of `parent` named `group`.
-pub(super) fn grouped<W: Work>(
-    access: &DocAccess<'_, '_, '_, '_, '_, W>,
-    parent: NodeIdentity,
-    group: Name<'_>,
-) -> Result<Group, ValidationError> {
-    let mut found = Group {
-        properties: access.execution().memory().vector().into_owned(),
-        text: None,
-    };
-    let accessed = |cause| unprepared(prepare::Error::Access(cause));
-    let mut next = access.first_child(parent).map_err(accessed)?;
-    while let Some(candidate) = next {
-        next = access.next_sibling(parent, candidate).map_err(accessed)?;
-        if !named(access, candidate, group)? {
-            continue;
+impl Group {
+    fn empty<W: Work>(access: &DocAccess<'_, '_, '_, '_, '_, W>) -> Self {
+        let memory = access.execution().memory();
+        Self {
+            properties: memory.vector().into_owned(),
+            texts: memory.vector().into_owned(),
         }
-        let mut child = access.first_child(candidate).map_err(accessed)?;
+    }
+
+    /// Add the children of `parent`. Text among them hides none: nothing signs
+    /// an unsigned property, so anyone can put it there.
+    fn add_children<W: Work>(
+        &mut self,
+        access: &DocAccess<'_, '_, '_, '_, '_, W>,
+        parent: NodeIdentity,
+    ) -> Result<(), ValidationError> {
+        let accessed = |cause| unprepared(prepare::Error::Access(cause));
+        let mut child = access.first_child(parent).map_err(accessed)?;
         while let Some(node) = child {
-            child = access.next_sibling(candidate, node).map_err(accessed)?;
+            child = access.next_sibling(parent, node).map_err(accessed)?;
             let is_element = access.inspect(node, |node| match node {
                 Node::Element(_) => Some(true),
                 // XML 1.0 (Fifth Edition) §2.3, production S.
@@ -384,12 +379,28 @@ pub(super) fn grouped<W: Work>(
                 Node::Text(_) | Node::Other => None,
             });
             match is_element.map_err(accessed)? {
-                Some(true) => found.properties.try_push(node).map_err(Error::from)?,
-                Some(false) => {
-                    found.text.get_or_insert(node);
-                }
+                Some(true) => self.properties.try_push(node).map_err(Error::from)?,
+                Some(false) => self.texts.try_push(node).map_err(Error::from)?,
                 None => {}
             }
+        }
+        Ok(())
+    }
+}
+
+/// The properties in the children of `parent` named `group`.
+pub(super) fn grouped<W: Work>(
+    access: &DocAccess<'_, '_, '_, '_, '_, W>,
+    parent: NodeIdentity,
+    group: Name<'_>,
+) -> Result<Group, ValidationError> {
+    let mut found = Group::empty(access);
+    let accessed = |cause| unprepared(prepare::Error::Access(cause));
+    let mut next = access.first_child(parent).map_err(accessed)?;
+    while let Some(candidate) = next {
+        next = access.next_sibling(parent, candidate).map_err(accessed)?;
+        if named(access, candidate, group)? {
+            found.add_children(access, candidate)?;
         }
     }
     Ok(found)
@@ -414,6 +425,14 @@ struct Embedded<'f, 'a, 'v, 's, 'i, W: Work> {
 }
 
 impl<'a, 'v, 's, 'i, W: Work> Embedded<'_, 'a, 'v, 's, 'i, W> {
+    fn leave_out_text(&mut self, group: &Group) -> Result<(), ValidationError> {
+        for &node in &group.texts {
+            let error = child(ChildError::Text { node });
+            self.unread.leave_out(node, error)?;
+        }
+        Ok(())
+    }
+
     /// Add what `catalogue`, the values of the property `parent`, has.
     fn add(
         &mut self,
