@@ -2156,14 +2156,19 @@ pub enum CertificateSignatureAlgorithms {
 
 #[cfg(feature = "xmldsig")]
 impl KeyTrustPolicy {
-    /// Whether an OCSP response may name its responder by key.
+    /// Whether the key that names an OCSP responder may be hashed with
+    /// `algorithm`. RFC 6960 §4.2.1 has SHA-1 alone for it, so accepting such
+    /// names permits no other digest.
     #[cfg(feature = "cms")]
-    pub(crate) fn check_ocsp_responder_by_key(&self) -> Result<(), PolicyViolation> {
-        match self.ocsp_responder_by_key {
-            OcspResponderByKey::Accepted => Ok(()),
-            OcspResponderByKey::Refused => Err(PolicyViolation::Algorithm {
+    pub(crate) fn check_ocsp_responder_key_digest(
+        &self,
+        algorithm: DigestAlgorithm,
+    ) -> Result<(), PolicyViolation> {
+        match (self.ocsp_responder_by_key, algorithm) {
+            (OcspResponderByKey::Accepted, DigestAlgorithm::Sha1) => Ok(()),
+            _ => Err(PolicyViolation::Algorithm {
                 operation: "OCSP responder key hash",
-                algorithm: DigestAlgorithm::Sha1.uri().to_owned(),
+                algorithm: algorithm.uri().to_owned(),
             }),
         }
     }

@@ -215,6 +215,45 @@ fn the_hash_of_a_cert_id_and_of_a_responder_key_are_permitted_apart() {
     }
 }
 
+#[cfg(feature = "cms")]
+#[test]
+fn the_key_of_a_responder_is_hashed_with_nothing_but_sha1() {
+    // RFC 6960 §4.2.1 fixes the hash of a KeyHash, so accepting responders
+    // named by key permits no other digest: one that the policy refuses
+    // everywhere else would run through it. That the policy admits the digest
+    // for its own purposes does not matter either.
+    use structured_asn1::digest::Digest;
+    use xml_sec::xmldsig::DigestAlgorithm::{Sha1, Sha224, Sha256, Sha384, Sha512};
+    use xml_sec::xmldsig::cms::CmsProviderError;
+    for by_key in [OcspResponderByKey::Accepted, OcspResponderByKey::Refused] {
+        for listed in [vec![Sha1], vec![Sha1, Sha224, Sha256, Sha384, Sha512]] {
+            let configure = |policy: &mut VerificationPolicy| {
+                policy.digest_algorithms = Some(listed.iter().copied().chain([Sha256]).collect());
+                policy.key_trust.ocsp_cert_id_digests = Some(listed.iter().copied().collect());
+                policy.key_trust.ocsp_responder_by_key = by_key;
+            };
+            with_session_in(configure, |session, work| {
+                let digest = session.ocsp_responder_key_digest();
+                let accepted = Digest::start(&digest, &Sha1, work).is_ok();
+                assert_eq!(accepted, by_key == OcspResponderByKey::Accepted);
+                for other in [Sha224, Sha256, Sha384, Sha512] {
+                    match Digest::start(&digest, &other, work) {
+                        Err(CmsProviderError::Policy(PolicyViolation::Algorithm {
+                            operation,
+                            algorithm,
+                        })) => {
+                            assert_eq!(operation, "OCSP responder key hash");
+                            assert_eq!(algorithm, other.uri());
+                        }
+                        Ok(_) => panic!("{other:?} runs under {by_key:?}"),
+                        Err(error) => panic!("{error:?}"),
+                    }
+                }
+            });
+        }
+    }
+}
+
 #[test]
 fn certificate_processing_limits_come_from_the_policy() {
     // Extension formats re-checking certificates get no separate limit

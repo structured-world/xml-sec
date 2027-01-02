@@ -15,7 +15,8 @@ use crate::provider::CryptoProvider;
 /// `byKey` (§4.2.1).
 ///
 /// [`KeyTrustPolicy::ocsp_cert_id_digests`] permits the former and
-/// [`KeyTrustPolicy::ocsp_responder_by_key`] the latter. Digests of signed
+/// [`KeyTrustPolicy::ocsp_responder_by_key`] the latter, with SHA-1 and no
+/// other digest. Digests of signed
 /// data, CMS attributes and timestamp imprints are not computed here but by
 /// [`CmsProvider`](super::cms::CmsProvider).
 #[derive(Clone, Copy)]
@@ -58,7 +59,7 @@ impl<'p> OcspIdentificationDigest<'p> {
     fn check(&self, algorithm: DigestAlgorithm) -> Result<(), PolicyViolation> {
         match self.purpose {
             Purpose::CertId => self.trust.check_ocsp_cert_id_digest(algorithm),
-            Purpose::ResponderKey => self.trust.check_ocsp_responder_by_key(),
+            Purpose::ResponderKey => self.trust.check_ocsp_responder_key_digest(algorithm),
         }
     }
 }
