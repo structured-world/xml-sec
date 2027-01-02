@@ -559,6 +559,76 @@ fn signature_constraint_diff_matches_typed_composition() {
 }
 
 #[test]
+fn hashes_of_ocsp_identification_are_configured_apart_from_signed_data() {
+    // The list narrows the base and is its own field: nothing else of the
+    // effective policy changes with it.
+    const SHA1: &str = "http://www.w3.org/2000/09/xmldsig#sha1";
+    const SHA256: &str = "http://www.w3.org/2001/04/xmlenc#sha256";
+    const FIELD: &str = "verification.key_trust.ocsp_cert_id_digests";
+    let under = |base: &str, settings: &str| {
+        let text = format!("schema_version = 1\n[profiles.team]\nbase = '{base}'\n{settings}");
+        let config = Configuration::from_str(&text, LoadLimits::default());
+        effective(&config.expect("strict config"), "team")
+    };
+    let listed = |base: &str, digests: &str| {
+        let table = "[profiles.team.verification.key_trust]";
+        under(
+            base,
+            &format!("{table}\nocsp_cert_id_digests = [{digests}]"),
+        )
+    };
+    let by_key = |base: &str, value: &str| {
+        let table = "[profiles.team.verification.key_trust]";
+        under(base, &format!("{table}\nocsp_responder_by_key = '{value}'"))
+    };
+    let whole = under("XadesConformant", "");
+    let both = listed("XadesConformant", &format!("'{SHA1}', '{SHA256}'"));
+    let strict = listed("XadesConformant", &format!("'{SHA256}'"));
+    for (wide, narrow) in [(&whole, &both), (&both, &strict)] {
+        for (from, to, direction) in [
+            (wide, narrow, Direction::Restrictive),
+            (narrow, wide, Direction::Relaxing),
+        ] {
+            let changes = from.diff(to);
+            let changes: Vec<_> = changes
+                .iter()
+                .map(|change| (change.field.as_str(), change.direction))
+                .collect();
+            assert_eq!(changes, [(FIELD, direction)]);
+        }
+    }
+    // Written out and read again it is the same policy.
+    let output = both.to_toml().expect("canonical output");
+    let restored = Configuration::from_str(&output, LoadLimits::default());
+    let restored = effective(&restored.expect("strict config"), "effective");
+    assert_eq!(both.diff(&restored), []);
+    // A base without SHA-1 does not gain it from the list.
+    let asked = listed("Modern", &format!("'{SHA1}', '{SHA256}'"));
+    assert_eq!(asked.diff(&listed("Modern", &format!("'{SHA256}'"))), []);
+    // The responder named by its key is a field of its own, under the same
+    // rules.
+    let refused = by_key("XadesConformant", "Refused");
+    for (from, to, direction) in [
+        (&whole, &refused, Direction::Restrictive),
+        (&refused, &whole, Direction::Relaxing),
+    ] {
+        let changes = from.diff(to);
+        let changes: Vec<_> = changes
+            .iter()
+            .map(|change| (change.field.as_str(), change.direction))
+            .collect();
+        let field = "verification.key_trust.ocsp_responder_by_key";
+        assert_eq!(changes, [(field, direction)]);
+    }
+    let output = refused.to_toml().expect("canonical output");
+    let restored = Configuration::from_str(&output, LoadLimits::default());
+    let restored = effective(&restored.expect("strict config"), "effective");
+    assert_eq!(refused.diff(&restored), []);
+    let asked = by_key("Modern", "Accepted");
+    assert_eq!(asked.diff(&under("Modern", "")), []);
+}
+
+#[test]
 fn certificate_default_to_classical_allowlist_is_restrictive() {
     // The default admits classical methods, not PQ. Narrowing to one classical
     // method must not be reported as permission growth merely due to TOML types.

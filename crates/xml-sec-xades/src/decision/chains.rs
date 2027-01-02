@@ -10,8 +10,8 @@ use crate::path::{self, PathFailure};
 use crate::status::StatusError;
 use structured_asn1::memory::{Memory, MemoryError, OwnedVec, Work};
 use structured_ltv::pki::status::{
-    self as revocation, Assessment, ExpiryEvidence, Finding, Query, Responder, Source, Statement,
-    Status, Unusable,
+    self as revocation, Assessment, ExpiryEvidence, Finding, OcspDigests, Query, Responder, Source,
+    Statement, Status, Unusable,
 };
 use structured_ltv::pki::{CheckedPath, CrlAuthority};
 use structured_ltv::validation::long_term::{Validity, ValidityModel};
@@ -927,7 +927,7 @@ fn cleared_responders<'p, 'd, W: Work>(
     evidence: &Evidence<'d>,
 ) -> Result<OwnedVec<Cleared<'p, 'd>>, StatusError> {
     let (memory, others) = (evidence.memory, authorities.others);
-    let digest = session.cms_provider();
+    let digest = session.ocsp_responder_key_digest();
     let mut cleared = memory.vector();
     for statement in found.assessment.statements() {
         let unchecked = Finding::Unusable(Unusable::ResponderRevocationUnchecked);
@@ -1007,10 +1007,19 @@ fn assess<'p, 'd, W: Work>(
         watch: &(),
         recognizer: &(),
     };
-    let digest = session.cms_provider();
+    let (responder_key, cert_id) = (
+        session.ocsp_responder_key_digest(),
+        session.ocsp_cert_id_digest(),
+    );
+    let digests = OcspDigests {
+        responder_key: &responder_key,
+        cert_id: &cert_id,
+    };
     let assess = |sources: &[Source<'_, 'd>]| {
-        revocation::assess(path, member, sources, &query, &context, &verifier, &digest)
-            .map_err(status_error)
+        revocation::assess_with_ocsp_digests(
+            path, member, sources, &query, &context, &verifier, digests,
+        )
+        .map_err(status_error)
     };
     match assess(sources) {
         Ok(assessment) => Ok(Assessed {

@@ -5,11 +5,11 @@ use super::clock::Instant;
 use super::{
     AbsentPrefixList, CrlIssuerAnchor, DhKeyValueGroup, DigestAlgorithm, EmptyX509Values,
     ExternalResourceFragments, KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm,
-    KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourceKind, KeySourcePolicy,
-    PolicyViolation, RelationshipTargetModeSemantics, RequestSelections, RsaPssPermission,
-    SameDocumentIdSemantics, SignatureAlgorithm, SigningPolicy, TransformPolicy, TrustAnchorSigner,
-    UnknownX509CertificateSemantics, UriPolicy, UriTypeSet, VerificationPolicy, X509NameSyntax,
-    XadesSyntax, XsltStylesheetSemantics,
+    KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourceKind, KeySourcePolicy, KeyTrustPolicy,
+    OcspResponderByKey, PolicyViolation, RelationshipTargetModeSemantics, RequestSelections,
+    RsaPssPermission, SameDocumentIdSemantics, SignatureAlgorithm, SigningPolicy, TransformPolicy,
+    TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy, UriTypeSet, VerificationPolicy,
+    X509NameSyntax, XadesSyntax, XsltStylesheetSemantics,
 };
 #[cfg(feature = "xmlenc")]
 use super::{
@@ -658,6 +658,24 @@ const SHA1_SIGNATURES: [SignatureAlgorithm; 4] = [
     SignatureAlgorithm::RsaPssSha1,
 ];
 
+/// A profile admits the `digests` it verifies for a `CertID` too, whose hash
+/// the responder chooses. Every profile accepts a responder named by its key:
+/// RFC 9919 §3.2.2 requires newer responders to use that name, and its hash,
+/// always SHA-1 (RFC 6960 §4.2.1), protects nothing.
+fn admit_ocsp_identification(
+    trust: &mut KeyTrustPolicy,
+    digests: BTreeSet<DigestAlgorithm>,
+    provider: &dyn CryptoProvider,
+) {
+    let sha1 = ProviderCapability::Digest(DigestAlgorithm::Sha1);
+    trust.ocsp_responder_by_key = if provider.supports(sha1) {
+        OcspResponderByKey::Accepted
+    } else {
+        OcspResponderByKey::Refused
+    };
+    trust.ocsp_cert_id_digests = Some(digests);
+}
+
 /// `compatibility` selects libxmlsec1's verification rules, `post_quantum`
 /// whether its post-quantum methods come with them.
 fn verification_profile(
@@ -704,10 +722,11 @@ fn verification_profile(
         } else {
             RsaPssPermission::SecureSupported
         },
-        digest_algorithms: Some(digests),
+        digest_algorithms: Some(digests.clone()),
         transforms: transforms.clone(),
         ..VerificationPolicy::default()
     };
+    admit_ocsp_identification(&mut verification.key_trust, digests, provider);
     verification.key_trust.parameterized_rsa_pss = verification.parameterized_rsa_pss;
     if conformant {
         verification.key_trust.allowed_legacy_signature_algorithms = verification

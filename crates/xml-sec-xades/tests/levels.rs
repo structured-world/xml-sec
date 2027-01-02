@@ -903,11 +903,19 @@ fn a_detached_object_nobody_supplied_stops_before_its_renewal() {
 
 /// Whether every signature of `xml` reaches `requirements`, given its resources.
 fn every_signature(xml: &str, requirements: Requirements) -> Vec<String> {
+    every_signature_under(VerificationPolicy::default(), xml, requirements)
+}
+
+/// As [`every_signature`], with `policy` as the base of the verification.
+fn every_signature_under(
+    mut policy: VerificationPolicy,
+    xml: &str,
+    requirements: Requirements,
+) -> Vec<String> {
     let resolver = DefaultKeyResolver::new(KeyResolverConfig {
         trusted_certs: vec![ROOT.to_vec()],
         ..KeyResolverConfig::default()
     });
-    let mut policy = VerificationPolicy::default();
     policy.key_trust.verify_x509_chains = true;
     policy.key_trust.verification_time = Instant::new(AT, 0);
     policy.uris.references = UriTypeSet::ALL;
@@ -1189,6 +1197,40 @@ fn a_responder_named_by_key_hash_is_authenticated() {
         every_signature(B_LT_BY_KEY, Requirements::LongTerm),
         ["Ok(Assessed(true))"]
     );
+}
+
+#[test]
+fn the_level_identifies_a_responder_under_the_key_trust_policy() {
+    // The SHA-1 key hash selects a certificate, so neither the digests of
+    // signed data nor those of a CertID admit or refuse it (RFC 6960 §4.2.1).
+    use xml_sec::policy::OcspResponderByKey::{self, Accepted, Refused};
+    use xml_sec::xmldsig::DigestAlgorithm::{self, Sha1, Sha256};
+    let under = |signed: &[DigestAlgorithm], cert_id: &[DigestAlgorithm], by_key| {
+        let by_key: OcspResponderByKey = by_key;
+        let mut policy = VerificationPolicy {
+            digest_algorithms: Some(signed.iter().copied().collect()),
+            ..VerificationPolicy::default()
+        };
+        policy.key_trust.ocsp_cert_id_digests = Some(cert_id.iter().copied().collect());
+        policy.key_trust.ocsp_responder_by_key = by_key;
+        every_signature_under(policy, B_LT_BY_KEY, Requirements::LongTerm)
+    };
+    let refusal = |found: Vec<String>, operation: &str| {
+        assert!(
+            found[0].starts_with("Err(Status(Digest(Policy(Algorithm {")
+                && found[0].contains(operation),
+            "{found:?}"
+        );
+    };
+    for cert_id in [&[Sha1, Sha256][..], &[Sha256]] {
+        let found = under(&[Sha256], cert_id, Accepted);
+        assert_eq!(found, ["Ok(Assessed(true))"], "{cert_id:?}");
+    }
+    refusal(
+        under(&[Sha1, Sha256], &[Sha1, Sha256], Refused),
+        "OCSP responder key hash",
+    );
+    refusal(under(&[Sha1, Sha256], &[], Accepted), "OCSP CertID");
 }
 
 #[test]

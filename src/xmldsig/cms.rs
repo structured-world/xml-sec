@@ -111,25 +111,62 @@ impl From<DsigError> for CmsProviderError {
     }
 }
 
+/// The items of `Digest<'a>` over [`SessionDigest`] that do not depend on which
+/// policy permits a digest: all but `start`.
+macro_rules! session_digest_items {
+    ($state:lifetime) => {
+        type Identity = $crate::xmldsig::DigestAlgorithm;
+        type State = $crate::xmldsig::verify::SessionDigest<$state>;
+        type Output = $crate::xmldsig::DigestOutput;
+        type Error = $crate::xmldsig::cms::CmsProviderError;
+
+        fn width(&self, identity: &Self::Identity) -> Option<usize> {
+            Some(identity.output_len())
+        }
+
+        fn compare<Q: structured_asn1::memory::Work>(
+            &self,
+            left: &Self::Identity,
+            right: &Self::Identity,
+            execution: &Q,
+        ) -> Result<core::cmp::Ordering, Self::Error> {
+            execution.charge_work(1)?;
+            Ok(left.cmp(right))
+        }
+
+        fn update<Q: structured_asn1::memory::Work>(
+            &self,
+            state: &mut Self::State,
+            bytes: &[u8],
+            execution: &Q,
+        ) -> Result<(), Self::Error> {
+            Ok(state.update(bytes, execution)?)
+        }
+
+        fn finish<Q: structured_asn1::memory::Work>(
+            &self,
+            state: Self::State,
+            execution: &Q,
+        ) -> Result<Self::Output, Self::Error> {
+            Ok(state.finish_output(execution)?)
+        }
+
+        fn matches<Q: structured_asn1::memory::Work>(
+            &self,
+            _identity: &Self::Identity,
+            output: &Self::Output,
+            expected: &[u8],
+            execution: &Q,
+        ) -> Result<bool, Self::Error> {
+            execution.charge_work(expected.len() as u64)?;
+            Ok($crate::xmldsig::constant_time_eq(output.as_ref(), expected))
+        }
+    };
+}
+pub(super) use session_digest_items;
+
 impl<'a> Digest<'a> for CmsProvider<'_> {
-    type Identity = DigestAlgorithm;
-    type State = SessionDigest<'a>;
-    type Output = DigestOutput;
-    type Error = CmsProviderError;
-
-    fn width(&self, identity: &DigestAlgorithm) -> Option<usize> {
-        Some(identity.output_len())
-    }
-
-    fn compare<Q: Work>(
-        &self,
-        left: &DigestAlgorithm,
-        right: &DigestAlgorithm,
-        execution: &Q,
-    ) -> Result<Ordering, CmsProviderError> {
-        execution.charge_work(1)?;
-        Ok(left.cmp(right))
-    }
+    session_digest_items!('a);
 
     fn start<Q: Work>(
         &'a self,
@@ -142,34 +179,6 @@ impl<'a> Digest<'a> for CmsProvider<'_> {
             *identity,
             execution,
         )?))
-    }
-
-    fn update<Q: Work>(
-        &self,
-        state: &mut SessionDigest<'a>,
-        bytes: &[u8],
-        execution: &Q,
-    ) -> Result<(), CmsProviderError> {
-        Ok(state.update(bytes, execution)?)
-    }
-
-    fn finish<Q: Work>(
-        &self,
-        state: SessionDigest<'a>,
-        execution: &Q,
-    ) -> Result<DigestOutput, CmsProviderError> {
-        Ok(state.finish_output(execution)?)
-    }
-
-    fn matches<Q: Work>(
-        &self,
-        _identity: &DigestAlgorithm,
-        output: &DigestOutput,
-        expected: &[u8],
-        execution: &Q,
-    ) -> Result<bool, CmsProviderError> {
-        execution.charge_work(expected.len() as u64)?;
-        Ok(super::constant_time_eq(output.as_ref(), expected))
     }
 }
 

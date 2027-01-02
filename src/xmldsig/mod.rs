@@ -85,6 +85,8 @@ pub use post_quantum::PostQuantumSigningKey;
 pub use pq_algorithm::PqAlgorithm;
 #[cfg(feature = "xmldsig-sign")]
 pub mod mutation;
+#[cfg(feature = "cms")]
+pub mod ocsp;
 pub mod parse;
 pub(crate) mod pkix;
 #[cfg(feature = "xmldsig-sign")]

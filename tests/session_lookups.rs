@@ -5,6 +5,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
+#[cfg(feature = "cms")]
+use xml_sec::policy::OcspResponderByKey;
 use xml_sec::policy::{PolicyViolation, SameDocumentIdSemantics, VerificationPolicy};
 use xml_sec::provider::ProviderError;
 use xml_sec::{XmlDocument, xmldsig::*};
@@ -123,6 +125,133 @@ fn bare_names_follow_the_operation_fragment_rules() {
             BareNameTarget::NotBareName
         );
     });
+}
+
+#[cfg(feature = "cms")]
+#[test]
+fn a_hash_admitted_for_ocsp_identification_protects_no_data() {
+    // SHA-1 may name a responder by its key (RFC 6960 §4.2.1). The same policy
+    // still refuses it for references and for the imprint of a timestamp, and
+    // the other way round.
+    use structured_asn1::digest::Digest;
+    use xml_sec::xmldsig::cms::CmsProviderError;
+    let sha1 = DigestAlgorithm::Sha1;
+    with_session(|session, work| {
+        for ocsp in [
+            session.ocsp_cert_id_digest(),
+            session.ocsp_responder_key_digest(),
+        ] {
+            assert!(Digest::start(&ocsp, &sha1, work).is_ok());
+            // What the execution cannot hold is its refusal, not the policy's.
+            let empty = Memory::new(Arc::new(MemoryAccount::new(0, 1 << 20)));
+            assert!(matches!(
+                Digest::start(&ocsp, &sha1, &empty),
+                Err(CmsProviderError::Digest(DsigError::Provider(
+                    ProviderError::Resource(MemoryError::LimitExceeded)
+                )))
+            ));
+        }
+        assert!(matches!(
+            session.begin_digest(sha1, work),
+            Err(DsigError::Policy(PolicyViolation::Algorithm { .. }))
+        ));
+        assert!(matches!(
+            Digest::start(&session.cms_provider(), &sha1, work),
+            Err(CmsProviderError::Policy(PolicyViolation::Algorithm { .. }))
+        ));
+    });
+    let reversed = |policy: &mut VerificationPolicy| {
+        policy.digest_algorithms = Some([sha1, DigestAlgorithm::Sha256].into());
+        policy.key_trust.ocsp_cert_id_digests = Some([DigestAlgorithm::Sha256].into());
+        policy.key_trust.ocsp_responder_by_key = OcspResponderByKey::Refused;
+    };
+    with_session_in(reversed, |session, work| {
+        assert!(Digest::start(&session.cms_provider(), &sha1, work).is_ok());
+        let cert_id = session.ocsp_cert_id_digest();
+        assert!(Digest::start(&cert_id, &DigestAlgorithm::Sha256, work).is_ok());
+        for ocsp in [cert_id, session.ocsp_responder_key_digest()] {
+            assert!(matches!(
+                Digest::start(&ocsp, &sha1, work),
+                Err(CmsProviderError::Policy(PolicyViolation::Algorithm { .. }))
+            ));
+        }
+    });
+}
+
+#[cfg(feature = "cms")]
+#[test]
+fn the_hash_of_a_cert_id_and_of_a_responder_key_are_permitted_apart() {
+    // RFC 6960 §4.1.1 lets a CertID choose its hash, §4.2.1 fixes that of a
+    // key. Either permission alone serves its own purpose and no other.
+    use structured_asn1::digest::Digest;
+    use xml_sec::xmldsig::cms::CmsProviderError;
+    let sha1 = DigestAlgorithm::Sha1;
+    for by_key in [OcspResponderByKey::Accepted, OcspResponderByKey::Refused] {
+        let named_by_key = by_key == OcspResponderByKey::Accepted;
+        let configure = |policy: &mut VerificationPolicy| {
+            let sha256 = DigestAlgorithm::Sha256;
+            policy.key_trust.ocsp_cert_id_digests = Some(if named_by_key {
+                [sha256].into()
+            } else {
+                [sha1, sha256].into()
+            });
+            policy.key_trust.ocsp_responder_by_key = by_key;
+        };
+        with_session_in(configure, |session, work| {
+            let refused = |digest: &xml_sec::xmldsig::ocsp::OcspIdentificationDigest<'_>| {
+                match Digest::start(digest, &sha1, work) {
+                    Ok(_) => None,
+                    Err(CmsProviderError::Policy(PolicyViolation::Algorithm {
+                        operation, ..
+                    })) => Some(operation),
+                    Err(other) => panic!("{other:?}"),
+                }
+            };
+            let cert_id = named_by_key.then_some("OCSP CertID");
+            let key = (!named_by_key).then_some("OCSP responder key hash");
+            assert_eq!(refused(&session.ocsp_cert_id_digest()), cert_id);
+            assert_eq!(refused(&session.ocsp_responder_key_digest()), key);
+        });
+    }
+}
+
+#[cfg(feature = "cms")]
+#[test]
+fn the_key_of_a_responder_is_hashed_with_nothing_but_sha1() {
+    // RFC 6960 §4.2.1 fixes the hash of a KeyHash, so accepting responders
+    // named by key permits no other digest: one that the policy refuses
+    // everywhere else would run through it. That the policy admits the digest
+    // for its own purposes does not matter either.
+    use structured_asn1::digest::Digest;
+    use xml_sec::xmldsig::DigestAlgorithm::{Sha1, Sha224, Sha256, Sha384, Sha512};
+    use xml_sec::xmldsig::cms::CmsProviderError;
+    for by_key in [OcspResponderByKey::Accepted, OcspResponderByKey::Refused] {
+        for listed in [vec![Sha1], vec![Sha1, Sha224, Sha256, Sha384, Sha512]] {
+            let configure = |policy: &mut VerificationPolicy| {
+                policy.digest_algorithms = Some(listed.iter().copied().chain([Sha256]).collect());
+                policy.key_trust.ocsp_cert_id_digests = Some(listed.iter().copied().collect());
+                policy.key_trust.ocsp_responder_by_key = by_key;
+            };
+            with_session_in(configure, |session, work| {
+                let digest = session.ocsp_responder_key_digest();
+                let accepted = Digest::start(&digest, &Sha1, work).is_ok();
+                assert_eq!(accepted, by_key == OcspResponderByKey::Accepted);
+                for other in [Sha224, Sha256, Sha384, Sha512] {
+                    match Digest::start(&digest, &other, work) {
+                        Err(CmsProviderError::Policy(PolicyViolation::Algorithm {
+                            operation,
+                            algorithm,
+                        })) => {
+                            assert_eq!(operation, "OCSP responder key hash");
+                            assert_eq!(algorithm, other.uri());
+                        }
+                        Ok(_) => panic!("{other:?} runs under {by_key:?}"),
+                        Err(error) => panic!("{error:?}"),
+                    }
+                }
+            });
+        }
+    }
 }
 
 #[test]

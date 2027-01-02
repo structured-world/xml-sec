@@ -32,7 +32,8 @@ use structured_pkix::path::{
 use structured_pkix::temporal::{Instant, LeapTable, Reading};
 use xml_sec::xmldsig::VerifiedSession;
 use xml_sec::xmldsig::X509ChainError;
-use xml_sec::xmldsig::cms::{CmsProvider, CmsProviderError};
+use xml_sec::xmldsig::cms::CmsProviderError;
+use xml_sec::xmldsig::ocsp::OcspIdentificationDigest;
 
 /// A status source that could not be processed, with its original cause.
 #[derive(Debug, thiserror::Error)]
@@ -142,7 +143,7 @@ struct Plan<'f, 'x> {
 
 struct Engine<'e, 'x, 'v, 's, 'i, W: Work> {
     session: &'e VerifiedSession<'v, 's, 'i, W>,
-    cms: &'e CmsProvider<'e>,
+    digest: &'e OcspIdentificationDigest<'e>,
     authorities: &'e Authorities<'x>,
     lists: &'e [Authenticated<'x, 'x>],
     /// The lists from this position on are bases only: each decides nothing
@@ -180,7 +181,6 @@ struct Pools<'x> {
 /// authenticate.
 fn pools<'x, W: Work>(
     session: &VerifiedSession<'_, '_, '_, W>,
-    cms: &CmsProvider<'_>,
     authorities: &Authorities<'x>,
     sources: &StatusSources<'_, 'x>,
 ) -> Result<Pools<'x>, StatusError> {
@@ -195,9 +195,9 @@ fn pools<'x, W: Work>(
     for list in rest_deltas {
         deltas.try_push(list).map_err(Error::from)?;
     }
-    let mut signed = signed_responses(session, cms, authorities, responses_first)?;
+    let mut signed = signed_responses(session, authorities, responses_first)?;
     let supplied_responses = signed.len();
-    for response in signed_responses(session, cms, authorities, responses_rest)? {
+    for response in signed_responses(session, authorities, responses_rest)? {
         signed.try_push(response).map_err(Error::from)?;
     }
     Ok(Pools {
@@ -267,12 +267,12 @@ fn authenticated_lists<'x, W: Work>(
 /// RFC 6960 §4.2.2.2 authorization is a separate per-target decision.
 fn signed_responses<'x, W: Work>(
     session: &VerifiedSession<'_, '_, '_, W>,
-    cms: &CmsProvider<'_>,
     authorities: &Authorities<'x>,
     responses: &[&'x BasicResponse<'x>],
 ) -> Result<OwnedVec<SignedResponse<'x, 'x>>, StatusError> {
     let memory = authorities.memory;
     let verifier = session.revocation_verifier();
+    let digest = session.ocsp_responder_key_digest();
     let mut signed = memory.vector();
     for response in responses {
         // RFC 6960 §4.2.1: a response may carry no certificates, so its signer
@@ -285,7 +285,7 @@ fn signed_responses<'x, W: Work>(
         {
             let key = EffectiveKey::standing(candidate.tbs().public_key());
             let answer = response
-                .authenticate_signature(candidate, key, &verifier, cms, memory)
+                .authenticate_signature(candidate, key, &verifier, &digest, memory)
                 .map_err(|error| match error {
                     SignatureError::Processing(error) => StatusError::Pkix(error),
                     SignatureError::Verification(error) => StatusError::Verification(error),
@@ -474,7 +474,7 @@ impl<'e, 'x, W: Work> Engine<'e, 'x, '_, '_, '_, W> {
                 execution: memory,
             };
             let reading = scoped
-                .evaluate_with_target(&request, &time, self.cms)
+                .evaluate_with_target(&request, &time, self.digest)
                 .map_err(|error| match error {
                     CallbackError::Processing(error) => StatusError::Pkix(error),
                     CallbackError::Callback(error) => StatusError::Digest(error),
@@ -718,13 +718,8 @@ fn path_at<'p, 'x>(
 
 /// Select and bind status for each of `roots`' members and every authority they
 /// reach, then hand `then` the census of each root and all authority nodes.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is one frozen pool of this operation"
-)]
 pub(crate) fn with_statuses<'x, W: Work, R>(
     session: &VerifiedSession<'_, '_, '_, W>,
-    cms: &CmsProvider<'_>,
     authorities: &'x Authorities<'x>,
     sources: &StatusSources<'_, 'x>,
     roots: &'x [&'x CheckedPath<'x>],
@@ -733,10 +728,11 @@ pub(crate) fn with_statuses<'x, W: Work, R>(
     then: impl for<'v> FnOnce(&'v [&'v PathStatuses<'v, 'x, 'x>], &'v [AuthorityNode<'v, 'x, 'x>]) -> R,
 ) -> Result<Result<R, StatusFailure>, StatusError> {
     let memory = authorities.memory;
-    let pools = pools(session, cms, authorities, sources)?;
+    let pools = pools(session, authorities, sources)?;
+    let digest = session.ocsp_cert_id_digest();
     let engine = Engine {
         session,
-        cms,
+        digest: &digest,
         authorities,
         lists: &pools.complete,
         base_from: pools.complete.len(),

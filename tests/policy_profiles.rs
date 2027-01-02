@@ -785,6 +785,125 @@ fn template(namespace: &str, id: &str) -> String {
 }
 
 #[test]
+fn profiles_state_the_hashes_of_ocsp_identification() {
+    // A responder chooses the hash of a CertID, so only the profiles that
+    // verify SHA-1 signatures admit SHA-1 there. For its key there is no other
+    // (RFC 6960 4.2.1), and RFC 9919 3.2.2 requires that name of newer
+    // responders, so every profile accepts it.
+    use xml_sec::policy::OcspResponderByKey;
+    use xml_sec::xmldsig::DigestAlgorithm::{Sha1, Sha256};
+    for (profile, sha1) in [
+        (PolicyProfile::Modern, false),
+        (PolicyProfile::SecureSaml, false),
+        (PolicyProfile::WsSecurity, false),
+        (PolicyProfile::Xades, false),
+        (PolicyProfile::XadesExtended, false),
+        (PolicyProfile::XadesConformant, true),
+        (PolicyProfile::XmlSecCompatible, true),
+    ] {
+        let compiled = compiler(profile).compile(&context()).unwrap();
+        let trust = &compiled.verification().unwrap().key_trust;
+        let listed = trust.ocsp_cert_id_digests.as_ref().unwrap();
+        assert!(listed.contains(&Sha256), "{profile:?}");
+        assert_eq!(listed.contains(&Sha1), sha1, "{profile:?}");
+        let by_key = trust.ocsp_responder_by_key;
+        assert_eq!(by_key, OcspResponderByKey::Accepted, "{profile:?}");
+    }
+}
+
+#[test]
+fn layers_only_narrow_the_hashes_of_ocsp_identification() {
+    use xml_sec::policy::Denials;
+    use xml_sec::xmldsig::DigestAlgorithm::{Sha1, Sha256, Sha384, Sha512};
+    let listed = |compiler: PolicyCompiler<'_>| {
+        let compiled = compiler.compile(&context()).unwrap();
+        let verification = compiled.verification().unwrap();
+        (
+            verification.key_trust.ocsp_cert_id_digests.clone(),
+            verification.digest_algorithms.clone(),
+        )
+    };
+    let layered = |profile, digests: Option<BTreeSet<_>>| {
+        let initial = compiler(profile);
+        let mut layer = initial.policies().clone();
+        let trust = &mut layer.verification.as_mut().unwrap().key_trust;
+        trust.ocsp_cert_id_digests = digests;
+        listed(initial.restrict(&layer).unwrap())
+    };
+    let conformant = listed(compiler(PolicyProfile::XadesConformant));
+    // The list of signed data stays what it was, and the other way round.
+    let (ocsp, signed) = layered(PolicyProfile::XadesConformant, Some([Sha256].into()));
+    assert_eq!(ocsp, Some([Sha256].into()));
+    assert_eq!(signed, conformant.1);
+    // A layer cannot add what its base refuses, by a list or by the default.
+    let asked = Some([Sha1, Sha256].into());
+    let (ocsp, _) = layered(PolicyProfile::Modern, asked);
+    assert_eq!(ocsp, Some([Sha256].into()));
+    let (ocsp, _) = layered(PolicyProfile::Modern, None);
+    assert!(!ocsp.unwrap().contains(&Sha1));
+    // None of the hashes is a policy too: it leaves every response out.
+    let (ocsp, _) = layered(PolicyProfile::XadesConformant, Some(BTreeSet::new()));
+    assert_eq!(ocsp, Some(BTreeSet::new()));
+    // A denial is for every operation that would use the digest.
+    let denials = Denials {
+        digest_algorithms: [Sha1, Sha512].into(),
+        ..Denials::default()
+    };
+    let (ocsp, signed) = listed(
+        compiler(PolicyProfile::XadesConformant)
+            .deny(&denials)
+            .unwrap(),
+    );
+    for list in [ocsp.unwrap(), signed.unwrap()] {
+        assert!(!list.contains(&Sha1) && !list.contains(&Sha512));
+        assert!(list.contains(&Sha384));
+    }
+}
+
+#[test]
+fn layers_only_withdraw_a_responder_named_by_key() {
+    use xml_sec::policy::{
+        Denials,
+        OcspResponderByKey::{self, Accepted, Refused},
+    };
+    use xml_sec::xmldsig::DigestAlgorithm::{self, Sha1, Sha512};
+    let found = |compiler: PolicyCompiler<'_>| {
+        let compiled = compiler.compile(&context()).unwrap();
+        let trust = &compiled.verification().unwrap().key_trust;
+        let sha1 = trust.ocsp_cert_id_digests.as_ref().unwrap().contains(&Sha1);
+        (trust.ocsp_responder_by_key, sha1)
+    };
+    let layered = |profile, layers: &[OcspResponderByKey]| {
+        let mut compiler = compiler(profile);
+        for asked in layers {
+            let mut layer = compiler.policies().clone();
+            let trust = &mut layer.verification.as_mut().unwrap().key_trust;
+            trust.ocsp_responder_by_key = *asked;
+            compiler = compiler.restrict(&layer).unwrap();
+        }
+        found(compiler)
+    };
+    let conformant = PolicyProfile::XadesConformant;
+    assert_eq!(layered(conformant, &[Accepted]), (Accepted, true));
+    // Withdrawn alone: the hashes of a CertID stay.
+    assert_eq!(layered(conformant, &[Refused]), (Refused, true));
+    // A later layer does not give it back.
+    for (profile, sha1) in [(conformant, true), (PolicyProfile::Modern, false)] {
+        assert_eq!(layered(profile, &[Refused, Accepted]), (Refused, sha1));
+    }
+    // The hash of a key is SHA-1, so denying SHA-1 denies it, and only that.
+    let denied = |digest: DigestAlgorithm| {
+        let denials = Denials {
+            digest_algorithms: [digest].into(),
+            ..Denials::default()
+        };
+        found(compiler(conformant).deny(&denials).unwrap())
+    };
+    assert_eq!(denied(Sha1), (Refused, false));
+    assert_eq!(denied(Sha512), (Accepted, true));
+}
+
+#[test]
 fn all_named_profiles_compile_and_legacy_requires_auditable_expiry() {
     // Presets must be usable, while compatibility exceptions cannot be immortal.
     for profile in [
