@@ -123,6 +123,32 @@ is tried.
   certificates you supply. A `XAdES` signature also says which certificate it
   is: one its signed properties do not confirm is not taken as the signer.
 
+## EU trusted lists
+
+The `eu-trusted-lists` feature authenticates the trusted lists of the member
+states by ETSI TS 119 615: from the certificates the Official Journal
+publishes, through the list of trusted lists (LOTL) and its pivots, to each
+national list. The `eu` module has the example.
+
+- You state the authority: the URL of the publication in the Official Journal,
+  the location of the LOTL and the certificates. They are for people to obtain
+  and check. This package has none built in.
+- You fetch and store. `Lotl::needed` and `Update::pointers` say what to fetch,
+  and every step takes bytes.
+- An update makes a new `Generation` and changes nothing until you replace the
+  old one. A list that is refused, missing or older leaves the one accepted
+  before. The signer of that one still has to be named by the current LOTL.
+- `next_authority` follows a new signer, a new location and a new publication
+  that a pivot confirms. `unconfirmed_publication` names one that none does.
+- Keep the publications, the authority and the time of a generation, and the
+  same steps rebuild it. This is also how you answer for a past date.
+- An expired LOTL is refused. An expired national list is accepted, and
+  `freshness` says so: whether to rely on it is your decision.
+- `TrustedList` has every provider, service, past status, qualifier and
+  condition the list states. The signer of a list and the services in it are
+  not trust anchors. This version does not derive anchors or a qualified
+  status from them.
+
 ## Limits of one operation
 
 `execute` runs on the account you pass, and the report stays on it. Two costs
@@ -166,6 +192,7 @@ not read JWS documents yet.
 | `std` | yes | the standard library; without it the crate needs `alloc` only |
 | `xades` | yes | the `XAdES` and XML signature format |
 | `rustcrypto` | yes | the built-in cryptographic provider |
+| `eu-trusted-lists` | no | the `eu` and `trusted_list` modules: authenticated EU trusted lists |
 | `jws` | no | `JwsProvider`, which checks JWS signatures with a provider of CMS signatures |
 | `experimental-pq` | no | ML-DSA and SLH-DSA signatures in that provider, where the policy lists their parameter set |
 | `xslt` | no | XSLT transforms of signed objects, where the policy admits them |

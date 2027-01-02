@@ -23,6 +23,9 @@
 //! reads the ETSI TS 119 612 Annex B.1 facts of a list's signature from the
 //! same session: the document root, the enveloped coverage of the list's
 //! reference and each `KeyInfo` value against the checked operator certificate.
+//! [`Document::with_list_signature`] selects the signature of a trusted list,
+//! and `structured_xades::trusted_list::read` then reads the list as far as
+//! that signature covers it.
 //!
 //! Signer paths are the paths xml-sec already validated: the adapter selects
 //! the exact certificates recorded in each signature's X.509 trust evidence and
@@ -175,6 +178,8 @@ pub type Snapshot = structured_xades::xml::Snapshot<DocumentIdentity, u64>;
 /// charges the caller's execution before data-dependent work.
 pub struct Document<'s, 'view, 'scope, 'inputs, W: Work> {
     session: &'s VerifiedSession<'view, 'scope, 'inputs, W>,
+    /// The signature a trusted list is read under.
+    list_signature: Option<NodeIdentity>,
     /// The one change of the open transaction this generation was staged
     /// in, when it adds an evidence record this crate drafted.
     #[cfg(feature = "produce")]
@@ -187,9 +192,21 @@ impl<'s, 'view, 'scope, 'inputs, W: Work> Document<'s, 'view, 'scope, 'inputs, W
     pub fn new(session: &'s VerifiedSession<'view, 'scope, 'inputs, W>) -> Self {
         Self {
             session,
+            list_signature: None,
             #[cfg(feature = "produce")]
             sealing: None,
         }
+    }
+
+    /// Read a trusted list under `signature`:
+    /// `structured_xades::trusted_list::read` reads only a list that signature
+    /// covers. Without this call, and for a signature that is not valid, no
+    /// list is covered. Coverage says that the signer wrote the list; whether
+    /// the signer may speak for its scheme is the caller's decision.
+    #[must_use]
+    pub fn with_list_signature(mut self, signature: NodeIdentity) -> Self {
+        self.list_signature = Some(signature);
+        self
     }
 
     /// The verified session this adapter reads.

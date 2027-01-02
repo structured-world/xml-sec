@@ -9,7 +9,7 @@
 mod baseline;
 mod coverage;
 mod signature;
-mod validate;
+pub(crate) mod validate;
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -87,8 +87,8 @@ impl XadesPolicy {
 
 /// The `XAdES` format under one policy, fixed when it is made.
 pub struct Xades {
-    provider: Arc<dyn CryptoProvider>,
-    policy: ValidationPolicy,
+    pub(crate) provider: Arc<dyn CryptoProvider>,
+    pub(crate) policy: ValidationPolicy,
 }
 
 impl Xades {

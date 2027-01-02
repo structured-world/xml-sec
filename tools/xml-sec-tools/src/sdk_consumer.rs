@@ -1,8 +1,9 @@
 //! `sdk-consumer OUT_DIR [NAME [ARGUMENT...]]`: builds and runs new
-//! applications outside the workspace: one validates signatures, one
-//! implements a format, one checks JWS signatures with a provider of its own,
-//! and one makes `CAdES` signatures with the packages the SDK builds on and
-//! without the SDK. NAME selects one of them and passes it the arguments.
+//! applications outside the workspace: one validates signatures, one keeps the
+//! EU trusted lists in files, one implements a format, one checks JWS
+//! signatures with a provider of its own, and one makes `CAdES` signatures with
+//! the packages the SDK builds on and without the SDK. NAME selects one of them
+//! and passes it the arguments.
 //!
 //! Each has a dependency graph of its own, so features another workspace
 //! member turns on cannot help it. The programs (`consumer/` of this crate)
@@ -47,7 +48,7 @@ const SDK: (&str, &str) = ("structured-signature", "sdk");
 
 const AWS_LC: (&str, &str) = ("aws_lc.rs", include_str!("../consumer/aws_lc.rs"));
 
-const APPLICATIONS: [Application; 4] = [
+const APPLICATIONS: [Application; 5] = [
     Application {
         name: "validation",
         program: include_str!("../consumer/validation.rs"),
@@ -60,6 +61,19 @@ const APPLICATIONS: [Application; 4] = [
         own: &["structured-signature", "xml-sec", "xml-sec-xades"],
         absent: &[],
         documents: Some("crates/xml-sec-xades/tests/fixtures/levels"),
+    },
+    Application {
+        name: "trusted-lists",
+        program: include_str!("../consumer/trusted_lists.rs"),
+        modules: &[],
+        sdk: Some(Selection {
+            default_features: true,
+            features: &["eu-trusted-lists"],
+        }),
+        dependencies: &[],
+        own: &["structured-signature", "xml-sec", "xml-sec-xades"],
+        absent: &[],
+        documents: Some("sdk/tests/fixtures/trusted-lists"),
     },
     Application {
         name: "format",

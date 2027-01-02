@@ -7,19 +7,15 @@ use super::material::{lacks_parameters, readable};
 use super::reading::Signed;
 use crate::basic::ValidationError;
 use crate::{Document, Error};
-use structured_asn1::memory::{Memory, MemoryError, Work};
+use structured_asn1::memory::{Memory, Work};
 use structured_pkix::Certificate;
 use structured_pkix::path::{EffectiveKey, Truncation};
 use structured_pkix::temporal::Instant;
-use structured_pkix::time::Calendar;
 use structured_xades::xml::Access;
 use xml_sec::document::NodeIdentity;
 use xml_sec::provider::KeyAssociation;
-use xml_sec::xmldsig::extension::{
-    self, DateTimeLexical, InspectionError, ScalarFact, ScalarType, ScalarValue,
-};
 use xml_sec::xmldsig::verify::CatalogueError;
-use xml_sec::xmldsig::{DsigStatus, FailureReason, LexicalSource};
+use xml_sec::xmldsig::{DsigStatus, FailureReason};
 
 /// The certificates a signature's signer is looked for among.
 pub(super) struct Candidates<'c, 'd> {
@@ -169,77 +165,5 @@ pub(super) fn claimed_time<'a, 'v, 's, 'i, W: Work>(
     let Some(node) = signed.time(access)? else {
         return Ok(None);
     };
-    extension::with_scalar(
-        document.session().view(),
-        node,
-        LexicalSource::SimpleContent,
-        ScalarType::DateTime,
-        access.execution(),
-        |inspection| match inspection.fact {
-            ScalarFact::Value(ScalarValue::DateTime(value)) => instant(&value, access.execution()),
-            _ => Ok(None),
-        },
-    )
-    .map_err(|error| match error {
-        InspectionError::Processing(error) => Error::from(error).into(),
-        InspectionError::Visitor(error) => Error::from(error).into(),
-    })
-}
-
-/// The seconds of 400 years, after which the Gregorian calendar repeats.
-const CYCLE: i64 = 146_097 * 86_400;
-
-/// The instant a `dateTime` with a timezone names, to the nanosecond, or none
-/// outside the representable range and for a second of 60 that does not end a
-/// UTC day.
-fn instant(
-    value: &DateTimeLexical<'_>,
-    execution: &impl Work,
-) -> Result<Option<Instant>, MemoryError> {
-    let (Ok(digits), Some(offset)) = (value.year_digits.parse::<i64>(), value.timezone_minutes)
-    else {
-        return Ok(None);
-    };
-    // XML Schema 1.0 Part 2 §3.2.7 has no year 0000: -0001 is the year before
-    // 0001, which the calendar counts as 0.
-    let year = if value.negative_year {
-        1 - digits
-    } else {
-        digits
-    };
-    // XML Schema 1.0 Part 2 §3.2.7.1: 24:00:00 is the first instant of the
-    // next day, which is midnight of this one in a zone a day behind.
-    let (hour, offset) = match value.hour {
-        24 => (0, offset - 24 * 60),
-        hour => (hour, offset),
-    };
-    let mut nanos = 0;
-    let mut unit = 100_000_000;
-    for digit in value.fraction_digits.unwrap_or_default().bytes().take(9) {
-        nanos += u32::from(digit - b'0') * unit;
-        unit /= 10;
-    }
-    // The calendar takes years of four digits, the schema any: the same date
-    // of the first cycle, moved by whole ones.
-    let label = Calendar {
-        year: year.rem_euclid(400),
-        month: value.month,
-        day: value.day,
-        hour,
-        minute: value.minute,
-        second: value.second,
-        nanos,
-    };
-    let within = label.instant_at_minutes(offset, execution)?;
-    Ok(within.and_then(|within| {
-        // The first cycle began before 1970, so the cycles alone may be past
-        // the last second where the sum is not.
-        let moved = i128::from(year.div_euclid(400)) * i128::from(CYCLE);
-        let seconds = i64::try_from(moved + i128::from(within.seconds())).ok()?;
-        if within.is_leap_second() {
-            Instant::leap_after(seconds, nanos)
-        } else {
-            Instant::new(seconds, nanos)
-        }
-    }))
+    Ok(document.instant(node, access.execution())?)
 }
