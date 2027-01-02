@@ -658,11 +658,17 @@ const SHA1_SIGNATURES: [SignatureAlgorithm; 4] = [
     SignatureAlgorithm::RsaPssSha1,
 ];
 
-/// A profile admits the `digests` it verifies for a `CertID` too, and a
-/// responder named by its key when SHA-1, the hash of that name (RFC 6960
-/// §4.2.1), is one of them.
-fn admit_ocsp_identification(trust: &mut KeyTrustPolicy, digests: BTreeSet<DigestAlgorithm>) {
-    trust.ocsp_responder_by_key = if digests.contains(&DigestAlgorithm::Sha1) {
+/// A profile admits the `digests` it verifies for a `CertID` too, whose hash
+/// the responder chooses. Every profile accepts a responder named by its key:
+/// RFC 9919 §3.2.2 requires newer responders to use that name, and its hash,
+/// always SHA-1 (RFC 6960 §4.2.1), protects nothing.
+fn admit_ocsp_identification(
+    trust: &mut KeyTrustPolicy,
+    digests: BTreeSet<DigestAlgorithm>,
+    provider: &dyn CryptoProvider,
+) {
+    let sha1 = ProviderCapability::Digest(DigestAlgorithm::Sha1);
+    trust.ocsp_responder_by_key = if provider.supports(sha1) {
         OcspResponderByKey::Accepted
     } else {
         OcspResponderByKey::Refused
@@ -720,7 +726,7 @@ fn verification_profile(
         transforms: transforms.clone(),
         ..VerificationPolicy::default()
     };
-    admit_ocsp_identification(&mut verification.key_trust, digests);
+    admit_ocsp_identification(&mut verification.key_trust, digests, provider);
     verification.key_trust.parameterized_rsa_pss = verification.parameterized_rsa_pss;
     if conformant {
         verification.key_trust.allowed_legacy_signature_algorithms = verification

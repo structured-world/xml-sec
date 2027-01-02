@@ -274,14 +274,6 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         self.ocsp_digest(Purpose::ResponderKey)
     }
 
-    /// Both of the above, for a check that takes one digest. A request for
-    /// SHA-1 does not say which of them it is for, so it needs both
-    /// permissions.
-    #[cfg(feature = "cms")]
-    pub fn ocsp_identification_digest(&self) -> OcspIdentificationDigest<'_> {
-        self.ocsp_digest(Purpose::Either)
-    }
-
     #[cfg(feature = "cms")]
     fn ocsp_digest(&self, purpose: Purpose) -> OcspIdentificationDigest<'_> {
         let context = &self.context;

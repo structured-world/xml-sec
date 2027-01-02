@@ -1222,10 +1222,10 @@ fn the_level_identifies_a_responder_under_the_key_trust_policy() {
             "{found:?}"
         );
     };
-    assert_eq!(
-        under(&[Sha256], &[Sha1, Sha256], Accepted),
-        ["Ok(Assessed(true))"]
-    );
+    for cert_id in [&[Sha1, Sha256][..], &[Sha256]] {
+        let found = under(&[Sha256], cert_id, Accepted);
+        assert_eq!(found, ["Ok(Assessed(true))"], "{cert_id:?}");
+    }
     refusal(
         under(&[Sha1, Sha256], &[Sha1, Sha256], Refused),
         "OCSP responder key hash",

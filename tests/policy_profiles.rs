@@ -786,8 +786,10 @@ fn template(namespace: &str, id: &str) -> String {
 
 #[test]
 fn profiles_state_the_hashes_of_ocsp_identification() {
-    // SHA-1 is the only hash that names a responder by its key (RFC 6960
-    // 4.2.1). Only the profiles that verify SHA-1 signatures admit it here.
+    // A responder chooses the hash of a CertID, so only the profiles that
+    // verify SHA-1 signatures admit SHA-1 there. For its key there is no other
+    // (RFC 6960 4.2.1), and RFC 9919 3.2.2 requires that name of newer
+    // responders, so every profile accepts it.
     use xml_sec::policy::OcspResponderByKey;
     use xml_sec::xmldsig::DigestAlgorithm::{Sha1, Sha256};
     for (profile, sha1) in [
@@ -804,8 +806,8 @@ fn profiles_state_the_hashes_of_ocsp_identification() {
         let listed = trust.ocsp_cert_id_digests.as_ref().unwrap();
         assert!(listed.contains(&Sha256), "{profile:?}");
         assert_eq!(listed.contains(&Sha1), sha1, "{profile:?}");
-        let by_key = trust.ocsp_responder_by_key == OcspResponderByKey::Accepted;
-        assert_eq!(by_key, sha1, "{profile:?}");
+        let by_key = trust.ocsp_responder_by_key;
+        assert_eq!(by_key, OcspResponderByKey::Accepted, "{profile:?}");
     }
 }
 
@@ -870,18 +872,24 @@ fn layers_only_withdraw_a_responder_named_by_key() {
         let sha1 = trust.ocsp_cert_id_digests.as_ref().unwrap().contains(&Sha1);
         (trust.ocsp_responder_by_key, sha1)
     };
-    let layered = |profile, asked: OcspResponderByKey| {
-        let initial = compiler(profile);
-        let mut layer = initial.policies().clone();
-        let trust = &mut layer.verification.as_mut().unwrap().key_trust;
-        trust.ocsp_responder_by_key = asked;
-        found(initial.restrict(&layer).unwrap())
+    let layered = |profile, layers: &[OcspResponderByKey]| {
+        let mut compiler = compiler(profile);
+        for asked in layers {
+            let mut layer = compiler.policies().clone();
+            let trust = &mut layer.verification.as_mut().unwrap().key_trust;
+            trust.ocsp_responder_by_key = *asked;
+            compiler = compiler.restrict(&layer).unwrap();
+        }
+        found(compiler)
     };
     let conformant = PolicyProfile::XadesConformant;
-    assert_eq!(layered(conformant, Accepted), (Accepted, true));
+    assert_eq!(layered(conformant, &[Accepted]), (Accepted, true));
     // Withdrawn alone: the hashes of a CertID stay.
-    assert_eq!(layered(conformant, Refused), (Refused, true));
-    assert_eq!(layered(PolicyProfile::Modern, Accepted), (Refused, false));
+    assert_eq!(layered(conformant, &[Refused]), (Refused, true));
+    // A later layer does not give it back.
+    for (profile, sha1) in [(conformant, true), (PolicyProfile::Modern, false)] {
+        assert_eq!(layered(profile, &[Refused, Accepted]), (Refused, sha1));
+    }
     // The hash of a key is SHA-1, so denying SHA-1 denies it, and only that.
     let denied = |digest: DigestAlgorithm| {
         let denials = Denials {

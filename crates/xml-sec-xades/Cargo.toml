@@ -27,7 +27,7 @@ structured-xades = { version = "0.37.1", default-features = false, features = ["
 structured-asn1 = { version = "0.37",default-features = false, features = ["alloc"] }
 structured-pkix = { version = "0.37",default-features = false, features = ["alloc"] }
 structured-cms = { version = "0.37",default-features = false, features = ["alloc"] }
-structured-ltv = { version = "0.37",default-features = false, features = ["alloc"] }
+structured-ltv = { version = "0.37.2",default-features = false, features = ["alloc"] }
 thiserror = { version = "2", default-features = false }
 structured-base64 = { version = "0.37",features = ["alloc"], optional = true }
 

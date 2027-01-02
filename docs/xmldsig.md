@@ -1026,8 +1026,7 @@ SHA-1, a responder named by its key: RFC 6960 sections 4.1.1 and 4.2.1) have the
 permissions, `KeyTrustPolicy::ocsp_cert_id_digests` and `KeyTrustPolicy::ocsp_responder_by_key`.
 They protect no content, so `digest_algorithms` neither admits nor refuses them. An extension
 obtains a digest under each from `VerifiedSession::ocsp_cert_id_digest` and
-`VerifiedSession::ocsp_responder_key_digest`, or under both, for a check that takes one digest,
-from `VerifiedSession::ocsp_identification_digest`. The digest for CMS and timestamps stays
+`VerifiedSession::ocsp_responder_key_digest`. The digest for CMS and timestamps stays
 `VerifiedSession::cms_provider`.
 Legal XML Base64 whitespace in context and `SignatureValue` text consumes the operation's
 document resource budget; normalized payloads retain their protocol and implementation width limits.

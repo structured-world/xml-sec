@@ -190,17 +190,15 @@ data and timestamps.
 
 A response that needs a refused hash gives no status. A validation decision
 goes on without one that the document carries; for one that the application
-supplies, and in a check of the XAdES level, the refusal is the outcome. The
-check of a level applies each setting to its own hash. A validation decision
-computes both with one digest and cannot tell what a SHA-1 hash is for, so
-there SHA-1 needs both settings to permit it.
+supplies, and in a check of the XAdES level, the refusal is the outcome.
 
 `"default"` admits every digest but those a verification always has to list,
 such as MD5; an empty array refuses every response. Layers intersect the list
 and accept `byKey` only when each of them does. A denied digest leaves the
-list, and denying SHA-1 also refuses `byKey`. `XadesConformant` and the
-libxmlsec1-compatible profiles admit SHA-1 and `byKey`; the other named
-profiles admit neither.
+list, and denying SHA-1 also refuses `byKey`. Every named profile accepts
+`byKey`, which RFC 9919 3.2.2 requires of newer responders. SHA-1 in a
+`CertID` is admitted only by `XadesConformant` and the libxmlsec1-compatible
+profiles.
 
 `trust_anchor_signer` decides a signing certificate that is itself a
 configured trust anchor (ETSI EN 319 102-1 V1.4.1 5.2.6.4 step 1):

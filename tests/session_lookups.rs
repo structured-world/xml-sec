@@ -137,7 +137,20 @@ fn a_hash_admitted_for_ocsp_identification_protects_no_data() {
     use xml_sec::xmldsig::cms::CmsProviderError;
     let sha1 = DigestAlgorithm::Sha1;
     with_session(|session, work| {
-        assert!(Digest::start(&session.ocsp_identification_digest(), &sha1, work).is_ok());
+        for ocsp in [
+            session.ocsp_cert_id_digest(),
+            session.ocsp_responder_key_digest(),
+        ] {
+            assert!(Digest::start(&ocsp, &sha1, work).is_ok());
+            // What the execution cannot hold is its refusal, not the policy's.
+            let empty = Memory::new(Arc::new(MemoryAccount::new(0, 1 << 20)));
+            assert!(matches!(
+                Digest::start(&ocsp, &sha1, &empty),
+                Err(CmsProviderError::Digest(DsigError::Provider(
+                    ProviderError::Resource(MemoryError::LimitExceeded)
+                )))
+            ));
+        }
         assert!(matches!(
             session.begin_digest(sha1, work),
             Err(DsigError::Policy(PolicyViolation::Algorithm { .. }))
@@ -145,14 +158,6 @@ fn a_hash_admitted_for_ocsp_identification_protects_no_data() {
         assert!(matches!(
             Digest::start(&session.cms_provider(), &sha1, work),
             Err(CmsProviderError::Policy(PolicyViolation::Algorithm { .. }))
-        ));
-        // What the execution cannot hold is its refusal, not the policy's.
-        let empty = Memory::new(Arc::new(MemoryAccount::new(0, 1 << 20)));
-        assert!(matches!(
-            Digest::start(&session.ocsp_identification_digest(), &sha1, &empty),
-            Err(CmsProviderError::Digest(DsigError::Provider(
-                ProviderError::Resource(MemoryError::LimitExceeded)
-            )))
         ));
     });
     let reversed = |policy: &mut VerificationPolicy| {
@@ -162,12 +167,14 @@ fn a_hash_admitted_for_ocsp_identification_protects_no_data() {
     };
     with_session_in(reversed, |session, work| {
         assert!(Digest::start(&session.cms_provider(), &sha1, work).is_ok());
-        let ocsp = session.ocsp_identification_digest();
-        assert!(Digest::start(&ocsp, &DigestAlgorithm::Sha256, work).is_ok());
-        assert!(matches!(
-            Digest::start(&ocsp, &sha1, work),
-            Err(CmsProviderError::Policy(PolicyViolation::Algorithm { .. }))
-        ));
+        let cert_id = session.ocsp_cert_id_digest();
+        assert!(Digest::start(&cert_id, &DigestAlgorithm::Sha256, work).is_ok());
+        for ocsp in [cert_id, session.ocsp_responder_key_digest()] {
+            assert!(matches!(
+                Digest::start(&ocsp, &sha1, work),
+                Err(CmsProviderError::Policy(PolicyViolation::Algorithm { .. }))
+            ));
+        }
     });
 }
 
@@ -175,8 +182,7 @@ fn a_hash_admitted_for_ocsp_identification_protects_no_data() {
 #[test]
 fn the_hash_of_a_cert_id_and_of_a_responder_key_are_permitted_apart() {
     // RFC 6960 §4.1.1 lets a CertID choose its hash, §4.2.1 fixes that of a
-    // key. Either permission alone serves its own purpose, and a request that
-    // may be for both needs both.
+    // key. Either permission alone serves its own purpose and no other.
     use structured_asn1::digest::Digest;
     use xml_sec::xmldsig::cms::CmsProviderError;
     let sha1 = DigestAlgorithm::Sha1;
@@ -205,10 +211,6 @@ fn the_hash_of_a_cert_id_and_of_a_responder_key_are_permitted_apart() {
             let key = (!named_by_key).then_some("OCSP responder key hash");
             assert_eq!(refused(&session.ocsp_cert_id_digest()), cert_id);
             assert_eq!(refused(&session.ocsp_responder_key_digest()), key);
-            assert_eq!(
-                refused(&session.ocsp_identification_digest()),
-                cert_id.or(key)
-            );
         });
     }
 }

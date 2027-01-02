@@ -10,8 +10,8 @@ use crate::path::{self, PathFailure};
 use crate::status::StatusError;
 use structured_asn1::memory::{Memory, MemoryError, OwnedVec, Work};
 use structured_ltv::pki::status::{
-    self as revocation, Assessment, ExpiryEvidence, Finding, Query, Responder, Source, Statement,
-    Status, Unusable,
+    self as revocation, Assessment, ExpiryEvidence, Finding, OcspDigests, Query, Responder, Source,
+    Statement, Status, Unusable,
 };
 use structured_ltv::pki::{CheckedPath, CrlAuthority};
 use structured_ltv::validation::long_term::{Validity, ValidityModel};
@@ -1007,11 +1007,19 @@ fn assess<'p, 'd, W: Work>(
         watch: &(),
         recognizer: &(),
     };
-    // The assessment matches responders and `CertID`s with one digest.
-    let digest = session.ocsp_identification_digest();
+    let (responder_key, cert_id) = (
+        session.ocsp_responder_key_digest(),
+        session.ocsp_cert_id_digest(),
+    );
+    let digests = OcspDigests {
+        responder_key: &responder_key,
+        cert_id: &cert_id,
+    };
     let assess = |sources: &[Source<'_, 'd>]| {
-        revocation::assess(path, member, sources, &query, &context, &verifier, &digest)
-            .map_err(status_error)
+        revocation::assess_with_ocsp_digests(
+            path, member, sources, &query, &context, &verifier, digests,
+        )
+        .map_err(status_error)
     };
     match assess(sources) {
         Ok(assessment) => Ok(Assessed {

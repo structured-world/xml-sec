@@ -32,8 +32,6 @@ pub(in crate::xmldsig) enum Purpose {
     CertId,
     /// The key of a responder.
     ResponderKey,
-    /// Either, where one digest serves both.
-    Either,
 }
 
 impl core::fmt::Debug for OcspIdentificationDigest<'_> {
@@ -61,13 +59,6 @@ impl<'p> OcspIdentificationDigest<'p> {
         match self.purpose {
             Purpose::CertId => self.trust.check_ocsp_cert_id_digest(algorithm),
             Purpose::ResponderKey => self.trust.check_ocsp_responder_by_key(),
-            Purpose::Either => {
-                // A SHA-1 request may be for the key of a responder.
-                if algorithm == DigestAlgorithm::Sha1 {
-                    self.trust.check_ocsp_responder_by_key()?;
-                }
-                self.trust.check_ocsp_cert_id_digest(algorithm)
-            }
         }
     }
 }
