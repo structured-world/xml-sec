@@ -412,7 +412,7 @@ fn decide_by<W: Work, R>(
     let document = Document::new(session);
     let access = Access::new(&document, document.snapshot(), work);
     let (countersigns, enclosing) = countersigned(&document, &access, signature)?;
-    let mut unread = Unread::none(work.memory());
+    let mut unread = Unread::none(work.memory())?;
     let signed = match Signed::read(session, &access, signature) {
         Ok(signed) => signed,
         Err(error) => {

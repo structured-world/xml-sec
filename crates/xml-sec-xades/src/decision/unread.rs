@@ -1,10 +1,18 @@
 //! The parts of a signature that do not read, each with its place and cause.
 
+#[cfg(test)]
+mod tests;
+
 use crate::Error;
 use crate::basic::ValidationError;
 use crate::fault::is_unreadable;
+use crate::ts101903::Ts101903Error;
+use core::convert::Infallible;
 use structured_asn1::memory::{Memory, MemoryReservation, OwnedVec};
-use xml_sec::document::NodeIdentity;
+use structured_xades::material::PipelineError;
+use structured_xades::prepare;
+use structured_xades::timestamp::{CarriedError, TokenPipelineError};
+use xml_sec::document::{DocumentIdentity, NodeIdentity};
 
 /// A part of a signature the decision goes on without, because it does not
 /// read.
@@ -44,16 +52,51 @@ impl UnreadPart {
     }
 }
 
+/// What the allocation of `cause` takes, for the kinds [`is_unreadable`] admits.
+fn allocation(cause: &ValidationError) -> usize {
+    match cause {
+        ValidationError::Prepare(cause) => size_of_val(&**cause),
+        ValidationError::Tokens(cause) => size_of_val(&**cause),
+        ValidationError::Material(cause) => size_of_val(&**cause),
+        ValidationError::Carried(cause) => size_of_val(&**cause),
+        ValidationError::Ts101903(cause) => size_of_val(&**cause),
+        _ => 0,
+    }
+}
+
+/// The most that [`allocation`] is.
+const NEXT: usize = {
+    let sizes = [
+        size_of::<prepare::Error<Error, NodeIdentity>>(),
+        size_of::<TokenPipelineError<Error, Infallible, NodeIdentity, DocumentIdentity, u64>>(),
+        size_of::<PipelineError<Error, Infallible, NodeIdentity, DocumentIdentity, u64>>(),
+        size_of::<CarriedError<NodeIdentity, DocumentIdentity, u64>>(),
+        size_of::<Ts101903Error>(),
+    ];
+    let (mut most, mut index) = (0, 0);
+    while index < sizes.len() {
+        if sizes[index] > most {
+            most = sizes[index];
+        }
+        index += 1;
+    }
+    most
+};
+
 /// Every such part, in the order they were found.
 pub(super) struct Unread {
     parts: OwnedVec<UnreadPart>,
+    /// For the next cause, which is boxed where it arises: before it is known
+    /// whether it is one to go on without.
+    _next: MemoryReservation,
 }
 
 impl Unread {
-    pub(super) fn none(memory: &Memory) -> Self {
-        Self {
+    pub(super) fn none(memory: &Memory) -> Result<Self, ValidationError> {
+        Ok(Self {
             parts: memory.vector().into_owned(),
-        }
+            _next: memory.reserve(NEXT).map_err(Error::from)?,
+        })
     }
 
     pub(super) fn parts(&self) -> &[UnreadPart] {
@@ -90,12 +133,10 @@ impl Unread {
         if !is_unreadable(&cause) {
             return Err(cause);
         }
-        // Any other part is an XML node, which takes more than its cause. A
-        // token can carry a value that does not read in every few octets.
-        let size = match &cause {
-            ValidationError::Carried(cause) => size_of_val(&**cause),
-            _ => 0,
-        };
+        // Until here the space for the next cause covered this one. With its
+        // own it can stay, and that space is free again.
+        let size = allocation(&cause);
+        debug_assert!(size <= NEXT);
         let paid = self.parts.memory().reserve(size).map_err(Error::from)?;
         let part = UnreadPart {
             node,

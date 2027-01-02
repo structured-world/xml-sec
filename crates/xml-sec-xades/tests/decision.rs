@@ -2353,6 +2353,64 @@ fn an_account_too_small_is_an_error_not_an_unread_token() {
 }
 
 #[test]
+fn an_account_spent_within_a_series_of_unread_parts_is_the_error() {
+    // Embedded values, tokens and values of a token, eight of each, do not
+    // read. Where the account ends among or after them, its refusal is the
+    // answer: never a shorter list of parts, nor the cause of one of them.
+    const SERIES: usize = 8;
+    let lists = embedded(B_LT, "EncapsulatedCRLValue");
+    let mut choices: Vec<&[u8]> = vec![&[0x30, 3, 2, 1, 5]; SERIES];
+    choices.extend(slices(&lists));
+    let carried = with_token_revocations(B_T, &choices);
+    let value = "<xades:EncapsulatedX509Certificate>AgEF</xades:EncapsulatedX509Certificate>";
+    let token = "<xades:SignatureTimeStamp><ds:CanonicalizationMethod \
+         Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\
+         <xades:EncapsulatedTimeStamp>AgEF</xades:EncapsulatedTimeStamp>\
+         </xades:SignatureTimeStamp>";
+    let open = "<xades:UnsignedSignatureProperties>";
+    let series = format!(
+        "{open}<xades:CertificateValues>{}</xades:CertificateValues>{}",
+        value.repeat(SERIES),
+        token.repeat(SERIES)
+    );
+    let xml = carried.replacen(open, &series, 1);
+    let anchors = [recognized(ROOT)];
+    let parts = |budget| {
+        Case {
+            budget,
+            ..Case::new(&xml, &anchors)
+        }
+        .attempt(|found| found.unread_parts().len())
+    };
+    for (budget, refusal) in [
+        (
+            (|limit| (limit, AMPLE.1)) as fn(usize) -> (usize, usize),
+            MemoryError::LimitExceeded,
+        ),
+        (|limit| (AMPLE.0, limit), MemoryError::WorkExceeded),
+    ] {
+        let mut enough = 1;
+        while !matches!(parts(budget(enough)), Ok(Ok(_))) {
+            enough *= 2;
+        }
+        let steps = 96;
+        let mut stopped = 0;
+        for step in 0..=steps {
+            let limit = enough * step / steps;
+            match parts(budget(limit)) {
+                Err(error) => assert_eq!(account_refusal(&error), Some(refusal), "{limit}"),
+                Ok(Err(error)) => {
+                    stopped += 1;
+                    assert_eq!(error.account_refusal(), Some(refusal), "{limit}: {error:?}");
+                }
+                Ok(Ok(found)) => assert_eq!(found, 3 * SERIES, "{limit}"),
+            }
+        }
+        assert_ne!(stopped, 0, "{refusal:?}");
+    }
+}
+
+#[test]
 fn a_failure_with_budget_left_names_no_spent_account() {
     // The caller's anchor does not read: a larger account would not help.
     let anchors = [recognized(b"not a certificate")];

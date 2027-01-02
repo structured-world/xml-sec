@@ -477,40 +477,41 @@ impl<'t> Tokens<'t> {
         unread: &mut Unread,
     ) -> Result<(), ValidationError> {
         let mut stopped = None;
-        reading
-            .entry()
-            .inspect_material_in(operation, position, |location, origin, choice| {
-                if stopped.is_some() {
-                    return Ok(());
-                }
-                let node = location.node;
-                let cause = match choice {
-                    CarriedChoice::Crl(list) => return self.lists.try_push((node, list)),
-                    CarriedChoice::Ocsp {
-                        basic: Ok(Some(basic)),
-                        ..
-                    } => return self.responses.try_push((node, basic)),
-                    CarriedChoice::Ocsp {
-                        basic: Ok(None), ..
-                    }
-                    | CarriedChoice::Other(_) => {
+        let walked =
+            reading
+                .entry()
+                .inspect_material_in(operation, position, |location, origin, choice| {
+                    if stopped.is_some() {
                         return Ok(());
                     }
-                    CarriedChoice::Ocsp {
-                        basic: Err(cause), ..
-                    } => CarriedCause::Pkix(cause),
-                    CarriedChoice::Unreadable(cause) => cause,
-                };
-                let error = carried(CarriedError {
-                    location,
-                    origin,
-                    cause,
+                    let node = location.node;
+                    let cause = match choice {
+                        CarriedChoice::Crl(list) => return self.lists.try_push((node, list)),
+                        CarriedChoice::Ocsp {
+                            basic: Ok(Some(basic)),
+                            ..
+                        } => return self.responses.try_push((node, basic)),
+                        CarriedChoice::Ocsp {
+                            basic: Ok(None), ..
+                        }
+                        | CarriedChoice::Other(_) => {
+                            return Ok(());
+                        }
+                        CarriedChoice::Ocsp {
+                            basic: Err(cause), ..
+                        } => CarriedCause::Pkix(cause),
+                        CarriedChoice::Unreadable(cause) => cause,
+                    };
+                    let error = carried(CarriedError {
+                        location,
+                        origin,
+                        cause,
+                    });
+                    stopped = unread.leave_out_token(node, position, error).err();
+                    Ok(())
                 });
-                stopped = unread.leave_out_token(node, position, error).err();
-                Ok(())
-            })
-            .map_err(carried)?;
-        stopped.map_or(Ok(()), Err)
+        // What stopped it comes before anything the rest of the walk met.
+        stopped.map_or_else(|| walked.map_err(carried), Err)
     }
 }
 

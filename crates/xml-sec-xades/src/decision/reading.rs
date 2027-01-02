@@ -108,8 +108,14 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
             Err(ValidationError::Prepare(error))
                 if matches!(*error, prepare::Error::Property(_)) && admitted(Profile::PreEn) =>
             {
+                // Out of its box, since another cause can take the place of
+                // this one: no more than one is allocated at a time.
+                let error = *error;
                 match Self::historical(access, signature, Profile::PreEn) {
-                    Err(other) if is_unreadable(&other) => Err(ValidationError::Prepare(error)),
+                    Err(other) if is_unreadable(&other) => {
+                        drop(other);
+                        Err(unprepared(error))
+                    }
                     read => read,
                 }
             }
