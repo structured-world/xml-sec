@@ -311,10 +311,7 @@ for reproducible runs, coverage and measurement limitations.
 
 Apache-2.0
 
-## Support the Project
+## Funding
 
-If `xml-sec` is useful in your stack, you can help fund continued implementation and maintenance.
-
-![USDT TRC-20 Donation QR Code](assets/usdt-qr.svg)
-
-USDT (TRC-20): `TFDsezHa1cBkoeZT5q2T49Wp66K8t2DmdA`
+[Donate to Structured World](https://sw.foundation/donate?repo=structured-world%2Fxml-sec)
+to support open source development.
