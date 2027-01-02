@@ -1,6 +1,6 @@
 [package]
 name = "structured-signature"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0"
@@ -22,8 +22,8 @@ structured-pkix = { version = "0.38", default-features = false, features = ["all
 thiserror = { version = "2", default-features = false }
 structured-cms = { version = "0.38", default-features = false, features = ["alloc"], optional = true }
 structured-jades = { version = "0.38", default-features = false, features = ["alloc"], optional = true }
-xml-sec = { version = "0.13.0", path = "..", default-features = false, features = ["xmldsig", "c14n", "cms", "xml-backend-xmloxide"], optional = true }
-xml-sec-xades = { version = "0.13.0", path = "../crates/xml-sec-xades", default-features = false, optional = true }
+xml-sec = { version = "0.14.0", path = "..", default-features = false, features = ["xmldsig", "c14n", "cms", "xml-backend-xmloxide"], optional = true }
+xml-sec-xades = { version = "0.14.0", path = "../crates/xml-sec-xades", default-features = false, optional = true }
 
 [dev-dependencies]
 xml-sec = { path = "..", default-features = false, features = ["xmldsig-sign", "cms", "xml-backend-xmloxide"] }

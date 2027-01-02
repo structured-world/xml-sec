@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0](https://github.com/structured-world/xml-sec/compare/xml-sec-xades-v0.13.0...xml-sec-xades-v0.14.0) - 2027-01-02
+
+### Added
+
+- [**breaking**] adopt signature primitives 0.38 ([#663](https://github.com/structured-world/xml-sec/pull/663))
+  - the structured-* types in the public API are those of release 0.38; a caller that passes them has to depend on that release.
+
 ## [0.13.0](https://github.com/structured-world/xml-sec/compare/xml-sec-xades-v0.12.0...xml-sec-xades-v0.13.0) - 2027-01-02
 
 ### Added

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/structured-world/xml-sec/compare/structured-signature-v0.1.0...structured-signature-v0.2.0) - 2027-01-02
+
+### Added
+
+- [**breaking**] adopt signature primitives 0.38 ([#663](https://github.com/structured-world/xml-sec/pull/663))
+  - the structured-* types in the public API are those of release 0.38; a caller that passes them has to depend on that release.
+- *(sdk)* check JWS with the CMS provider ([#659](https://github.com/structured-world/xml-sec/pull/659))
+
 ## [0.1.0](https://github.com/structured-world/xml-sec/releases/tag/structured-signature-v0.1.0) - 2027-01-02
 
 ### Added
