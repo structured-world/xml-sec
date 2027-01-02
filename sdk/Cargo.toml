@@ -26,7 +26,7 @@ xml-sec = { version = "0.13.0", path = "..", default-features = false, features 
 xml-sec-xades = { version = "0.13.0", path = "../crates/xml-sec-xades", default-features = false, optional = true }
 
 [dev-dependencies]
-xml-sec = { path = "..", default-features = false, features = ["xmldsig-sign", "xml-backend-xmloxide"] }
+xml-sec = { path = "..", default-features = false, features = ["xmldsig-sign", "cms", "xml-backend-xmloxide"] }
 structured-base64 = { version = "0.37", features = ["alloc"] }
 # A second provider for the JWS tests; Windows has no assembler to build it.
 aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }

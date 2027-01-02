@@ -18,6 +18,8 @@ use structured_cms::provider::{Prehash, SignatureAnswer, SignatureMode, Signatur
 use structured_pkix::algorithm::AlgorithmIdentifier;
 use structured_pkix::algorithm::digest::{Algorithm, AsnDigest};
 use structured_pkix::algorithm::signature::{Algorithm as Signature, with_algorithm};
+use structured_pkix::key::ec;
+use structured_pkix::oid;
 use structured_pkix::path::EffectiveKey;
 
 /// What one public-key operation costs in units of work.
@@ -43,6 +45,8 @@ pub enum Fault {
     Resource(#[source] MemoryError),
     #[error("the signature algorithm does not read: {0}")]
     Algorithm(#[source] structured_pkix::Error),
+    #[error("the key does not read: {0}")]
+    Key(#[source] structured_pkix::Error),
     #[error("the signature is not in one piece")]
     Pieces,
     #[error("raw input is not selected by this provider")]
@@ -63,6 +67,39 @@ fn native(algorithm: Algorithm) -> Option<&'static native::Algorithm> {
         Algorithm::Sha512 => Some(&native::SHA512),
         _ => None,
     }
+}
+
+/// The keys this provider takes.
+#[derive(Clone, Copy)]
+enum Kind {
+    Rsa,
+    P256,
+    P384,
+    P521,
+}
+
+/// What `key` is, or `None` for one this provider does not take.
+fn kind<W: Work>(key: EffectiveKey<'_>, work: &W) -> Result<Option<Kind>, Fault> {
+    let name = key.key().algorithm().algorithm().as_bytes();
+    work.charge_work(name.len() as u64)?;
+    if name == oid::RSA_ENCRYPTION.as_bytes() {
+        return Ok(Some(Kind::Rsa));
+    }
+    if name != oid::EC_PUBLIC_KEY.as_bytes() {
+        return Ok(None);
+    }
+    let key = ec::read(key, work).map_err(Fault::Key)?;
+    let ec::Curve::Named(curve) = key.curve() else {
+        return Ok(None);
+    };
+    // RFC 5480 §2.1.1.1: secp256r1, secp384r1 and secp521r1.
+    // https://www.rfc-editor.org/rfc/rfc5480#section-2.1.1.1
+    Ok(match curve.as_bytes() {
+        [0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7] => Some(Kind::P256),
+        [0x2b, 0x81, 4, 0, 34] => Some(Kind::P384),
+        [0x2b, 0x81, 4, 0, 35] => Some(Kind::P521),
+        _ => None,
+    })
 }
 
 impl<'a> Digest<'a> for AwsLc {
@@ -137,22 +174,30 @@ impl<'a> SignatureProvider<'a> for AwsLc {
         &'a self,
         identifier: AlgorithmIdentifier<'a>,
         digest: &Self::Identity,
-        _: EffectiveKey<'a>,
+        key: EffectiveKey<'a>,
         _: Encoding,
         parent: &Reader<'a>,
     ) -> Result<Resolution<SignatureMode<Self::SignatureIdentity>>, Fault> {
+        let kind = kind(key, &parent.execution())?;
         let named = with_algorithm(identifier, &parent.execution(), |algorithm| {
-            let (hash, method): (_, &'static dyn VerificationAlgorithm) = match algorithm? {
-                Signature::Ecdsa(hash @ Algorithm::Sha256) => (hash, &ECDSA_P256_SHA256_ASN1),
-                Signature::Ecdsa(hash @ Algorithm::Sha384) => (hash, &ECDSA_P384_SHA384_ASN1),
-                Signature::Ecdsa(hash @ Algorithm::Sha512) => (hash, &ECDSA_P521_SHA512_ASN1),
-                Signature::RsaPkcs1v15(hash @ Algorithm::Sha256) => {
+            // One digest for each curve; AWS-LC has more pairs than these.
+            let (hash, method): (_, &'static dyn VerificationAlgorithm) = match (algorithm?, kind) {
+                (Signature::Ecdsa(hash @ Algorithm::Sha256), Some(Kind::P256)) => {
+                    (hash, &ECDSA_P256_SHA256_ASN1)
+                }
+                (Signature::Ecdsa(hash @ Algorithm::Sha384), Some(Kind::P384)) => {
+                    (hash, &ECDSA_P384_SHA384_ASN1)
+                }
+                (Signature::Ecdsa(hash @ Algorithm::Sha512), Some(Kind::P521)) => {
+                    (hash, &ECDSA_P521_SHA512_ASN1)
+                }
+                (Signature::RsaPkcs1v15(hash @ Algorithm::Sha256), Some(Kind::Rsa)) => {
                     (hash, &RSA_PKCS1_2048_8192_SHA256)
                 }
-                Signature::RsaPkcs1v15(hash @ Algorithm::Sha384) => {
+                (Signature::RsaPkcs1v15(hash @ Algorithm::Sha384), Some(Kind::Rsa)) => {
                     (hash, &RSA_PKCS1_2048_8192_SHA384)
                 }
-                Signature::RsaPkcs1v15(hash @ Algorithm::Sha512) => {
+                (Signature::RsaPkcs1v15(hash @ Algorithm::Sha512), Some(Kind::Rsa)) => {
                     (hash, &RSA_PKCS1_2048_8192_SHA512)
                 }
                 _ => return None,

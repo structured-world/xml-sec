@@ -345,6 +345,34 @@ fn a_key_of_another_kind_or_curve_is_told_apart_from_a_mismatch() {
         matches!(refused, Err(JwsProviderError::Unsupported)),
         "{refused:?}"
     );
+    // The name `Ed25519` leaves no choice of curve.
+    let refused = valid(&example("Ed25519"), Some(ED448_CERTIFICATE), &crypto);
+    assert!(
+        matches!(refused, Err(JwsProviderError::KeyMismatch)),
+        "{refused:?}"
+    );
+}
+
+/// In a CMS message nothing but the provider compares the key with the
+/// algorithm, before the content is read.
+#[test]
+fn the_second_provider_takes_no_key_its_algorithm_does_not_fit() {
+    let provider = AwsLc::default();
+    let memory = ample();
+    let parser = Parser::ber(memory);
+    let message = SignedData::read(&parser, P256_CMS, 0).expect("a SignedData");
+    let parent = parser.read(&[], 0).expect("a reader");
+    for (name, fits) in [("ES256", true), ("ES384", false), ("RS256", false)] {
+        let der = certificate(name);
+        let holder = structured_pkix::Certificate::read(&parser, &der, 0).expect("DER");
+        let key = EffectiveKey::standing(holder.tbs().public_key());
+        let scope = binding::Scope::Content(oid::DATA);
+        let prepared = prepare::resolve(&provider, &message.signers()[0], key, &parent, scope)
+            .expect("no refusal");
+        let ready = matches!(prepared, prepare::Preparation::Ready(_));
+        assert_eq!(ready, fits, "ecdsa-with-SHA256 with the key of {name}");
+    }
+    assert_eq!(provider.verified(), 0);
 }
 
 /// RFC 4055 §3.3: the parameters in the key bound those of its signatures.
@@ -422,7 +450,7 @@ impl Resource for Fault {
     fn is_resource(&self) -> bool {
         match self {
             Self::Resource(_) => true,
-            Self::Algorithm(error) => error.is_resource(),
+            Self::Algorithm(error) | Self::Key(error) => error.is_resource(),
             Self::Pieces | Self::Raw => false,
         }
     }

@@ -140,6 +140,8 @@ enum Key {
     /// The OID of a named curve and the octets of one coordinate.
     Curve(&'static [u8], usize),
     Ed25519,
+    /// Ed25519 or Ed448, as the key says. Only the first is available.
+    Edwards,
 }
 
 /// What an algorithm name stands for in CMS.
@@ -213,7 +215,8 @@ impl Scheme {
             // RFC 9864 §2.2 names the curve; RFC 8037 §3.1 leaves it to the
             // key. CMS pairs Ed25519 with SHA-512 (RFC 8419 §3.1).
             // https://www.rfc-editor.org/rfc/rfc9864#section-2.2
-            "Ed25519" | "EdDSA" => (&ED25519, Algorithm::Sha512, Key::Ed25519),
+            "Ed25519" => (&ED25519, Algorithm::Sha512, Key::Ed25519),
+            "EdDSA" => (&ED25519, Algorithm::Sha512, Key::Edwards),
             _ => return None,
         };
         Some(Self {
@@ -246,11 +249,10 @@ impl Scheme {
                         ec::Curve::Named(named) if named.as_bytes() == curve
                     )
             }
-            // `EdDSA` with this key is Ed448, which is not available.
-            Key::Ed25519 if name == oid::ED448.as_bytes() => {
+            Key::Edwards if name == oid::ED448.as_bytes() => {
                 return Err(stop(JwsProviderError::Unsupported));
             }
-            Key::Ed25519 => name == oid::ED25519.as_bytes(),
+            Key::Ed25519 | Key::Edwards => name == oid::ED25519.as_bytes(),
         };
         if fits {
             Ok(())
