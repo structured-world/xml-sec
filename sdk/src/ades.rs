@@ -353,8 +353,10 @@ pub enum Missing<'r> {
 pub enum Diagnostic {
     /// The signature was refused before its value was checked.
     Refused(OwnedText),
-    /// Its properties, or the values they embed, do not all read. The decision
-    /// rests on the rest.
+    /// A property, a timestamp token or a value either embeds does not read:
+    /// one of these for each, with its cause, and with the position of its
+    /// token among all encapsulated ones where it is one or is in one. The
+    /// decision rests on the rest.
     PropertiesUnread(OwnedText),
     /// A timestamp was rejected because it does not read.
     TimestampRejected {

@@ -625,6 +625,35 @@ fn a_refused_algorithm_is_a_finding_with_its_reason() {
 }
 
 #[test]
+fn each_token_that_does_not_read_has_its_own_diagnostic() {
+    // Base64 of no DER, then of an INTEGER, which is no CMS.
+    let broken = ["AAAA", "AgEF"].map(|token| {
+        format!(
+            "<xades:SignatureTimeStamp><ds:CanonicalizationMethod \
+             Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\
+             <xades:EncapsulatedTimeStamp>{token}\
+             </xades:EncapsulatedTimeStamp></xades:SignatureTimeStamp>"
+        )
+    });
+    let open = "<xades:UnsignedSignatureProperties>";
+    let document = changed(B_LT, open, &format!("{open}{}", broken.concat()));
+    let report = report(&document);
+    let signature = only(&report);
+    assert_eq!(signature.decision(), Decision::Passed);
+    let [
+        Diagnostic::PropertiesUnread(first),
+        Diagnostic::PropertiesUnread(second),
+        // No baseline level has a token that does not read.
+        Diagnostic::Baseline(_),
+    ] = signature.diagnostics()
+    else {
+        panic!("{:?}", signature.diagnostics());
+    };
+    assert!(first.starts_with("token 0: "), "{first:?}");
+    assert!(second.starts_with("token 1: "), "{second:?}");
+}
+
+#[test]
 fn a_time_the_utc_table_does_not_cover_proves_nothing() {
     // The table ends before the fixture's token was made.
     let utc = Utc::new(0, 86_400, Vec::new()).expect("a period");

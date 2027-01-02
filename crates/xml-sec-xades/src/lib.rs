@@ -149,7 +149,8 @@ pub use create::{
 };
 pub use decision::{
     AlgorithmConstraints, ChainDecision, ChainRejection, Conditions, SignatureDecision,
-    TokenDecision, TokenFault, TrustedAnchor, ValidationConstraints, ValidationPolicy, decide,
+    TokenDecision, TokenFault, TrustedAnchor, UnreadPart, ValidationConstraints, ValidationPolicy,
+    decide,
 };
 #[cfg(feature = "produce")]
 pub use draft::{Draft, DraftError};

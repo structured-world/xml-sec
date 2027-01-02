@@ -3,7 +3,8 @@
 //! The document itself is never read as if it lacked one, since what a later
 //! timestamp takes in is the document as it is.
 
-use super::reading::{Doc, DocAccess, Signed, grouped, historical, leave_out, named, unprepared};
+use super::reading::{Doc, DocAccess, Signed, grouped, historical, named, unprepared};
+use super::unread::Unread;
 use crate::Error;
 use crate::basic::ValidationError;
 use crate::fault::is_undecodable;
@@ -66,7 +67,7 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
         document: &Doc<'a, 'v, 's, 'i, W>,
         access: &DocAccess<'_, 'a, 'v, 's, 'i, W>,
         reader: &Reader<'_>,
-        unread: &mut Option<ValidationError>,
+        unread: &mut Unread,
     ) -> Result<Timestamps<'_, 'a, 'v, 's, 'i, W>, ValidationError> {
         let session = document.session();
         let mut found = Timestamps::none(session.execution().memory());
@@ -75,26 +76,28 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
                 let original = admits(session.xades_syntax(), Profile::PreEn);
                 let syntax = reference_syntax(access, bound, original, &mut found.unsupported)?;
                 extended::retain_timestamps(access, bound, syntax, |item| {
-                    let role = item.property().role();
-                    let undecoded = found.decode(document, &item.property(), reader, unread)?;
+                    let property = item.property();
+                    let (node, role) = (property.location().node, property.role());
+                    let undecoded = found.decode(document, &property, reader, unread)?;
                     let stamp = item
                         .into_reading()
                         .map(|stamp| Stamp::Extended { bound, stamp })
                         .map_err(|error| unextended(extended::Error::Timestamp(error)));
-                    found.keep(stamp, role, undecoded, unread)
+                    found.keep(stamp, (node, role), undecoded, unread)
                 })
                 .map_err(|error| stopped(error, unextended))
             }
             Self::Historical(prepared) => {
                 let uninventoried = |error| historical(Ts101903Error::Inventory(error));
                 legacy::retain_timestamps(access, prepared, HashDataUri::Standard, |item| {
-                    let role = item.property().role();
-                    let undecoded = found.decode(document, &item.property(), reader, unread)?;
+                    let property = item.property();
+                    let (node, role) = (property.location().node, property.role());
+                    let undecoded = found.decode(document, &property, reader, unread)?;
                     let stamp = item
                         .into_reading()
                         .map(Stamp::Historical)
                         .map_err(|error| uninventoried(legacy::ValidationError::Input(error)));
-                    found.keep(stamp, role, undecoded, unread)
+                    found.keep(stamp, (node, role), undecoded, unread)
                 })
                 .map_err(|error| stopped(error, uninventoried))
             }
@@ -102,7 +105,7 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
         if let Err(error) = walked {
             // A fault of the groups themselves: which property is whose is
             // not known, so none is read and each is known by its name only.
-            leave_out(unread, error)?;
+            unread.leave_out(self.bound().containers().qualifying(), error)?;
             found.stamps.clear();
             found.entries.clear();
             self.name_stamps(access, &mut found)?;
@@ -251,7 +254,7 @@ impl<'p, 'a, 'v, 's, 'i, W: Work> Timestamps<'p, 'a, 'v, 's, 'i, W> {
         document: &Doc<'a, 'v, 's, 'i, W>,
         property: &Property<'_, NodeIdentity, DocumentIdentity, u64>,
         reader: &Reader<'_>,
-        unread: &mut Option<ValidationError>,
+        unread: &mut Unread,
     ) -> Result<usize, ValidationError> {
         let profile = match document.session().timestamp_token_encoding() {
             TimestampTokenEncoding::Declared => TokenProfile::Etsi,
@@ -260,9 +263,10 @@ impl<'p, 'a, 'v, 's, 'i, W: Work> Timestamps<'p, 'a, 'v, 's, 'i, W> {
         let role = property.role();
         let mut undecoded = 0;
         let add = |location: Location<_, _, _>, _, token| {
+            let node = location.node;
+            let position = self.encapsulated;
             let error = match token {
                 RetainedToken::Encoded(source) => {
-                    let position = self.encapsulated;
                     self.encapsulated += 1;
                     let token = Some(Encapsulated { position, source });
                     let entry = Entry { role, token };
@@ -272,16 +276,15 @@ impl<'p, 'a, 'v, 's, 'i, W: Work> Timestamps<'p, 'a, 'v, 's, 'i, W> {
                 // EN 319 132-1 has none, so in neither is it one to check.
                 RetainedToken::Xml => {
                     undecoded += 1;
-                    let node = location.node;
                     let error = prepare::Error::Timestamp(InputError::Unexpected { node });
-                    return leave_out(unread, unprepared(error));
+                    return unread.leave_out(node, unprepared(error));
                 }
                 RetainedToken::Encoding(error) => TokenPipelineError::Encoding(error),
                 RetainedToken::Decode(error) => TokenPipelineError::Access(AccessError::Xml(error)),
             };
             self.encapsulated += 1;
             undecoded += 1;
-            leave_out(unread, ValidationError::Tokens(Box::new(error)))
+            unread.leave_out_token(node, position, ValidationError::Tokens(Box::new(error)))
         };
         property
             .retain_tokens(document, reader, profile, is_undecodable, add)
@@ -289,19 +292,20 @@ impl<'p, 'a, 'v, 's, 'i, W: Work> Timestamps<'p, 'a, 'v, 's, 'i, W> {
         Ok(undecoded)
     }
 
-    /// Keep `stamp`, a property over `role` with `undecoded` tokens that do not
-    /// decode. One that does not read counts once, whatever its tokens.
+    /// Keep `stamp`, the property `node` over `role` with `undecoded` tokens
+    /// that do not decode. One that does not read counts once, whatever its
+    /// tokens.
     fn keep(
         &mut self,
         stamp: Result<Stamp<'p, Doc<'a, 'v, 's, 'i, W>>, ValidationError>,
-        role: Role,
+        (node, role): (NodeIdentity, Role),
         undecoded: usize,
-        unread: &mut Option<ValidationError>,
+        unread: &mut Unread,
     ) -> Result<(), ValidationError> {
         let (stamp, lost) = match stamp {
             Ok(stamp) => (Some(stamp), undecoded),
             Err(error) => {
-                leave_out(unread, error)?;
+                unread.leave_out(node, error)?;
                 (None, 1)
             }
         };
@@ -352,7 +356,7 @@ impl<'p, 'a, 'v, 's, 'i, W: Work> Timestamps<'p, 'a, 'v, 's, 'i, W> {
         &'t self,
         operation: &Reader<'t>,
         memory: &Memory,
-        unread: &mut Option<ValidationError>,
+        unread: &mut Unread,
     ) -> Result<Tokens<'t>, ValidationError> {
         let mut found = Tokens::none(memory);
         for entry in &self.entries {
@@ -366,13 +370,13 @@ impl<'p, 'a, 'v, 's, 'i, W: Work> Timestamps<'p, 'a, 'v, 's, 'i, W> {
                 Ok(reading) => reading,
                 Err(error) => {
                     // Only what the token itself says wrong is left out.
-                    let is_local = matches!(&error, TokenPipelineError::Token { cause, .. }
-                        if !cause.is_terminal());
-                    let error = unparsed(error);
-                    if !is_local {
-                        return Err(error);
-                    }
-                    leave_out(unread, error)?;
+                    let node = match &error {
+                        TokenPipelineError::Token { location, cause } if !cause.is_terminal() => {
+                            location.node
+                        }
+                        _ => return Err(unparsed(error)),
+                    };
+                    unread.leave_out_token(node, *position, unparsed(error))?;
                     if is_judged {
                         found.unread.try_push(role).map_err(Error::from)?;
                     }
@@ -470,42 +474,44 @@ impl<'t> Tokens<'t> {
         reading: &Reading<'t>,
         position: usize,
         operation: &Reader<'t>,
-        unread: &mut Option<ValidationError>,
+        unread: &mut Unread,
     ) -> Result<(), ValidationError> {
-        let mut refused = None;
-        reading
-            .entry()
-            .inspect_material_in(operation, position, |location, origin, choice| {
-                let node = location.node;
-                let cause = match choice {
-                    CarriedChoice::Crl(list) => return self.lists.try_push((node, list)),
-                    CarriedChoice::Ocsp {
-                        basic: Ok(Some(basic)),
-                        ..
-                    } => return self.responses.try_push((node, basic)),
-                    CarriedChoice::Ocsp {
-                        basic: Ok(None), ..
-                    }
-                    | CarriedChoice::Other(_) => {
+        let mut stopped = None;
+        let walked =
+            reading
+                .entry()
+                .inspect_material_in(operation, position, |location, origin, choice| {
+                    if stopped.is_some() {
                         return Ok(());
                     }
-                    CarriedChoice::Ocsp {
-                        basic: Err(cause), ..
-                    } => CarriedCause::Pkix(cause),
-                    CarriedChoice::Unreadable(cause) => cause,
-                };
-                refused.get_or_insert(CarriedError {
-                    location,
-                    origin,
-                    cause,
+                    let node = location.node;
+                    let cause = match choice {
+                        CarriedChoice::Crl(list) => return self.lists.try_push((node, list)),
+                        CarriedChoice::Ocsp {
+                            basic: Ok(Some(basic)),
+                            ..
+                        } => return self.responses.try_push((node, basic)),
+                        CarriedChoice::Ocsp {
+                            basic: Ok(None), ..
+                        }
+                        | CarriedChoice::Other(_) => {
+                            return Ok(());
+                        }
+                        CarriedChoice::Ocsp {
+                            basic: Err(cause), ..
+                        } => CarriedCause::Pkix(cause),
+                        CarriedChoice::Unreadable(cause) => cause,
+                    };
+                    let error = carried(CarriedError {
+                        location,
+                        origin,
+                        cause,
+                    });
+                    stopped = unread.leave_out_token(node, position, error).err();
+                    Ok(())
                 });
-                Ok(())
-            })
-            .map_err(carried)?;
-        match refused {
-            Some(error) => leave_out(unread, carried(error)),
-            None => Ok(()),
-        }
+        // What stopped it comes before anything the rest of the walk met.
+        stopped.map_or_else(|| walked.map_err(carried), Err)
     }
 }
 

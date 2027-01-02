@@ -32,7 +32,7 @@ use xml_sec::xmldsig::{
 use xml_sec::xmldsig::{DsaSigningKey, RsaSigningKey, SignContext, SigningKey};
 use xml_sec_xades::{
     AlgorithmConstraints, ChainDecision, ChainRejection, Conditions, ConfiguredResponder,
-    SignatureDecision, TimestampRole, TokenDecision, TokenIntegrity, TrustedAnchor,
+    SignatureDecision, TimestampRole, TokenDecision, TokenIntegrity, TrustedAnchor, UnreadPart,
     ValidationConstraints, ValidationError, ValidationPolicy, decide,
 };
 
@@ -1951,6 +1951,86 @@ fn a_status_in_a_token_after_an_unreadable_one_is_used() {
 }
 
 #[test]
+fn every_part_that_does_not_read_has_its_place_and_cause() {
+    // An embedded value, two tokens of one role and two of the values a third
+    // token carries do not read, each in its own way. No one hides another, the
+    // positions are those in the document, and the CRLs that the third token
+    // carries beside its broken values still give the status of the signer.
+    use structured_xades::material::PipelineError;
+    use structured_xades::timestamp::{CarriedCause, TokenPipelineError};
+    let lists = embedded(B_LT, "EncapsulatedCRLValue");
+    // In the order DER gives them: an empty list, one of an INTEGER, the CRLs.
+    let mut choices: Vec<&[u8]> = vec![&[0x30, 0], &[0x30, 3, 2, 1, 5]];
+    choices.extend(slices(&lists));
+    let carried = with_token_revocations(B_T, &choices);
+    // Base64 of no DER, then of an INTEGER, which is no CMS.
+    let broken = ["AAAA", "AgEF"].map(|token| {
+        format!(
+            "<xades:SignatureTimeStamp><ds:CanonicalizationMethod \
+             Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\
+             <xades:EncapsulatedTimeStamp>{token}\
+             </xades:EncapsulatedTimeStamp></xades:SignatureTimeStamp>"
+        )
+    });
+    let values = "<xades:CertificateValues><xades:EncapsulatedX509Certificate>AgEF\
+         </xades:EncapsulatedX509Certificate></xades:CertificateValues>";
+    let open = "<xades:UnsignedSignatureProperties>";
+    let xml = carried.replacen(open, &format!("{open}{values}{}", broken.concat()), 1);
+    assert_ne!(xml, carried);
+    let anchors = [recognized(ROOT)];
+    Case::new(&xml, &anchors)
+        .run(|found| {
+            let parts = found.unread_parts();
+            let tokens: Vec<_> = parts.iter().map(UnreadPart::token).collect();
+            assert_eq!(tokens, [None, Some(0), Some(1), Some(2), Some(2)]);
+            let [value, first, second, third, fourth] = parts else {
+                unreachable!("five parts")
+            };
+            assert!(matches!(
+                value.cause(),
+                ValidationError::Material(error) if matches!(**error, PipelineError::Parse(_))
+            ));
+            let refusal = |part: &UnreadPart| match part.cause() {
+                ValidationError::Tokens(error) => match &**error {
+                    TokenPipelineError::Token { location, cause } => {
+                        assert_eq!(location.node, part.node());
+                        format!("{cause:?}")
+                    }
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            };
+            assert_ne!(refusal(first), refusal(second));
+            for (part, choice) in [(third, 0), (fourth, 1)] {
+                let ValidationError::Carried(error) = part.cause() else {
+                    panic!("{:?}", part.cause());
+                };
+                assert_eq!((error.origin.token, error.origin.choice), (2, choice));
+                assert_eq!(error.location.node, part.node());
+                assert!(matches!(error.cause, CarriedCause::Pkix(_)));
+            }
+            // The two carried values are in one token; the rest are apart.
+            assert_eq!(third.node(), fourth.node());
+            let nodes = [value, first, second, third].map(UnreadPart::node);
+            for (index, node) in nodes.iter().enumerate() {
+                assert!(!nodes[..index].contains(node));
+            }
+            let first_cause = found.unread().expect("the first cause");
+            assert!(std::ptr::eq(first_cause, value.cause()));
+            assert_eq!(found.unread_timestamps(), [TimestampRole::Signature; 2]);
+            let intact: Vec<_> = found
+                .tokens()
+                .iter()
+                .map(TokenDecision::integrity)
+                .collect();
+            assert_eq!(intact, [TokenIntegrity::Intact]);
+            let status = found.signer_status();
+            assert!(matches!(status, Some(Status::NotRevoked { .. })));
+        })
+        .expect("the decision completes");
+}
+
+#[test]
 fn text_among_the_unsigned_properties_is_no_failure_of_the_signature() {
     // Nothing signs the unsigned properties, so anyone can add to them. The
     // embedded values are still evidence; of the timestamps, whose order and
@@ -1969,6 +2049,53 @@ fn text_among_the_unsigned_properties_is_no_failure_of_the_signature() {
     };
     assert_eq!(found(B_LT), (Decision::Passed, 1, 0, false));
     assert_eq!(found(&xml), (Decision::Passed, 0, 1, true));
+}
+
+#[test]
+fn text_in_a_container_of_values_leaves_the_values() {
+    // The certificates and status of the timestamp authority are in
+    // `TimeStampValidationData`. Nothing signs it, so text put before them
+    // must not hide them; each piece of text is a part at its own node.
+    use structured_xades::prepare::Error as Prepare;
+    use structured_xades::properties::Error as Property;
+    use structured_xades::xml::ChildError;
+    let anchors = [recognized(ROOT)];
+    let name = "TimeStampValidationData";
+    let start = B_LT.find(name).expect("the container");
+    let start = start + B_LT[start..].find('>').expect("its tag") + 1;
+    let end = B_LT.rfind(name).expect("its end");
+    let end = B_LT[..end].rfind("</").expect("its end tag");
+    let xml = [
+        &B_LT[..start],
+        "one",
+        &B_LT[start..end],
+        "two",
+        &B_LT[end..],
+    ]
+    .concat();
+    let found = |xml: &str| {
+        Case::new(xml, &anchors)
+            .run(|found| {
+                for part in found.unread_parts() {
+                    let ValidationError::Prepare(error) = part.cause() else {
+                        panic!("{:?}", part.cause());
+                    };
+                    let Prepare::Property(Property::Child(ChildError::Text { node })) = **error
+                    else {
+                        panic!("{error:?}");
+                    };
+                    assert_eq!((part.node(), part.token()), (node, None));
+                }
+                let mut nodes: Vec<_> = found.unread_parts().iter().map(UnreadPart::node).collect();
+                nodes.dedup();
+                let tokens: Vec<_> = found.tokens().iter().map(TokenDecision::current).collect();
+                (found.decision(), tokens, nodes.len())
+            })
+            .expect("the decision completes")
+    };
+    let passed = vec![Some(Decision::Passed)];
+    assert_eq!(found(B_LT), (Decision::Passed, passed.clone(), 0));
+    assert_eq!(found(&xml), (Decision::Passed, passed, 2));
 }
 
 #[test]
@@ -2223,6 +2350,64 @@ fn an_account_too_small_is_an_error_not_an_unread_token() {
         }
     }
     assert_ne!(stopped, 0);
+}
+
+#[test]
+fn an_account_spent_within_a_series_of_unread_parts_is_the_error() {
+    // Embedded values, tokens and values of a token, eight of each, do not
+    // read. Where the account ends among or after them, its refusal is the
+    // answer: never a shorter list of parts, nor the cause of one of them.
+    const SERIES: usize = 8;
+    let lists = embedded(B_LT, "EncapsulatedCRLValue");
+    let mut choices: Vec<&[u8]> = vec![&[0x30, 3, 2, 1, 5]; SERIES];
+    choices.extend(slices(&lists));
+    let carried = with_token_revocations(B_T, &choices);
+    let value = "<xades:EncapsulatedX509Certificate>AgEF</xades:EncapsulatedX509Certificate>";
+    let token = "<xades:SignatureTimeStamp><ds:CanonicalizationMethod \
+         Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\
+         <xades:EncapsulatedTimeStamp>AgEF</xades:EncapsulatedTimeStamp>\
+         </xades:SignatureTimeStamp>";
+    let open = "<xades:UnsignedSignatureProperties>";
+    let series = format!(
+        "{open}<xades:CertificateValues>{}</xades:CertificateValues>{}",
+        value.repeat(SERIES),
+        token.repeat(SERIES)
+    );
+    let xml = carried.replacen(open, &series, 1);
+    let anchors = [recognized(ROOT)];
+    let parts = |budget| {
+        Case {
+            budget,
+            ..Case::new(&xml, &anchors)
+        }
+        .attempt(|found| found.unread_parts().len())
+    };
+    for (budget, refusal) in [
+        (
+            (|limit| (limit, AMPLE.1)) as fn(usize) -> (usize, usize),
+            MemoryError::LimitExceeded,
+        ),
+        (|limit| (AMPLE.0, limit), MemoryError::WorkExceeded),
+    ] {
+        let mut enough = 1;
+        while !matches!(parts(budget(enough)), Ok(Ok(_))) {
+            enough *= 2;
+        }
+        let steps = 96;
+        let mut stopped = 0;
+        for step in 0..=steps {
+            let limit = enough * step / steps;
+            match parts(budget(limit)) {
+                Err(error) => assert_eq!(account_refusal(&error), Some(refusal), "{limit}"),
+                Ok(Err(error)) => {
+                    stopped += 1;
+                    assert_eq!(error.account_refusal(), Some(refusal), "{limit}: {error:?}");
+                }
+                Ok(Ok(found)) => assert_eq!(found, 3 * SERIES, "{limit}"),
+            }
+        }
+        assert_ne!(stopped, 0, "{refusal:?}");
+    }
 }
 
 #[test]

@@ -8,6 +8,7 @@
 //! references honoured and its timestamps read.
 
 use super::signer::Identified;
+use super::unread::Unread;
 use crate::basic::ValidationError;
 use crate::fault::{is_reference_unusable, is_unreadable};
 use crate::ts101903::{Ts101903Error, admits, ts101903_signature};
@@ -26,7 +27,7 @@ use structured_xades::container::{self, ContainerError, Syntax};
 use structured_xades::counter::Binding;
 use structured_xades::extended;
 use structured_xades::legacy::{self, CertificateMatch, Profile, SignerCertificate, SignerError};
-use structured_xades::material::{self, Material, Value};
+use structured_xades::material::{self, Entry, Material, Value};
 use structured_xades::prepare;
 use structured_xades::properties::{self, ClaimedTimeBinding, ClaimedTimeError, DataObjectRole};
 use structured_xades::timestamp::XADES_141;
@@ -107,8 +108,18 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
             Err(ValidationError::Prepare(error))
                 if matches!(*error, prepare::Error::Property(_)) && admitted(Profile::PreEn) =>
             {
+                // Out of its box, since another cause can take the place of
+                // this one: no more than one is allocated at a time. The block
+                // ends the box, which otherwise stays, empty, for the whole arm.
+                let error = {
+                    let boxed = error;
+                    *boxed
+                };
                 match Self::historical(access, signature, Profile::PreEn) {
-                    Err(other) if is_unreadable(&other) => Err(ValidationError::Prepare(error)),
+                    Err(other) if is_unreadable(&other) => {
+                        drop(other);
+                        Err(unprepared(error))
+                    }
                     read => read,
                 }
             }
@@ -152,7 +163,7 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
             .map_err(|error| historical(Ts101903Error::Properties(error)))
     }
 
-    fn bound(&self) -> &Selected<Doc<'a, 'v, 's, 'i, W>> {
+    pub(super) fn bound(&self) -> &Selected<Doc<'a, 'v, 's, 'i, W>> {
         match self {
             Self::Current { bound, .. } => bound,
             Self::Historical(prepared) => prepared.binding(),
@@ -290,30 +301,26 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
         Ok(elements)
     }
 
-    /// The certificates and revocation data the signature's own unsigned
-    /// properties embed, decoded and not yet parsed. A property or value that
-    /// does not read is left out; the first such cause comes beside the rest.
+    /// Add to `sources` the certificates and revocation data the signature's
+    /// own unsigned properties embed, decoded and not yet parsed, and to
+    /// `unread` each property or value that does not read.
     pub(super) fn embedded(
         &self,
         document: &Doc<'a, 'v, 's, 'i, W>,
         access: &DocAccess<'_, 'a, 'v, 's, 'i, W>,
         reader: &Reader<'_>,
-        memory: &Memory,
-    ) -> Result<(Sources<'a, 'v, 's, 'i, W>, Option<ValidationError>), ValidationError> {
-        let mut found = Embedded {
-            sources: memory.vector().into_owned(),
-            unread: None,
-        };
+        sources: &mut Sources<'a, 'v, 's, 'i, W>,
+        unread: &mut Unread,
+    ) -> Result<(), ValidationError> {
+        let mut found = Embedded { sources, unread };
         let layout = self.bound().containers();
         let Some(unsigned) = layout.unsigned() else {
-            return Ok((found.sources, None));
+            return Ok(());
         };
         let namespace = layout.syntax().namespace();
         let local = "UnsignedSignatureProperties";
         let group = grouped(access, unsigned, Name { namespace, local })?;
-        if let Some(node) = group.text {
-            found.leave_out(child(ChildError::Text { node }))?;
-        }
+        found.leave_out_text(&group)?;
         for node in group.properties {
             let mut values = false;
             for local in VALUES {
@@ -324,7 +331,7 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
                     Self::Current { .. } => material::read(access, node),
                     Self::Historical(prepared) => prepared.values(access, node),
                 };
-                found.add(document, catalogue, reader)?;
+                found.add(document, node, catalogue, reader)?;
                 continue;
             }
             let mut container = false;
@@ -333,47 +340,46 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
                 container = container || named(access, node, Name { namespace, local })?;
             }
             if container {
-                for values in access.children(node) {
-                    match values {
-                        Ok(values) => {
-                            found.add(document, material::read(access, values), reader)?;
-                        }
-                        Err(error) => found.leave_out(child(error))?,
-                    }
+                let mut group = Group::empty(access);
+                group.add_children(access, node)?;
+                found.leave_out_text(&group)?;
+                for values in group.properties {
+                    let catalogue = material::read(access, values);
+                    found.add(document, values, catalogue, reader)?;
                 }
             }
         }
-        Ok((found.sources, found.unread))
+        Ok(())
     }
 }
 
-/// The properties in the groups of one name.
+/// The properties in the groups of one name, or in one container of them.
 pub(super) struct Group {
     pub(super) properties: OwnedVec<NodeIdentity>,
-    /// The first character data between them, which a group does not have.
-    text: Option<NodeIdentity>,
+    /// The character data between them, which a group does not have.
+    texts: OwnedVec<NodeIdentity>,
 }
 
-/// The properties in the children of `parent` named `group`.
-pub(super) fn grouped<W: Work>(
-    access: &DocAccess<'_, '_, '_, '_, '_, W>,
-    parent: NodeIdentity,
-    group: Name<'_>,
-) -> Result<Group, ValidationError> {
-    let mut found = Group {
-        properties: access.execution().memory().vector().into_owned(),
-        text: None,
-    };
-    let accessed = |cause| unprepared(prepare::Error::Access(cause));
-    let mut next = access.first_child(parent).map_err(accessed)?;
-    while let Some(candidate) = next {
-        next = access.next_sibling(parent, candidate).map_err(accessed)?;
-        if !named(access, candidate, group)? {
-            continue;
+impl Group {
+    fn empty<W: Work>(access: &DocAccess<'_, '_, '_, '_, '_, W>) -> Self {
+        let memory = access.execution().memory();
+        Self {
+            properties: memory.vector().into_owned(),
+            texts: memory.vector().into_owned(),
         }
-        let mut child = access.first_child(candidate).map_err(accessed)?;
+    }
+
+    /// Add the children of `parent`. Text among them hides none: nothing signs
+    /// an unsigned property, so anyone can put it there.
+    fn add_children<W: Work>(
+        &mut self,
+        access: &DocAccess<'_, '_, '_, '_, '_, W>,
+        parent: NodeIdentity,
+    ) -> Result<(), ValidationError> {
+        let accessed = |cause| unprepared(prepare::Error::Access(cause));
+        let mut child = access.first_child(parent).map_err(accessed)?;
         while let Some(node) = child {
-            child = access.next_sibling(candidate, node).map_err(accessed)?;
+            child = access.next_sibling(parent, node).map_err(accessed)?;
             let is_element = access.inspect(node, |node| match node {
                 Node::Element(_) => Some(true),
                 // XML 1.0 (Fifth Edition) §2.3, production S.
@@ -383,12 +389,28 @@ pub(super) fn grouped<W: Work>(
                 Node::Text(_) | Node::Other => None,
             });
             match is_element.map_err(accessed)? {
-                Some(true) => found.properties.try_push(node).map_err(Error::from)?,
-                Some(false) => {
-                    found.text.get_or_insert(node);
-                }
+                Some(true) => self.properties.try_push(node).map_err(Error::from)?,
+                Some(false) => self.texts.try_push(node).map_err(Error::from)?,
                 None => {}
             }
+        }
+        Ok(())
+    }
+}
+
+/// The properties in the children of `parent` named `group`.
+pub(super) fn grouped<W: Work>(
+    access: &DocAccess<'_, '_, '_, '_, '_, W>,
+    parent: NodeIdentity,
+    group: Name<'_>,
+) -> Result<Group, ValidationError> {
+    let mut found = Group::empty(access);
+    let accessed = |cause| unprepared(prepare::Error::Access(cause));
+    let mut next = access.first_child(parent).map_err(accessed)?;
+    while let Some(candidate) = next {
+        next = access.next_sibling(parent, candidate).map_err(accessed)?;
+        if named(access, candidate, group)? {
+            found.add_children(access, candidate)?;
         }
     }
     Ok(found)
@@ -407,15 +429,25 @@ const CONTAINERS: [&str; 2] = ["TimeStampValidationData", "AnyValidationData"];
 
 pub(super) type Sources<'a, 'v, 's, 'i, W> = OwnedVec<Material<Doc<'a, 'v, 's, 'i, W>>>;
 
-struct Embedded<'a, 'v, 's, 'i, W: Work> {
-    sources: Sources<'a, 'v, 's, 'i, W>,
-    unread: Option<ValidationError>,
+struct Embedded<'f, 'a, 'v, 's, 'i, W: Work> {
+    sources: &'f mut Sources<'a, 'v, 's, 'i, W>,
+    unread: &'f mut Unread,
 }
 
-impl<'a, 'v, 's, 'i, W: Work> Embedded<'a, 'v, 's, 'i, W> {
+impl<'a, 'v, 's, 'i, W: Work> Embedded<'_, 'a, 'v, 's, 'i, W> {
+    fn leave_out_text(&mut self, group: &Group) -> Result<(), ValidationError> {
+        for &node in &group.texts {
+            let error = child(ChildError::Text { node });
+            self.unread.leave_out(node, error)?;
+        }
+        Ok(())
+    }
+
+    /// Add what `catalogue`, the values of the property `parent`, has.
     fn add(
         &mut self,
         document: &Doc<'a, 'v, 's, 'i, W>,
+        parent: NodeIdentity,
         catalogue: Result<
             extended::ValuesFor<Doc<'a, 'v, 's, 'i, W>>,
             properties::Error<Error, NodeIdentity>,
@@ -425,42 +457,32 @@ impl<'a, 'v, 's, 'i, W: Work> Embedded<'a, 'v, 's, 'i, W> {
         let failed = |error| ValidationError::Material(Box::new(error));
         let catalogue = match catalogue {
             Ok(catalogue) => catalogue,
-            Err(error) => return self.leave_out(failed(material::PipelineError::Property(error))),
+            Err(error) => {
+                let error = failed(material::PipelineError::Property(error));
+                return self.unread.leave_out(parent, error);
+            }
         };
-        for index in 0..catalogue.entries().len() {
+        for (index, entry) in catalogue.entries().iter().enumerate() {
+            // The others are neither an X.509 certificate, a CRL nor an OCSP
+            // response.
+            let Entry::Encapsulated { node, .. } = *entry else {
+                continue;
+            };
             match material::retain_entry(document, &catalogue, index, reader) {
                 Ok(Some(source)) => self.sources.try_push(source).map_err(Error::from)?,
-                // Neither an X.509 certificate, a CRL nor an OCSP response.
                 Ok(None) => {}
                 Err(cause) => {
                     let location = structured_xades::binary::Location {
                         snapshot: catalogue.snapshot(),
-                        node: catalogue.parent(),
+                        node,
                     };
                     let error = material::PipelineError::Retain { location, cause };
-                    self.leave_out(failed(error))?;
+                    self.unread.leave_out(node, failed(error))?;
                 }
             }
         }
         Ok(())
     }
-
-    fn leave_out(&mut self, error: ValidationError) -> Result<(), ValidationError> {
-        leave_out(&mut self.unread, error)
-    }
-}
-
-/// Keep the first cause that says a part of the document does not read; any
-/// other stops the operation.
-pub(super) fn leave_out(
-    unread: &mut Option<ValidationError>,
-    error: ValidationError,
-) -> Result<(), ValidationError> {
-    if !is_unreadable(&error) {
-        return Err(error);
-    }
-    unread.get_or_insert(error);
-    Ok(())
 }
 
 /// The embedded certificates and revocation data, each with its element.
@@ -477,7 +499,7 @@ impl<'d> Values<'d> {
         sources: &'d [material::Source<NodeIdentity, DocumentIdentity, u64>],
         reader: &Reader<'d>,
         memory: &Memory,
-        unread: &mut Option<ValidationError>,
+        unread: &mut Unread,
     ) -> Result<Self, ValidationError> {
         let failed =
             |cause| ValidationError::Material(Box::new(material::PipelineError::Parse(cause)));
@@ -487,7 +509,7 @@ impl<'d> Values<'d> {
             let Located { location, value } = match source.read_in(reader) {
                 Ok(value) => value,
                 Err(cause) => {
-                    leave_out(unread, failed(cause))?;
+                    unread.leave_out(cause.location.node, failed(cause))?;
                     continue;
                 }
             };
@@ -500,7 +522,7 @@ impl<'d> Values<'d> {
                     Ok(None) => Ok(()),
                     Err(cause) => {
                         let value = material::Cause::Pki(cause);
-                        leave_out(unread, failed(Located { location, value }))?;
+                        unread.leave_out(node, failed(Located { location, value }))?;
                         Ok(())
                     }
                 },

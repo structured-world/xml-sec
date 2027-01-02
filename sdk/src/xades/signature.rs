@@ -210,10 +210,13 @@ fn diagnostics(
     memory: &Memory,
 ) -> Result<OwnedVec<Diagnostic>, MemoryError> {
     let mut diagnostics = memory.vector();
-    if let Some(unread) = found.unread() {
-        diagnostics.try_push(Diagnostic::PropertiesUnread(Diagnostic::text(
-            unread, memory,
-        )?))?;
+    for part in found.unread_parts() {
+        let cause = part.cause();
+        let text = match part.token() {
+            Some(token) => Diagnostic::text(format_args!("token {token}: {cause}"), memory)?,
+            None => Diagnostic::text(cause, memory)?,
+        };
+        diagnostics.try_push(Diagnostic::PropertiesUnread(text))?;
     }
     for fault in found.token_faults() {
         diagnostics.try_push(Diagnostic::TimestampRejected {
