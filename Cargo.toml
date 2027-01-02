@@ -16,7 +16,6 @@ include = [
     "/LICENSE",
     "/LICENSE-THIRD-PARTY",
     "/README.md",
-    "/assets/usdt-qr.svg",
     "/docs/**",
     # `src/xslt` belongs to xml-sec-xslt and is not compiled here. It stays in
     # this list because release-plz looks for a package's changes among its
