@@ -2157,6 +2157,7 @@ pub enum CertificateSignatureAlgorithms {
 #[cfg(feature = "xmldsig")]
 impl KeyTrustPolicy {
     /// Whether an OCSP response may name its responder by key.
+    #[cfg(feature = "cms")]
     pub(crate) fn check_ocsp_responder_by_key(&self) -> Result<(), PolicyViolation> {
         match self.ocsp_responder_by_key {
             OcspResponderByKey::Accepted => Ok(()),

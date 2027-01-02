@@ -814,7 +814,7 @@ fn profiles_state_the_hashes_of_ocsp_identification() {
 #[test]
 fn layers_only_narrow_the_hashes_of_ocsp_identification() {
     use xml_sec::policy::Denials;
-    use xml_sec::xmldsig::DigestAlgorithm::{Md5, Sha1, Sha256, Sha384};
+    use xml_sec::xmldsig::DigestAlgorithm::{Sha1, Sha256, Sha384, Sha512};
     let listed = |compiler: PolicyCompiler<'_>| {
         let compiled = compiler.compile(&context()).unwrap();
         let verification = compiled.verification().unwrap();
@@ -846,7 +846,7 @@ fn layers_only_narrow_the_hashes_of_ocsp_identification() {
     assert_eq!(ocsp, Some(BTreeSet::new()));
     // A denial is for every operation that would use the digest.
     let denials = Denials {
-        digest_algorithms: [Sha1, Md5].into(),
+        digest_algorithms: [Sha1, Sha512].into(),
         ..Denials::default()
     };
     let (ocsp, signed) = listed(
@@ -855,7 +855,8 @@ fn layers_only_narrow_the_hashes_of_ocsp_identification() {
             .unwrap(),
     );
     for list in [ocsp.unwrap(), signed.unwrap()] {
-        assert!(!list.contains(&Sha1) && list.contains(&Sha384));
+        assert!(!list.contains(&Sha1) && !list.contains(&Sha512));
+        assert!(list.contains(&Sha384));
     }
 }
 
@@ -865,7 +866,7 @@ fn layers_only_withdraw_a_responder_named_by_key() {
         Denials,
         OcspResponderByKey::{self, Accepted, Refused},
     };
-    use xml_sec::xmldsig::DigestAlgorithm::{self, Md5, Sha1};
+    use xml_sec::xmldsig::DigestAlgorithm::{self, Sha1, Sha512};
     let found = |compiler: PolicyCompiler<'_>| {
         let compiled = compiler.compile(&context()).unwrap();
         let trust = &compiled.verification().unwrap().key_trust;
@@ -899,7 +900,7 @@ fn layers_only_withdraw_a_responder_named_by_key() {
         found(compiler(conformant).deny(&denials).unwrap())
     };
     assert_eq!(denied(Sha1), (Refused, false));
-    assert_eq!(denied(Md5), (Accepted, true));
+    assert_eq!(denied(Sha512), (Accepted, true));
 }
 
 #[test]
