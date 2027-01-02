@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0](https://github.com/structured-world/xml-sec/compare/xml-sec-xslt-v0.12.0...xml-sec-xslt-v0.13.0) - 2027-01-02
+
+### Added
+
+- *(sdk)* [**breaking**] validate signed documents with one call ([#651](https://github.com/structured-world/xml-sec/pull/651))
+  - the public API of `xml-sec` and `xml-sec-xades` takes and returns the types of `structured-*` 0.37; an application that names those crates directly moves to the same version.
+- *(xslt)* use the engine crate in the core ([#646](https://github.com/structured-world/xml-sec/pull/646))
+- *(policy)* [**breaking**] separate OCSP hash permissions ([#657](https://github.com/structured-world/xml-sec/pull/657))
+  - KeyTrustPolicy now controls OCSP identification through ocsp_cert_id_digests and ocsp_responder_by_key instead of verification digest_algorithms. Strict profiles accept responders named by key. Use the new fields or explicit digest denials to restrict OCSP identification.
+- *(xades)* [**breaking**] judge newer methods and tokens beside broken ones ([#653](https://github.com/structured-world/xml-sec/pull/653))
+  - SelectedSignatureMethod has the new field has_context, since one URI names Ed448 with and without a context.
+
+### Fixed
+
+- *(xades)* report every unread part ([#655](https://github.com/structured-world/xml-sec/pull/655))
+
 ## [0.12.0](https://github.com/structured-world/xml-sec/compare/xml-sec-xslt-v0.1.1...xml-sec-xslt-v0.12.0) - 2026-12-30
 
 ### Added
