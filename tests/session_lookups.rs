@@ -125,6 +125,52 @@ fn bare_names_follow_the_operation_fragment_rules() {
     });
 }
 
+#[cfg(feature = "cms")]
+#[test]
+fn a_hash_admitted_for_ocsp_identification_protects_no_data() {
+    // SHA-1 may name a responder by its key (RFC 6960 §4.2.1). The same policy
+    // still refuses it for references and for the imprint of a timestamp, and
+    // the other way round.
+    use structured_asn1::digest::Digest;
+    use xml_sec::xmldsig::cms::CmsProviderError;
+    let sha1 = DigestAlgorithm::Sha1;
+    with_session(|session, work| {
+        assert!(Digest::start(&session.ocsp_identification_digest(), &sha1, work).is_ok());
+        assert!(matches!(
+            session.begin_digest(sha1, work),
+            Err(DsigError::Policy(PolicyViolation::Algorithm { .. }))
+        ));
+        assert!(matches!(
+            Digest::start(&session.cms_provider(), &sha1, work),
+            Err(CmsProviderError::Policy(PolicyViolation::Algorithm { .. }))
+        ));
+        // What the execution cannot hold is its refusal, not the policy's.
+        let empty = Memory::new(Arc::new(MemoryAccount::new(0, 1 << 20)));
+        assert!(matches!(
+            Digest::start(&session.ocsp_identification_digest(), &sha1, &empty),
+            Err(CmsProviderError::Digest(DsigError::Provider(
+                ProviderError::Resource(MemoryError::LimitExceeded)
+            )))
+        ));
+    });
+    let reversed = |policy: &mut VerificationPolicy| {
+        policy.digest_algorithms = Some([sha1, DigestAlgorithm::Sha256].into());
+        policy.key_trust.ocsp_identification_digests = Some([DigestAlgorithm::Sha256].into());
+    };
+    with_session_in(reversed, |session, work| {
+        assert!(Digest::start(&session.cms_provider(), &sha1, work).is_ok());
+        let ocsp = session.ocsp_identification_digest();
+        assert!(Digest::start(&ocsp, &DigestAlgorithm::Sha256, work).is_ok());
+        assert!(matches!(
+            Digest::start(&ocsp, &sha1, work),
+            Err(CmsProviderError::Policy(PolicyViolation::Algorithm {
+                operation: "OCSP identification",
+                ..
+            }))
+        ));
+    });
+}
+
 #[test]
 fn certificate_processing_limits_come_from_the_policy() {
     // Extension formats re-checking certificates get no separate limit

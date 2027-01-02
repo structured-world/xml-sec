@@ -575,6 +575,9 @@ fn key_trust(p: &mut KeyTrustPolicy, v: &Value) -> Result<(), Error> {
                     )?))
                 };
             }
+            "ocsp_identification_digests" => {
+                p.ocsp_identification_digests = optional(value, key, digest)?;
+            }
             "allowed_extended_key_usages" => {
                 p.allowed_extended_key_usages = selected(value, key, purpose)?;
             }
@@ -1264,6 +1267,7 @@ fn trust_snapshot(p: &KeyTrustPolicy) -> Result<Value, Error> {
         allowed_legacy_signature_algorithms: _,
         parameterized_rsa_pss: _,
         certificate_signature_algorithms: _,
+        ocsp_identification_digests: _,
         rsa_keys: _,
         dsa_keys: _,
         allowed_extended_key_usages: _,
@@ -1316,6 +1320,10 @@ fn trust_snapshot(p: &KeyTrustPolicy) -> Result<Value, Error> {
                     sorted(values, |v| v)
                 }
             },
+        ),
+        (
+            "ocsp_identification_digests".into(),
+            optional_value(p.ocsp_identification_digests.as_ref(), |v| text(v.uri())),
         ),
         ("rsa_keys".into(), rsa_snapshot(p.rsa_keys)),
         ("dsa_keys".into(), dsa_snapshot(p.dsa_keys)),
@@ -1688,6 +1696,9 @@ fn default_admits(field: &str, value: &Value) -> bool {
                     | DigestAlgorithm::Sha512
             )
         ),
+        "ocsp_identification_digests" => uri
+            .and_then(DigestAlgorithm::from_uri)
+            .is_some_and(|a| !a.requires_explicit_permission()),
         "digest_algorithms" => uri.and_then(DigestAlgorithm::from_uri).is_some_and(|a| {
             if field.starts_with("signing.") {
                 a.signing_allowed()

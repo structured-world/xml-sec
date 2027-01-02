@@ -442,7 +442,6 @@ impl<'v, 's, 'i, W: Work> Scope<'_, '_, 'v, 's, 'i, '_, W> {
             status_sources(view, &carried, &external, false, memory)?;
         let closed = status::with_statuses(
             session,
-            &session.cms_provider(),
             &authorities,
             &status::StatusSources {
                 lists: &lists,

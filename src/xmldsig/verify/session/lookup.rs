@@ -46,6 +46,16 @@ impl<'p> SessionDigest<'p> {
         work: &Q,
     ) -> Result<Self, DsigError> {
         policy.check_digest_algorithm(algorithm)?;
+        Self::begin_permitted(provider, algorithm, work)
+    }
+
+    /// As [`Self::begin`], for an `algorithm` the caller has found permitted
+    /// for its purpose.
+    pub(crate) fn begin_permitted<Q: Work>(
+        provider: &'p dyn crate::provider::CryptoProvider,
+        algorithm: DigestAlgorithm,
+        work: &Q,
+    ) -> Result<Self, DsigError> {
         work.charge_work(1)?;
         let state = super::super::super::digest::begin_digest(provider, algorithm, work.memory())
             .map_err(DsigError::from)?;
@@ -244,6 +254,17 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
     #[cfg(feature = "cms")]
     pub fn cms_provider(&self) -> crate::xmldsig::cms::CmsProvider<'_> {
         crate::xmldsig::cms::CmsProvider::new(self.context.provider, &self.context.policy)
+    }
+
+    /// The hashes that identify certificates in OCSP responses, through this
+    /// operation's provider and under
+    /// [`KeyTrustPolicy::ocsp_identification_digests`](crate::policy::KeyTrustPolicy::ocsp_identification_digests).
+    #[cfg(feature = "cms")]
+    pub fn ocsp_identification_digest(&self) -> crate::xmldsig::ocsp::OcspIdentificationDigest<'_> {
+        crate::xmldsig::ocsp::OcspIdentificationDigest::new(
+            self.context.provider,
+            &self.context.policy.key_trust,
+        )
     }
 
     /// This verified request's own execution. A continuation that funds its

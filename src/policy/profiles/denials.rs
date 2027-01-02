@@ -36,7 +36,8 @@ pub struct Denials {
     /// Signature methods no operation may use. Each withdraws every method of
     /// its URI: denying one RSA-PSS tuple withdraws every parameterization.
     pub signature_algorithms: BTreeSet<SignatureAlgorithm>,
-    /// Digest methods no operation may use.
+    /// Digest methods no operation may use, as identification of certificates
+    /// in OCSP responses included.
     pub digest_algorithms: BTreeSet<DigestAlgorithm>,
     /// Verification key sources withdrawn.
     pub key_sources: alloc::vec::Vec<KeySourceKind>,
@@ -117,6 +118,13 @@ impl PolicySet {
                 policy.digest_algorithms.as_ref(),
                 &DigestAlgorithm::ALL,
                 |method| policy.check_digest_algorithm(method).is_ok(),
+                &denials.digest_algorithms,
+            );
+            let trust = &mut policy.key_trust;
+            trust.ocsp_identification_digests = without(
+                trust.ocsp_identification_digests.as_ref(),
+                &DigestAlgorithm::ALL,
+                |method| trust.check_ocsp_identification_digest(method).is_ok(),
                 &denials.digest_algorithms,
             );
             for source in &denials.key_sources {

@@ -704,10 +704,11 @@ fn verification_profile(
         } else {
             RsaPssPermission::SecureSupported
         },
-        digest_algorithms: Some(digests),
+        digest_algorithms: Some(digests.clone()),
         transforms: transforms.clone(),
         ..VerificationPolicy::default()
     };
+    verification.key_trust.ocsp_identification_digests = Some(digests);
     verification.key_trust.parameterized_rsa_pss = verification.parameterized_rsa_pss;
     if conformant {
         verification.key_trust.allowed_legacy_signature_algorithms = verification

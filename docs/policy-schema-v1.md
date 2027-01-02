@@ -152,6 +152,7 @@ operation; layers skip only when every layer skips.
 | `allowed_legacy_signature_algorithms` | Exact signature-URI/descriptor array |
 | `parameterized_rsa_pss` | `ExactOnly`, `SecureSupported`, `Sha1Supported`, `AllSupported` |
 | `certificate_signature_algorithms` | `"default"`, `"AllSupported"`, or descriptor array |
+| `ocsp_identification_digests` | Digest URI array or `"default"` |
 | `allowed_extended_key_usages` | Purpose array, described below |
 | `verification_time` | `"system"` or explicit timestamp below |
 | `unknown_x509_certificate` | `References`, `Libxmlsec1` |
@@ -177,6 +178,20 @@ the validated path, by name and key; `AnyTrusted` takes any configured anchor.
 Neither is narrower, so layers must select the same one, and a change of either
 kind is reported as relaxing. The libxmlsec1-compatible profiles select
 `AnyTrusted`, every other profile `SameAsTarget`.
+
+`ocsp_identification_digests` lists the hashes that may identify certificates
+in an OCSP response: those of the issuer in a `CertID` (RFC 6960 4.1.1), and
+SHA-1, the only hash that names a responder by its key (`byKey`, 4.2.1). They
+select a certificate and protect no content, so they are independent of
+`digest_algorithms`, which governs signed data and timestamps. A response that
+needs a hash outside the list gives no status. A validation decision goes on
+without one that the document carries; for one that the application supplies,
+and in a check of the XAdES level, the refusal is the outcome. One list covers
+both uses. `"default"` admits every digest but those a verification always has
+to list, such as MD5; an empty array refuses every response. Layers intersect, and a denied digest leaves this list too.
+`XadesConformant` and the libxmlsec1-compatible profiles admit SHA-1 here; the
+other profiles do not, so responses with a SHA-1 `CertID` or a responder named
+by key are not used under them.
 
 `trust_anchor_signer` decides a signing certificate that is itself a
 configured trust anchor (ETSI EN 319 102-1 V1.4.1 5.2.6.4 step 1):
@@ -391,6 +406,12 @@ build all knows is read by both.
 field alone, where an older build used `max_references`. A profile that lowered
 `max_references` to bound those lists too must also set
 `max_encryption_references`; otherwise the inherited limit applies to them.
+
+In the same way, a build that knows `key_trust.ocsp_identification_digests`
+admits the hashes of OCSP identification by that field alone, where an older
+build used `verification.digest_algorithms`. A profile that narrowed the latter
+to refuse such a hash in OCSP responses too must also narrow the former, or
+name the digest in `deny`.
 
 The effective output names every setting of the build that wrote it, so an older
 build refuses it when the newer one added a setting, even if the source document

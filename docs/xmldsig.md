@@ -1021,6 +1021,12 @@ candidate path selection, complete path and CRL
 validation before provider dispatch. Compiling `experimental-pq` alone never grants trust.
 Permission rejection removes only the affected candidate path; another permitted path to an
 explicit trust anchor remains usable. If no permitted path exists, the policy rejection is returned.
+The hashes that identify certificates in OCSP responses (the issuer in a `CertID` and, always by
+SHA-1, a responder named by its key: RFC 6960 sections 4.1.1 and 4.2.1) have their own list,
+`KeyTrustPolicy::ocsp_identification_digests`. They protect no content, so `digest_algorithms`
+neither admits nor refuses them. An extension obtains a digest under this permission from
+`VerifiedSession::ocsp_identification_digest`; the one for CMS and timestamps stays
+`VerifiedSession::cms_provider`.
 Legal XML Base64 whitespace in context and `SignatureValue` text consumes the operation's
 document resource budget; normalized payloads retain their protocol and implementation width limits.
 Signature

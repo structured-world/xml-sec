@@ -163,6 +163,13 @@ fn certificate_methods(
     trust: &KeyTrustPolicy,
     provider: &dyn CryptoProvider,
 ) -> Result<(), PolicyViolation> {
+    for &algorithm in trust.ocsp_identification_digests.iter().flatten() {
+        if !provider.supports(ProviderCapability::Digest(algorithm)) {
+            return Err(configuration(
+                "selected provider does not support a permitted OCSP identification digest",
+            ));
+        }
+    }
     if !trust.verify_x509_chains {
         return Ok(());
     }

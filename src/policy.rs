@@ -2065,6 +2065,13 @@ pub struct KeyTrustPolicy {
     /// Explicit permissions select either an exact allowlist (including PSS
     /// parameters) or all provider-supported algorithms for compatibility.
     pub certificate_signature_algorithms: Option<CertificateSignatureAlgorithms>,
+    /// Hashes that may identify certificates in an OCSP response, independent
+    /// of [`VerificationPolicy::digest_algorithms`]: those of a `CertID`
+    /// (RFC 6960 §4.1.1), and SHA-1, which alone names a responder by its key
+    /// (`byKey`, §4.2.1). They select a certificate; what the response states
+    /// is authenticated by its signature. `None` permits every digest without
+    /// the explicit-permission mark; an empty set refuses every response.
+    pub ocsp_identification_digests: Option<BTreeSet<DigestAlgorithm>>,
     /// RSA requirements enforced for resolved verification keys and issuer keys.
     pub rsa_keys: RsaKeyPolicy,
     /// DSA requirements enforced for resolved verification keys.
@@ -2103,6 +2110,7 @@ impl Default for KeyTrustPolicy {
             allowed_legacy_signature_algorithms: BTreeSet::new(),
             parameterized_rsa_pss: RsaPssPermission::ExactOnly,
             certificate_signature_algorithms: None,
+            ocsp_identification_digests: None,
             rsa_keys: RsaKeyPolicy::default(),
             dsa_keys: DsaKeyPolicy::default(),
             allowed_extended_key_usages: BTreeSet::new(),
@@ -2129,6 +2137,27 @@ pub enum CertificateSignatureAlgorithms {
 
 #[cfg(feature = "xmldsig")]
 impl KeyTrustPolicy {
+    /// Whether `algorithm` may identify a certificate in an OCSP response.
+    pub(crate) fn check_ocsp_identification_digest(
+        &self,
+        algorithm: DigestAlgorithm,
+    ) -> Result<(), PolicyViolation> {
+        let permitted = self
+            .ocsp_identification_digests
+            .as_ref()
+            .map_or(!algorithm.requires_explicit_permission(), |allowed| {
+                allowed.contains(&algorithm)
+            });
+        if permitted {
+            Ok(())
+        } else {
+            Err(PolicyViolation::Algorithm {
+                operation: "OCSP identification",
+                algorithm: algorithm.uri().to_owned(),
+            })
+        }
+    }
+
     pub(crate) fn check_certificate_signature_algorithm(
         algorithm: crate::provider::X509SignatureAlgorithm,
         allowed: Option<&CertificateSignatureAlgorithms>,

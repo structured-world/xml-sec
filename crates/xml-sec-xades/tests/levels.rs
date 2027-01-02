@@ -903,11 +903,19 @@ fn a_detached_object_nobody_supplied_stops_before_its_renewal() {
 
 /// Whether every signature of `xml` reaches `requirements`, given its resources.
 fn every_signature(xml: &str, requirements: Requirements) -> Vec<String> {
+    every_signature_under(VerificationPolicy::default(), xml, requirements)
+}
+
+/// As [`every_signature`], with `policy` as the base of the verification.
+fn every_signature_under(
+    mut policy: VerificationPolicy,
+    xml: &str,
+    requirements: Requirements,
+) -> Vec<String> {
     let resolver = DefaultKeyResolver::new(KeyResolverConfig {
         trusted_certs: vec![ROOT.to_vec()],
         ..KeyResolverConfig::default()
     });
-    let mut policy = VerificationPolicy::default();
     policy.key_trust.verify_x509_chains = true;
     policy.key_trust.verification_time = Instant::new(AT, 0);
     policy.uris.references = UriTypeSet::ALL;
@@ -1188,6 +1196,32 @@ fn a_responder_named_by_key_hash_is_authenticated() {
     assert_eq!(
         every_signature(B_LT_BY_KEY, Requirements::LongTerm),
         ["Ok(Assessed(true))"]
+    );
+}
+
+#[test]
+fn the_level_identifies_a_responder_under_the_key_trust_policy() {
+    // The SHA-1 key hash selects a certificate, so the list for the digests of
+    // signed data neither admits nor refuses it (RFC 6960 §4.2.1).
+    use xml_sec::xmldsig::DigestAlgorithm;
+    let sha1_for = |signed: bool, ocsp: bool| {
+        let list = |admitted: bool| {
+            let sha1 = admitted.then_some(DigestAlgorithm::Sha1);
+            Some(sha1.into_iter().chain([DigestAlgorithm::Sha256]).collect())
+        };
+        let mut policy = VerificationPolicy {
+            digest_algorithms: list(signed),
+            ..VerificationPolicy::default()
+        };
+        policy.key_trust.ocsp_identification_digests = list(ocsp);
+        every_signature_under(policy, B_LT_BY_KEY, Requirements::LongTerm)
+    };
+    assert_eq!(sha1_for(false, true), ["Ok(Assessed(true))"]);
+    let refused = sha1_for(true, false);
+    assert!(
+        refused[0].starts_with("Err(Status(Digest(Policy(Algorithm {")
+            && refused[0].contains("OCSP identification"),
+        "{refused:?}"
     );
 }
 

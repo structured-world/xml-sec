@@ -953,7 +953,6 @@ fn frozen<W: Work, V: Visit<W>>(
             pools,
             authorities: &authorities,
             external: &external,
-            cms: &cms,
             bound: &bound,
             paths: &paths,
             timed: &timed,
@@ -969,7 +968,6 @@ struct Chain<'c, 'a, 'v, 's, 'i, 't, W: Work> {
     pools: &'c Pools<'c, 't>,
     authorities: &'c Authorities<'c>,
     external: &'c External<'c>,
-    cms: &'c CmsProvider<'c>,
     bound: &'c [TsaPath<'c, 'c, 'c>],
     paths: &'c TimestampPaths<'c, 'c, 'c, N, D, G, Xades>,
     timed: &'c TimedReport<'c>,
@@ -1142,7 +1140,6 @@ fn long_term<W: Work, V: Visit<W>>(
     }
     let closed = status::with_statuses(
         stage.session,
-        chain.cms,
         chain.authorities,
         &status::StatusSources {
             lists: &lists,

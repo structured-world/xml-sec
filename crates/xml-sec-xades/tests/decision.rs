@@ -151,6 +151,10 @@ struct Case<'a> {
     session_rsa_bits: usize,
     /// The methods the session itself admits, if not the default ones.
     session_signatures: Option<&'a [SignatureAlgorithm]>,
+    /// The digests the session itself admits for signed data, and those for the
+    /// identification of certificates in OCSP responses, if not the default
+    /// ones.
+    session_digests: [Option<&'a [DigestAlgorithm]>; 2],
     responders: &'a [ConfiguredResponder<'a>],
     now: i64,
     /// The position of the signature in document order.
@@ -199,6 +203,7 @@ impl<'a> Case<'a> {
             session_time: Some(AT),
             session_rsa_bits: 2048,
             session_signatures: None,
+            session_digests: [None; 2],
             responders: &[],
             now: AT,
             signature: 0,
@@ -242,6 +247,11 @@ impl<'a> Case<'a> {
         policy.signature_algorithms = self
             .session_signatures
             .map(|methods| methods.iter().copied().collect());
+        let [signed, ocsp] = self
+            .session_digests
+            .map(|digests| digests.map(|digests| digests.iter().copied().collect()));
+        policy.digest_algorithms = signed;
+        policy.key_trust.ocsp_identification_digests = ocsp;
         if !self.judges_chains {
             policy.key_trust.verify_x509_chains = false;
             policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
@@ -1662,6 +1672,199 @@ fn a_delegated_responder_does_not_clear_itself() {
     let found = answered_by_a_delegate(SELF_ANSWER, Some(SELF_CLEAR), &[RsaSha256, EcdsaSha256]);
     let unknown = SubIndication::CertificateChainGeneralFailure;
     assert_eq!(found, Decision::Finding(unknown));
+}
+
+/// The positions in `fixtures/ocsp-identification.pem`, after the authority
+/// and its certificate, of the answers of the authority itself. Each names the
+/// issuer by one hash and the responder by its name or by its key.
+#[cfg(feature = "produce")]
+mod identified {
+    pub(super) const GOOD_SHA256_BY_NAME: usize = 2;
+    pub(super) const GOOD_SHA1_BY_NAME: usize = 3;
+    pub(super) const GOOD_SHA256_BY_KEY: usize = 4;
+    pub(super) const GOOD_SHA1_BY_KEY: usize = 5;
+    pub(super) const REVOKED_SHA1_BY_NAME: usize = 6;
+    pub(super) const REVOKED_SHA256_BY_KEY: usize = 7;
+    /// About the same serial number of an authority with the same name and
+    /// another key.
+    pub(super) const OTHER_ISSUER_SHA1_BY_KEY: usize = 8;
+}
+
+/// `visitor` over the decision where `answers`, the objects of
+/// `fixtures/ocsp-identification.pem`, are all there is about the signer. The
+/// session admits the first of `digests` for signed data, and the second for
+/// the identification of certificates in OCSP responses.
+#[cfg(feature = "produce")]
+fn identified_by<R>(
+    answers: &[&[u8]],
+    digests: [&[DigestAlgorithm]; 2],
+    budget: (usize, usize),
+    visitor: impl for<'d> FnOnce(&SignatureDecision<'d>) -> R,
+) -> Result<Result<R, ValidationError>, DsigError> {
+    let blocks = pem_blocks(include_str!("fixtures/ocsp-identification.pem"));
+    let (authority, signer) = (&blocks[0], &blocks[1]);
+    let xml = over_a_manifest_by(RSA_SHA256, [signer, authority]);
+    Case {
+        root: authority,
+        held: [&[], &[], answers],
+        algorithms: Admitted {
+            signatures: &[
+                SignatureAlgorithm::RsaSha256,
+                SignatureAlgorithm::EcdsaSha256,
+            ],
+            ..ADMITTED
+        },
+        session_digests: digests.map(Some),
+        budget,
+        ..Case::new(&xml, &[recognized(authority)])
+    }
+    .attempt(visitor)
+}
+
+#[cfg(feature = "produce")]
+#[test]
+fn the_key_trust_policy_admits_the_hashes_that_identify_a_status() {
+    // RFC 6960 §4.1.1 lets a CertID name any hash, §4.2.1 fixes SHA-1 for a
+    // responder named by its key. Neither protects content, so the digests of
+    // signed data decide about neither, in both directions.
+    use DigestAlgorithm::{Sha1, Sha256};
+    use identified::*;
+    let blocks = pem_blocks(include_str!("fixtures/ocsp-identification.pem"));
+    let attempted = |answer: usize, digests| {
+        let found = identified_by(&[&blocks[answer]], digests, AMPLE, |found| {
+            (found.decision(), found.signer_status())
+        });
+        found.expect("the fixture is processed as XMLDSig")
+    };
+    let judged = |answer, digests| attempted(answer, digests).expect("the decision completes");
+    // The caller obtained these answers, and one it cannot use may be what
+    // revokes: the decision ends with the refusal and not with a status.
+    let ends_with_refusal = |answer, digests| {
+        let refusal = attempted(answer, digests).expect_err("the policy refuses the hash");
+        assert!(
+            format!("{refusal:?}")
+                .contains("Policy(Algorithm { operation: \"OCSP identification\""),
+            "{answer}: {refusal:?}"
+        );
+        assert_eq!(refusal.account_refusal(), None);
+    };
+    let admitted: [&[_]; 2] = [&[Sha256], &[Sha1, Sha256]];
+    let refused: [&[_]; 2] = [&[Sha1, Sha256], &[Sha256]];
+    let missing = Decision::Finding(SubIndication::CertificateChainGeneralFailure);
+    for answer in [GOOD_SHA1_BY_NAME, GOOD_SHA256_BY_KEY, GOOD_SHA1_BY_KEY] {
+        let (decision, status) = judged(answer, admitted);
+        assert_eq!(decision, Decision::Passed, "{answer}");
+        assert!(
+            matches!(status, Some(Status::NotRevoked { .. })),
+            "{status:?}"
+        );
+        ends_with_refusal(answer, refused);
+    }
+    for answer in [REVOKED_SHA1_BY_NAME, REVOKED_SHA256_BY_KEY] {
+        let (_, status) = judged(answer, admitted);
+        assert!(matches!(status, Some(Status::Revoked { .. })), "{status:?}");
+        ends_with_refusal(answer, refused);
+    }
+    // Without SHA-1 in question both policies find the same.
+    for digests in [admitted, refused, [&[Sha256], &[Sha256]]] {
+        let found = judged(GOOD_SHA256_BY_NAME, digests);
+        assert_eq!(found.0, Decision::Passed);
+    }
+    // No hash is admitted, so no response identifies anything.
+    ends_with_refusal(GOOD_SHA256_BY_NAME, [&[Sha256], &[]]);
+    // An answer about the certificate of another authority says nothing, the
+    // hash of its issuer being admitted.
+    assert_eq!(judged(OTHER_ISSUER_SHA1_BY_KEY, admitted).0, missing);
+}
+
+#[test]
+fn a_status_of_the_document_that_the_policy_cannot_identify_is_missing() {
+    // The responder is named by its key, for which RFC 6960 §4.2.1 has only
+    // SHA-1. What the document carries and the policy refuses is no evidence,
+    // as if the document had left it out.
+    use DigestAlgorithm::{Sha1, Sha256};
+    let by_key = include_str!("fixtures/levels/b-lt-responder-by-key.xml");
+    let anchors = [recognized(ROOT)];
+    // The validation data of the timestamp has a CRL that answers for the
+    // signer too, and then only the response is lost.
+    let (before, rest) = by_key
+        .split_once("<xadesv141:TimeStampValidationData")
+        .expect("timestamp validation data");
+    let (_, after) = rest
+        .split_once("</xadesv141:TimeStampValidationData>")
+        .expect("its end");
+    let alone = format!("{before}{after}");
+    let judged = |xml: &str, signed, ocsp| {
+        let case = Case {
+            session_digests: [Some(signed), Some(ocsp)],
+            ..Case::new(xml, &anchors)
+        };
+        case.run(|found| (found.decision(), found.signer_status()))
+            .expect("the decision completes")
+    };
+    let (decision, status) = judged(&alone, &[Sha256], &[Sha1, Sha256]);
+    assert_eq!(decision, Decision::Passed);
+    assert!(matches!(status, Some(Status::NotRevoked { .. })));
+    let (decision, _) = judged(by_key, &[Sha1, Sha256], &[Sha256]);
+    assert_eq!(decision, Decision::Passed);
+    let (decision, status) = judged(&alone, &[Sha1, Sha256], &[Sha256]);
+    let missing = SubIndication::CertificateChainGeneralFailure;
+    assert_eq!(decision, Decision::Finding(missing));
+    assert!(
+        !matches!(status, Some(Status::NotRevoked { .. })),
+        "{status:?}"
+    );
+}
+
+#[cfg(feature = "produce")]
+#[test]
+fn an_admitted_hash_does_not_stand_for_the_signature_of_a_status() {
+    use DigestAlgorithm::{Sha1, Sha256};
+    let blocks = pem_blocks(include_str!("fixtures/ocsp-identification.pem"));
+    let mut forged = blocks[identified::GOOD_SHA1_BY_KEY].clone();
+    // The signature is the last value of a response without certificates.
+    *forged.last_mut().expect("a response") ^= 1;
+    let digests: [&[_]; 2] = [&[Sha256], &[Sha1, Sha256]];
+    let found = identified_by(&[&forged], digests, AMPLE, decided);
+    let found = found.expect("the fixture is processed as XMLDSig");
+    let missing = SubIndication::CertificateChainGeneralFailure;
+    assert_eq!(
+        found.expect("the decision completes"),
+        Decision::Finding(missing)
+    );
+}
+
+#[cfg(feature = "produce")]
+#[test]
+fn a_shortage_while_a_status_is_identified_is_not_a_missing_status() {
+    // Wherever the work ceiling ends the decision, the hashes of the response
+    // included, the outcome is the refusal of the account and never a finding.
+    use DigestAlgorithm::{Sha1, Sha256};
+    let blocks = pem_blocks(include_str!("fixtures/ocsp-identification.pem"));
+    let answer = &blocks[identified::GOOD_SHA1_BY_KEY][..];
+    let digests: [&[_]; 2] = [&[Sha256], &[Sha1, Sha256]];
+    let outcome = |work| identified_by(&[answer], digests, (AMPLE.0, work), decided);
+    let mut enough = 1;
+    while !matches!(outcome(enough), Ok(Ok(_))) {
+        enough *= 2;
+    }
+    let (steps, mut stopped) = (128, 0);
+    for step in 0..=steps {
+        let work = enough * step / steps;
+        let refusal = match outcome(work) {
+            Ok(Ok(found)) => {
+                assert_eq!(found, Decision::Passed, "{work}");
+                continue;
+            }
+            Ok(Err(error)) => {
+                stopped += 1;
+                error.account_refusal()
+            }
+            Err(error) => account_refusal(&error),
+        };
+        assert_eq!(refusal, Some(MemoryError::WorkExceeded), "{work}");
+    }
+    assert_ne!(stopped, 0);
 }
 
 #[cfg(feature = "produce")]
