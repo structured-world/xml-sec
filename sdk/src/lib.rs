@@ -13,6 +13,8 @@ extern crate alloc;
 
 mod ades;
 pub mod format;
+#[cfg(feature = "jws")]
+pub mod jws;
 mod validator;
 #[cfg(feature = "xades")]
 pub mod xades;

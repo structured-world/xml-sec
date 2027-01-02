@@ -21,18 +21,22 @@ structured-ltv = { version = "0.37", default-features = false, features = ["allo
 structured-pkix = { version = "0.37", default-features = false, features = ["alloc"] }
 thiserror = { version = "2", default-features = false }
 structured-cms = { version = "0.37", default-features = false, features = ["alloc"], optional = true }
+structured-jades = { version = "0.37", default-features = false, optional = true }
 xml-sec = { version = "0.13.0", path = "..", default-features = false, features = ["xmldsig", "c14n", "cms", "xml-backend-xmloxide"], optional = true }
 xml-sec-xades = { version = "0.13.0", path = "../crates/xml-sec-xades", default-features = false, optional = true }
 
 [dev-dependencies]
 xml-sec = { path = "..", default-features = false, features = ["xmldsig-sign", "xml-backend-xmloxide"] }
 structured-base64 = { version = "0.37", features = ["alloc"] }
+# A second provider for the JWS tests; Windows has no assembler to build it.
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 
 [features]
 default = ["std", "xades", "rustcrypto"]
 std = [
     "structured-asn1/std",
     "structured-cms?/std",
+    "structured-jades?/std",
     "structured-ltv/std",
     "structured-pkix/std",
     "thiserror/std",
@@ -41,6 +45,8 @@ std = [
 ]
 # The XAdES and XMLDSig format.
 xades = ["dep:structured-cms", "dep:xml-sec", "dep:xml-sec-xades"]
+# JWS signatures checked by a provider of the CMS contract. No XML package.
+jws = ["dep:structured-cms", "dep:structured-jades"]
 # The built-in cryptographic provider. Without it the caller passes its own.
 rustcrypto = ["xml-sec?/rustcrypto", "xml-sec-xades?/rustcrypto"]
 # ML-DSA and SLH-DSA in that provider, which a policy still has to list.
@@ -51,6 +57,11 @@ xslt = ["xml-sec?/xslt", "xml-sec-xades?/xslt"]
 [[test]]
 name = "validation"
 required-features = ["xades", "rustcrypto"]
+
+# One provider over XML, CMS and JWS.
+[[test]]
+name = "jws"
+required-features = ["jws", "xades", "rustcrypto"]
 
 [lints]
 workspace = true
