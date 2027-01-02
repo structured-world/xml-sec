@@ -339,8 +339,16 @@ impl<'a> SignatureProvider<'a> for CmsProvider<'_> {
         bytes: &[u8],
         execution: &W,
     ) -> Result<(), CmsProviderError> {
-        execution.charge_work(bytes.len() as u64)?;
-        state.signed.try_extend_from_slice(bytes)?;
+        // The state outlives one execution, so it owns its storage; each copy
+        // into that storage is paid by the execution that makes it.
+        let signed = core::mem::replace(&mut state.signed, execution.memory().vector());
+        let mut signed = signed.with_execution(execution).map_err(|_| {
+            CmsProviderError::Digest(DsigError::InvalidRequest {
+                reason: "raw signature input continues under another account",
+            })
+        })?;
+        signed.try_extend_from_slice(bytes)?;
+        state.signed = signed.into_owned();
         Ok(())
     }
 

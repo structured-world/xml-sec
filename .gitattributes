@@ -13,4 +13,6 @@ tests/fixtures/security/libxslt/** -text whitespace=-trailing-space,-space-befor
 tests/fixtures/security/pysaml2/** -text whitespace=-trailing-space,-space-before-tab,-blank-at-eof linguist-generated
 tests/fixtures/security/*.json text eol=lf
 tests/fixtures/security/*.tsv text eol=lf
+# Signatures and the exact octets they cover.
+sdk/tests/fixtures/jws/** -text
 docs/cve-inventory.md text eol=lf
