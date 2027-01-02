@@ -2,7 +2,7 @@
 //!
 //! OpenSSL made the signatures (`scripts/generate-jws-fixtures.sh`), xmlsec1
 //! the XML one. Two providers check them: that of `xml-sec`, which takes raw
-//! input, and one over AWS-LC, which takes the digest it finished itself.
+//! input, and one over AWS-LC, which also takes a digest it finished itself.
 #![expect(clippy::expect_used, reason = "a fixture that fails is a test failure")]
 
 use std::convert::Infallible;
@@ -226,19 +226,27 @@ fn every_algorithm_is_checked_by_the_provider_of_xml_sec() {
 
 #[test]
 fn a_provider_of_finalized_digests_needs_no_other_adapter() {
-    let crypto = JwsProvider::new(AwsLc::default());
+    answers_what_it_implements(&JwsProvider::new(AwsLc::default()));
+}
+
+#[test]
+fn another_provider_over_the_signed_bytes_answers_alike() {
+    answers_what_it_implements(&JwsProvider::new(AwsLc::over_raw_input()));
+}
+
+fn answers_what_it_implements(crypto: &JwsProvider<AwsLc>) {
     let mut computed = 0;
     for name in ["RS256", "RS384", "RS512", "ES256", "ES384", "ES512"] {
         let text = example(name);
-        assert!(valid(&text, None, &crypto).expect(name), "{name}");
+        assert!(valid(&text, None, crypto).expect(name), "{name}");
         let changed = with_other_payload(&text);
-        assert!(!valid(&changed, None, &crypto).expect(name), "{name}");
+        assert!(!valid(&changed, None, crypto).expect(name), "{name}");
         computed += 2;
         assert_eq!(crypto.provider().verified(), computed, "{name}");
     }
     // What it does not implement is refused, not handed to another provider.
     for name in ["PS256", "PS384", "PS512", "Ed25519", "EdDSA"] {
-        let refused = valid(&example(name), None, &crypto);
+        let refused = valid(&example(name), None, crypto);
         assert!(
             matches!(refused, Err(JwsProviderError::Unsupported)),
             "{name}: {refused:?}"
@@ -515,7 +523,7 @@ impl Resource for Fault {
         match self {
             Self::Resource(_) => true,
             Self::Algorithm(error) | Self::Key(error) => error.is_resource(),
-            Self::Pieces | Self::Raw => false,
+            Self::Pieces => false,
         }
     }
 }
@@ -606,4 +614,5 @@ fn a_used_up_account_is_never_an_answer_about_the_signature() {
         &policy,
     )));
     ends_with_a_resource_refusal(&JwsProvider::new(AwsLc::default()));
+    ends_with_a_resource_refusal(&JwsProvider::new(AwsLc::over_raw_input()));
 }

@@ -1,5 +1,6 @@
 //! A provider of the CMS contract over AWS-LC, as an application would write
-//! it. It verifies digests it finished itself: ECDSA and RSA PKCS #1 v1.5.
+//! it: ECDSA and RSA PKCS #1 v1.5. It takes either a digest it finished itself
+//! or the signed bytes, which it digests as they come.
 
 use core::cell::Cell;
 use core::cmp::Ordering;
@@ -28,14 +29,54 @@ const VERIFICATION: u64 = 100_000;
 /// AWS-LC, counting the signatures it computed.
 #[derive(Debug, Default)]
 pub struct AwsLc {
+    raw: bool,
     verified: Cell<usize>,
 }
 
 impl AwsLc {
+    /// A provider that asks for the signed bytes instead of their digest.
+    pub fn over_raw_input() -> Self {
+        Self {
+            raw: true,
+            ..Self::default()
+        }
+    }
+
     /// How many signatures this provider computed.
     pub fn verified(&self) -> usize {
         self.verified.get()
     }
+
+    fn verify(
+        &self,
+        method: &'static dyn VerificationAlgorithm,
+        key: EffectiveKey<'_>,
+        signature: &Octets<'_>,
+        digest: &native::Digest,
+    ) -> Result<SignatureAnswer, Fault> {
+        let signature = signature.as_one().ok_or(Fault::Pieces)?;
+        self.verified.set(self.verified.get() + 1);
+        let key = UnparsedPublicKey::new(method, key.key().as_bytes());
+        Ok(match key.verify_digest(digest, signature) {
+            Ok(()) => SignatureAnswer::Valid,
+            Err(_) => SignatureAnswer::Invalid,
+        })
+    }
+}
+
+/// A signature whose signed bytes are still coming.
+pub struct Pending<'a> {
+    method: Method,
+    key: EffectiveKey<'a>,
+    signature: &'a Octets<'a>,
+    state: native::Context,
+}
+
+/// The digest a signature algorithm names, and how AWS-LC verifies it.
+#[derive(Clone, Copy)]
+pub struct Method {
+    hash: &'static native::Algorithm,
+    verification: &'static dyn VerificationAlgorithm,
 }
 
 /// Why this provider stopped.
@@ -49,8 +90,6 @@ pub enum Fault {
     Key(#[source] structured_pkix::Error),
     #[error("the signature is not in one piece")]
     Pieces,
-    #[error("raw input is not selected by this provider")]
-    Raw,
 }
 
 impl From<MemoryError> for Fault {
@@ -100,6 +139,29 @@ fn kind<W: Work>(key: EffectiveKey<'_>, work: &W) -> Result<Option<Kind>, Fault>
         [0x2b, 0x81, 4, 0, 34] => Some(Kind::P384),
         [0x2b, 0x81, 4, 0, 35] => Some(Kind::P521),
         _ => None,
+    })
+}
+
+/// The digest of `algorithm` and how AWS-LC verifies it with a key of `kind`.
+/// One digest for each curve; AWS-LC has more pairs than these.
+fn implemented(
+    algorithm: Signature<'_, '_>,
+    kind: Option<Kind>,
+) -> Option<(Algorithm, &'static dyn VerificationAlgorithm)> {
+    Some(match (algorithm, kind?) {
+        (Signature::Ecdsa(hash @ Algorithm::Sha256), Kind::P256) => (hash, &ECDSA_P256_SHA256_ASN1),
+        (Signature::Ecdsa(hash @ Algorithm::Sha384), Kind::P384) => (hash, &ECDSA_P384_SHA384_ASN1),
+        (Signature::Ecdsa(hash @ Algorithm::Sha512), Kind::P521) => (hash, &ECDSA_P521_SHA512_ASN1),
+        (Signature::RsaPkcs1v15(hash @ Algorithm::Sha256), Kind::Rsa) => {
+            (hash, &RSA_PKCS1_2048_8192_SHA256)
+        }
+        (Signature::RsaPkcs1v15(hash @ Algorithm::Sha384), Kind::Rsa) => {
+            (hash, &RSA_PKCS1_2048_8192_SHA384)
+        }
+        (Signature::RsaPkcs1v15(hash @ Algorithm::Sha512), Kind::Rsa) => {
+            (hash, &RSA_PKCS1_2048_8192_SHA512)
+        }
+        _ => return None,
     })
 }
 
@@ -171,8 +233,8 @@ impl AsnDigest<'_> for AwsLc {
 }
 
 impl<'a> SignatureProvider<'a> for AwsLc {
-    type SignatureIdentity = &'static dyn VerificationAlgorithm;
-    type RawState = ();
+    type SignatureIdentity = Method;
+    type RawState = Pending<'a>;
 
     fn resolve_signature(
         &'a self,
@@ -182,39 +244,35 @@ impl<'a> SignatureProvider<'a> for AwsLc {
         _: Encoding,
         parent: &Reader<'a>,
     ) -> Result<Resolution<SignatureMode<Self::SignatureIdentity>>, Fault> {
-        let kind = kind(key, &parent.execution())?;
-        let named = with_algorithm(identifier, &parent.execution(), |algorithm| {
-            // One digest for each curve; AWS-LC has more pairs than these.
-            let (hash, method): (_, &'static dyn VerificationAlgorithm) = match (algorithm?, kind) {
-                (Signature::Ecdsa(hash @ Algorithm::Sha256), Some(Kind::P256)) => {
-                    (hash, &ECDSA_P256_SHA256_ASN1)
-                }
-                (Signature::Ecdsa(hash @ Algorithm::Sha384), Some(Kind::P384)) => {
-                    (hash, &ECDSA_P384_SHA384_ASN1)
-                }
-                (Signature::Ecdsa(hash @ Algorithm::Sha512), Some(Kind::P521)) => {
-                    (hash, &ECDSA_P521_SHA512_ASN1)
-                }
-                (Signature::RsaPkcs1v15(hash @ Algorithm::Sha256), Some(Kind::Rsa)) => {
-                    (hash, &RSA_PKCS1_2048_8192_SHA256)
-                }
-                (Signature::RsaPkcs1v15(hash @ Algorithm::Sha384), Some(Kind::Rsa)) => {
-                    (hash, &RSA_PKCS1_2048_8192_SHA384)
-                }
-                (Signature::RsaPkcs1v15(hash @ Algorithm::Sha512), Some(Kind::Rsa)) => {
-                    (hash, &RSA_PKCS1_2048_8192_SHA512)
-                }
-                _ => return None,
-            };
-            Some((hash, method))
-        })
-        .map_err(Fault::Algorithm)?;
-        Ok(match named {
-            None => Resolution::Unsupported,
-            // The digest of the message has to be the one the signature names.
-            Some((hash, _)) if hash != *digest => Resolution::Malformed,
-            Some((_, method)) => Resolution::Supported(SignatureMode::Prehashed(method)),
-        })
+        let work = parent.execution();
+        let kind = kind(key, &work)?;
+        // RFC 3370 §3.2: rsaEncryption, with a NULL parameter, signs the
+        // digest the message names.
+        let named = if identifier.algorithm() == oid::RSA_ENCRYPTION {
+            if !identifier.has_null_parameter() {
+                return Ok(Resolution::Malformed);
+            }
+            implemented(Signature::RsaPkcs1v15(*digest), kind)
+        } else {
+            with_algorithm(identifier, &work, |algorithm| implemented(algorithm?, kind))
+                .map_err(Fault::Algorithm)?
+        };
+        let Some((named, verification)) = named else {
+            return Ok(Resolution::Unsupported);
+        };
+        // The digest of the message has to be the one the signature names.
+        if named != *digest {
+            return Ok(Resolution::Malformed);
+        }
+        let Some(hash) = native(named) else {
+            return Ok(Resolution::Unsupported);
+        };
+        let method = Method { hash, verification };
+        Ok(Resolution::Supported(if self.raw {
+            SignatureMode::Raw(method)
+        } else {
+            SignatureMode::Prehashed(method)
+        }))
     }
 
     fn compare_signature<W: Work>(
@@ -224,26 +282,46 @@ impl<'a> SignatureProvider<'a> for AwsLc {
         work: &W,
     ) -> Result<Ordering, Fault> {
         work.charge_work(1)?;
-        let address = |method: &Self::SignatureIdentity| core::ptr::from_ref(*method).addr();
+        let address = |method: &Method| core::ptr::from_ref(method.verification).addr();
         Ok(address(left).cmp(&address(right)))
     }
 
     fn start_raw<W: Work>(
         &'a self,
-        _: &Self::SignatureIdentity,
-        _: EffectiveKey<'a>,
-        _: &'a Octets<'a>,
-        _: &W,
+        method: &Method,
+        key: EffectiveKey<'a>,
+        signature: &'a Octets<'a>,
+        work: &W,
+    ) -> Result<Pending<'a>, Fault> {
+        work.charge_work(1)?;
+        Ok(Pending {
+            method: *method,
+            key,
+            signature,
+            state: native::Context::new(method.hash),
+        })
+    }
+
+    fn update_raw<W: Work>(
+        &self,
+        pending: &mut Pending<'a>,
+        bytes: &[u8],
+        work: &W,
     ) -> Result<(), Fault> {
-        Err(Fault::Raw)
+        work.charge_work(bytes.len() as u64)?;
+        pending.state.update(bytes);
+        Ok(())
     }
 
-    fn update_raw<W: Work>(&self, (): &mut (), _: &[u8], _: &W) -> Result<(), Fault> {
-        Err(Fault::Raw)
-    }
-
-    fn finish_raw<W: Work>(&self, (): (), _: &W) -> Result<SignatureAnswer, Fault> {
-        Err(Fault::Raw)
+    fn finish_raw<W: Work>(
+        &self,
+        pending: Pending<'a>,
+        work: &W,
+    ) -> Result<SignatureAnswer, Fault> {
+        work.charge_work(VERIFICATION)?;
+        let digest = pending.state.finish();
+        let method = pending.method.verification;
+        self.verify(method, pending.key, pending.signature, &digest)
     }
 
     fn verify_prehashed<W: Work>(
@@ -255,8 +333,6 @@ impl<'a> SignatureProvider<'a> for AwsLc {
         work: &W,
     ) -> Result<SignatureAnswer, Fault> {
         work.charge_work(VERIFICATION)?;
-        let signature = signature.as_one().ok_or(Fault::Pieces)?;
-        self.verified.set(self.verified.get() + 1);
         // The digest was finished by this provider and keeps its algorithm.
         let imported = native(*digest.identity()).and_then(|algorithm| {
             native::Digest::import_less_safe(digest.as_bytes(), algorithm).ok()
@@ -264,10 +340,6 @@ impl<'a> SignatureProvider<'a> for AwsLc {
         let Some(digest) = imported else {
             return Ok(SignatureAnswer::Invalid);
         };
-        let key = UnparsedPublicKey::new(*method, key.key().as_bytes());
-        Ok(match key.verify_digest(&digest, signature) {
-            Ok(()) => SignatureAnswer::Valid,
-            Err(_) => SignatureAnswer::Invalid,
-        })
+        self.verify(method.verification, key, signature, &digest)
     }
 }
