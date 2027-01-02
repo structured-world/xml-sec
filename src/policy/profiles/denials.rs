@@ -1,7 +1,9 @@
 //! Permissions a deployment withdraws from a profile without restating it.
 
 use super::{PolicyCompiler, PolicySet};
-use crate::policy::{KeySourceKind, PolicyViolation, TransformPolicy, UriPolicy};
+use crate::policy::{
+    KeySourceKind, OcspResponderByKey, PolicyViolation, TransformPolicy, UriPolicy,
+};
 use crate::xmldsig::{DigestAlgorithm, SignatureAlgorithm, UriClass, UriTypeSet};
 use alloc::{collections::BTreeSet, string::String};
 
@@ -121,12 +123,16 @@ impl PolicySet {
                 &denials.digest_algorithms,
             );
             let trust = &mut policy.key_trust;
-            trust.ocsp_identification_digests = without(
-                trust.ocsp_identification_digests.as_ref(),
+            trust.ocsp_cert_id_digests = without(
+                trust.ocsp_cert_id_digests.as_ref(),
                 &DigestAlgorithm::ALL,
-                |method| trust.check_ocsp_identification_digest(method).is_ok(),
+                |method| trust.check_ocsp_cert_id_digest(method).is_ok(),
                 &denials.digest_algorithms,
             );
+            // The hash of a responder's key is SHA-1 (RFC 6960 §4.2.1).
+            if denials.digest_algorithms.contains(&DigestAlgorithm::Sha1) {
+                trust.ocsp_responder_by_key = OcspResponderByKey::Refused;
+            }
             for source in &denials.key_sources {
                 policy.key_sources.remove(*source);
             }

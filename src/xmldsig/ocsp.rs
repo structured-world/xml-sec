@@ -7,21 +7,33 @@ use structured_pkix::algorithm::digest::{Algorithm, AsnDigest};
 use super::DigestAlgorithm;
 use super::cms::{CmsProviderError, session_digest_items};
 use super::verify::SessionDigest;
-use crate::policy::KeyTrustPolicy;
+use crate::policy::{KeyTrustPolicy, PolicyViolation};
 use crate::provider::CryptoProvider;
 
 /// Computes the hashes an OCSP response names certificates by: those of the
 /// issuer in a `CertID` (RFC 6960 §4.1.1) and of the responder's key in
 /// `byKey` (§4.2.1).
 ///
-/// [`KeyTrustPolicy::ocsp_identification_digests`] permits them. One list
-/// serves both, since a SHA-1 `CertID` and `byKey` ask for the same digest.
-/// Digests of signed data, CMS attributes and timestamp imprints are not
-/// computed here but by [`CmsProvider`](super::cms::CmsProvider).
+/// [`KeyTrustPolicy::ocsp_cert_id_digests`] permits the former and
+/// [`KeyTrustPolicy::ocsp_responder_by_key`] the latter. Digests of signed
+/// data, CMS attributes and timestamp imprints are not computed here but by
+/// [`CmsProvider`](super::cms::CmsProvider).
 #[derive(Clone, Copy)]
 pub struct OcspIdentificationDigest<'p> {
     provider: &'p dyn CryptoProvider,
     trust: &'p KeyTrustPolicy,
+    purpose: Purpose,
+}
+
+/// What a hash is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::xmldsig) enum Purpose {
+    /// The issuer hashes of a `CertID`.
+    CertId,
+    /// The key of a responder.
+    ResponderKey,
+    /// Either, where one digest serves both.
+    Either,
 }
 
 impl core::fmt::Debug for OcspIdentificationDigest<'_> {
@@ -33,8 +45,30 @@ impl core::fmt::Debug for OcspIdentificationDigest<'_> {
 }
 
 impl<'p> OcspIdentificationDigest<'p> {
-    pub(super) fn new(provider: &'p dyn CryptoProvider, trust: &'p KeyTrustPolicy) -> Self {
-        Self { provider, trust }
+    pub(in crate::xmldsig) fn new(
+        provider: &'p dyn CryptoProvider,
+        trust: &'p KeyTrustPolicy,
+        purpose: Purpose,
+    ) -> Self {
+        Self {
+            provider,
+            trust,
+            purpose,
+        }
+    }
+
+    fn check(&self, algorithm: DigestAlgorithm) -> Result<(), PolicyViolation> {
+        match self.purpose {
+            Purpose::CertId => self.trust.check_ocsp_cert_id_digest(algorithm),
+            Purpose::ResponderKey => self.trust.check_ocsp_responder_by_key(),
+            Purpose::Either => {
+                // A SHA-1 request may be for the key of a responder.
+                if algorithm == DigestAlgorithm::Sha1 {
+                    self.trust.check_ocsp_responder_by_key()?;
+                }
+                self.trust.check_ocsp_cert_id_digest(algorithm)
+            }
+        }
     }
 }
 
@@ -46,7 +80,7 @@ impl<'a> Digest<'a> for OcspIdentificationDigest<'_> {
         identity: &DigestAlgorithm,
         execution: &Q,
     ) -> Result<Resolution<SessionDigest<'a>>, CmsProviderError> {
-        self.trust.check_ocsp_identification_digest(*identity)?;
+        self.check(*identity)?;
         let state = SessionDigest::begin_permitted(self.provider, *identity, execution)?;
         Ok(Resolution::Supported(state))
     }

@@ -2044,6 +2044,22 @@ pub enum CrlIssuerAnchor {
     AnyTrusted,
 }
 
+/// Whether an OCSP response may name its responder by the hash of its key
+/// (`byKey`), which is always SHA-1 (RFC 6960 §4.2.1). Unlike the hash of a
+/// `CertID`, no response can choose another, and a responder of the
+/// lightweight profile has to use it (RFC 9919 §3.2.2).
+/// <https://www.rfc-editor.org/rfc/rfc9919#section-3.2.2>
+#[cfg(feature = "xmldsig")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OcspResponderByKey {
+    /// The hash selects the certificate of the responder, whose signature and
+    /// authority are checked as for one given by name.
+    #[default]
+    Accepted,
+    /// A response that names its responder by key gives no status.
+    Refused,
+}
+
 /// X.509 and key-resolution decisions for verification.
 #[cfg(feature = "xmldsig")]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2065,13 +2081,15 @@ pub struct KeyTrustPolicy {
     /// Explicit permissions select either an exact allowlist (including PSS
     /// parameters) or all provider-supported algorithms for compatibility.
     pub certificate_signature_algorithms: Option<CertificateSignatureAlgorithms>,
-    /// Hashes that may identify certificates in an OCSP response, independent
-    /// of [`VerificationPolicy::digest_algorithms`]: those of a `CertID`
-    /// (RFC 6960 §4.1.1), and SHA-1, which alone names a responder by its key
-    /// (`byKey`, §4.2.1). They select a certificate; what the response states
-    /// is authenticated by its signature. `None` permits every digest without
-    /// the explicit-permission mark; an empty set refuses every response.
-    pub ocsp_identification_digests: Option<BTreeSet<DigestAlgorithm>>,
+    /// Hashes by which the `CertID` of an OCSP response may name the issuer of
+    /// a certificate (RFC 6960 §4.1.1), independent of
+    /// [`VerificationPolicy::digest_algorithms`]. They select a certificate;
+    /// what the response states is authenticated by its signature. `None`
+    /// permits every digest without the explicit-permission mark; an empty
+    /// set refuses every response.
+    pub ocsp_cert_id_digests: Option<BTreeSet<DigestAlgorithm>>,
+    /// Whether an OCSP response may name its responder by key.
+    pub ocsp_responder_by_key: OcspResponderByKey,
     /// RSA requirements enforced for resolved verification keys and issuer keys.
     pub rsa_keys: RsaKeyPolicy,
     /// DSA requirements enforced for resolved verification keys.
@@ -2110,7 +2128,8 @@ impl Default for KeyTrustPolicy {
             allowed_legacy_signature_algorithms: BTreeSet::new(),
             parameterized_rsa_pss: RsaPssPermission::ExactOnly,
             certificate_signature_algorithms: None,
-            ocsp_identification_digests: None,
+            ocsp_cert_id_digests: None,
+            ocsp_responder_by_key: OcspResponderByKey::Accepted,
             rsa_keys: RsaKeyPolicy::default(),
             dsa_keys: DsaKeyPolicy::default(),
             allowed_extended_key_usages: BTreeSet::new(),
@@ -2137,13 +2156,24 @@ pub enum CertificateSignatureAlgorithms {
 
 #[cfg(feature = "xmldsig")]
 impl KeyTrustPolicy {
-    /// Whether `algorithm` may identify a certificate in an OCSP response.
-    pub(crate) fn check_ocsp_identification_digest(
+    /// Whether an OCSP response may name its responder by key.
+    pub(crate) fn check_ocsp_responder_by_key(&self) -> Result<(), PolicyViolation> {
+        match self.ocsp_responder_by_key {
+            OcspResponderByKey::Accepted => Ok(()),
+            OcspResponderByKey::Refused => Err(PolicyViolation::Algorithm {
+                operation: "OCSP responder key hash",
+                algorithm: DigestAlgorithm::Sha1.uri().to_owned(),
+            }),
+        }
+    }
+
+    /// Whether a `CertID` of an OCSP response may use `algorithm`.
+    pub(crate) fn check_ocsp_cert_id_digest(
         &self,
         algorithm: DigestAlgorithm,
     ) -> Result<(), PolicyViolation> {
         let permitted = self
-            .ocsp_identification_digests
+            .ocsp_cert_id_digests
             .as_ref()
             .map_or(!algorithm.requires_explicit_permission(), |allowed| {
                 allowed.contains(&algorithm)
@@ -2152,7 +2182,7 @@ impl KeyTrustPolicy {
             Ok(())
         } else {
             Err(PolicyViolation::Algorithm {
-                operation: "OCSP identification",
+                operation: "OCSP CertID",
                 algorithm: algorithm.uri().to_owned(),
             })
         }

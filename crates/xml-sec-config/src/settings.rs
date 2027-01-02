@@ -17,13 +17,13 @@ use xml_sec::{
         ExtendedKeyPurpose, ExternalResourceFragments, GeneratedCanonicalization, HmacPolicy,
         Instant, KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm,
         KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeyNameSemantics, KeySourceKind,
-        KeySourcePolicy, KeyTrustPolicy, ManifestProcessing, OpcRelationshipEdition, PolicySet,
-        PolicyValidity, RelationshipTargetModeSemantics, RequestSelections, ResourcePolicy,
-        RsaKeyPolicy, RsaPkcs1DigestInfo, RsaPssPermission, SameDocumentIdSemantics,
-        SignatureConstraints, SigningPolicy, StreamingSourceReplay, TimestampTokenEncoding,
-        TransformPolicy, TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy,
-        VerificationPolicy, VerificationTrustMode, X509NameSyntax, XadesSyntax, XmlInputPolicy,
-        XsltStylesheetSemantics,
+        KeySourcePolicy, KeyTrustPolicy, ManifestProcessing, OcspResponderByKey,
+        OpcRelationshipEdition, PolicySet, PolicyValidity, RelationshipTargetModeSemantics,
+        RequestSelections, ResourcePolicy, RsaKeyPolicy, RsaPkcs1DigestInfo, RsaPssPermission,
+        SameDocumentIdSemantics, SignatureConstraints, SigningPolicy, StreamingSourceReplay,
+        TimestampTokenEncoding, TransformPolicy, TrustAnchorSigner,
+        UnknownX509CertificateSemantics, UriPolicy, VerificationPolicy, VerificationTrustMode,
+        X509NameSyntax, XadesSyntax, XmlInputPolicy, XsltStylesheetSemantics,
     },
     provider::{KeyEncapsulationAlgorithm, X509SignatureAlgorithm},
     xmldsig::{
@@ -575,8 +575,16 @@ fn key_trust(p: &mut KeyTrustPolicy, v: &Value) -> Result<(), Error> {
                     )?))
                 };
             }
-            "ocsp_identification_digests" => {
-                p.ocsp_identification_digests = optional(value, key, digest)?;
+            "ocsp_cert_id_digests" => {
+                p.ocsp_cert_id_digests = optional(value, key, digest)?;
+            }
+            "ocsp_responder_by_key" => {
+                p.ocsp_responder_by_key = choice!(
+                    value,
+                    key,
+                    OcspResponderByKey::Accepted,
+                    OcspResponderByKey::Refused
+                );
             }
             "allowed_extended_key_usages" => {
                 p.allowed_extended_key_usages = selected(value, key, purpose)?;
@@ -1267,7 +1275,8 @@ fn trust_snapshot(p: &KeyTrustPolicy) -> Result<Value, Error> {
         allowed_legacy_signature_algorithms: _,
         parameterized_rsa_pss: _,
         certificate_signature_algorithms: _,
-        ocsp_identification_digests: _,
+        ocsp_cert_id_digests: _,
+        ocsp_responder_by_key: _,
         rsa_keys: _,
         dsa_keys: _,
         allowed_extended_key_usages: _,
@@ -1322,8 +1331,12 @@ fn trust_snapshot(p: &KeyTrustPolicy) -> Result<Value, Error> {
             },
         ),
         (
-            "ocsp_identification_digests".into(),
-            optional_value(p.ocsp_identification_digests.as_ref(), |v| text(v.uri())),
+            "ocsp_cert_id_digests".into(),
+            optional_value(p.ocsp_cert_id_digests.as_ref(), |v| text(v.uri())),
+        ),
+        (
+            "ocsp_responder_by_key".into(),
+            named(p.ocsp_responder_by_key),
         ),
         ("rsa_keys".into(), rsa_snapshot(p.rsa_keys)),
         ("dsa_keys".into(), dsa_snapshot(p.dsa_keys)),
@@ -1696,7 +1709,7 @@ fn default_admits(field: &str, value: &Value) -> bool {
                     | DigestAlgorithm::Sha512
             )
         ),
-        "ocsp_identification_digests" => uri
+        "ocsp_cert_id_digests" => uri
             .and_then(DigestAlgorithm::from_uri)
             .is_some_and(|a| !a.requires_explicit_permission()),
         "digest_algorithms" => uri.and_then(DigestAlgorithm::from_uri).is_some_and(|a| {
@@ -1863,6 +1876,7 @@ fn direction(field: &str, old: Option<&Value>, new: Option<&Value>) -> Direction
                 | "Validated"
                 | "En319132"
                 | "Refuse"
+                | "Refused"
                 | "Required",
             ),
         )

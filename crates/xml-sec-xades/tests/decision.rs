@@ -19,8 +19,8 @@ use structured_pkix::temporal::{Instant, LeapTable};
 use xml_sec::XmlDocument;
 use xml_sec::error::account_refusal;
 use xml_sec::policy::{
-    CertificateSignatureAlgorithms, Instant as PolicyInstant, ManifestProcessing, RsaPssPermission,
-    VerificationPolicy, VerificationTrustMode, XadesSyntax,
+    CertificateSignatureAlgorithms, Instant as PolicyInstant, ManifestProcessing,
+    OcspResponderByKey, RsaPssPermission, VerificationPolicy, VerificationTrustMode, XadesSyntax,
 };
 use xml_sec::provider::X509SignatureAlgorithm;
 use xml_sec::xmldsig::{
@@ -251,7 +251,13 @@ impl<'a> Case<'a> {
             .session_digests
             .map(|digests| digests.map(|digests| digests.iter().copied().collect()));
         policy.digest_algorithms = signed;
-        policy.key_trust.ocsp_identification_digests = ocsp;
+        policy.key_trust.ocsp_responder_by_key = match &ocsp {
+            Some(admitted) if !admitted.contains(&DigestAlgorithm::Sha1) => {
+                OcspResponderByKey::Refused
+            }
+            _ => OcspResponderByKey::Accepted,
+        };
+        policy.key_trust.ocsp_cert_id_digests = ocsp;
         if !self.judges_chains {
             policy.key_trust.verify_x509_chains = false;
             policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
@@ -1688,6 +1694,8 @@ mod identified {
     /// About the same serial number of an authority with the same name and
     /// another key.
     pub(super) const OTHER_ISSUER_SHA1_BY_KEY: usize = 8;
+    /// Two entries about the signer, one for each hash, in both orders.
+    pub(super) const GOOD_IN_TWO_HASHES: [usize; 2] = [9, 10];
 }
 
 /// `visitor` over the decision where `answers`, the objects of
@@ -1742,8 +1750,7 @@ fn the_key_trust_policy_admits_the_hashes_that_identify_a_status() {
     let ends_with_refusal = |answer, digests| {
         let refusal = attempted(answer, digests).expect_err("the policy refuses the hash");
         assert!(
-            format!("{refusal:?}")
-                .contains("Policy(Algorithm { operation: \"OCSP identification\""),
+            format!("{refusal:?}").contains("Policy(Algorithm { operation: \"OCSP "),
             "{answer}: {refusal:?}"
         );
         assert_eq!(refusal.account_refusal(), None);
@@ -1775,6 +1782,18 @@ fn the_key_trust_policy_admits_the_hashes_that_identify_a_status() {
     // An answer about the certificate of another authority says nothing, the
     // hash of its issuer being admitted.
     assert_eq!(judged(OTHER_ISSUER_SHA1_BY_KEY, admitted).0, missing);
+    // RFC 9919 §3.2.1 lets a response answer once for each hash and ranks
+    // neither entry. Two that match are ambiguous, in either order, and one
+    // the policy refuses is not passed over in favor of the other.
+    for answer in GOOD_IN_TWO_HASHES {
+        let (decision, status) = judged(answer, admitted);
+        assert_eq!(decision, missing, "{answer}");
+        assert!(
+            !matches!(status, Some(Status::NotRevoked { .. })),
+            "{status:?}"
+        );
+        ends_with_refusal(answer, refused);
+    }
 }
 
 #[test]

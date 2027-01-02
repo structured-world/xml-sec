@@ -4,6 +4,8 @@ use super::{
     DigestAlgorithm, DsigError, MemoryError, NodeIdentity, ReferenceProcessingError,
     VerifiedSession, Work, XMLDSIG_NS,
 };
+#[cfg(feature = "cms")]
+use crate::xmldsig::ocsp::{OcspIdentificationDigest, Purpose};
 use crate::xmldsig::uri::BareNameNode;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -256,15 +258,34 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         crate::xmldsig::cms::CmsProvider::new(self.context.provider, &self.context.policy)
     }
 
-    /// The hashes that identify certificates in OCSP responses, through this
+    /// The issuer hashes of a `CertID` in an OCSP response, through this
     /// operation's provider and under
-    /// [`KeyTrustPolicy::ocsp_identification_digests`](crate::policy::KeyTrustPolicy::ocsp_identification_digests).
+    /// [`KeyTrustPolicy::ocsp_cert_id_digests`](crate::policy::KeyTrustPolicy::ocsp_cert_id_digests).
     #[cfg(feature = "cms")]
-    pub fn ocsp_identification_digest(&self) -> crate::xmldsig::ocsp::OcspIdentificationDigest<'_> {
-        crate::xmldsig::ocsp::OcspIdentificationDigest::new(
-            self.context.provider,
-            &self.context.policy.key_trust,
-        )
+    pub fn ocsp_cert_id_digest(&self) -> OcspIdentificationDigest<'_> {
+        self.ocsp_digest(Purpose::CertId)
+    }
+
+    /// The key hash that names an OCSP responder, through this operation's
+    /// provider and under
+    /// [`KeyTrustPolicy::ocsp_responder_by_key`](crate::policy::KeyTrustPolicy::ocsp_responder_by_key).
+    #[cfg(feature = "cms")]
+    pub fn ocsp_responder_key_digest(&self) -> OcspIdentificationDigest<'_> {
+        self.ocsp_digest(Purpose::ResponderKey)
+    }
+
+    /// Both of the above, for a check that takes one digest. A request for
+    /// SHA-1 does not say which of them it is for, so it needs both
+    /// permissions.
+    #[cfg(feature = "cms")]
+    pub fn ocsp_identification_digest(&self) -> OcspIdentificationDigest<'_> {
+        self.ocsp_digest(Purpose::Either)
+    }
+
+    #[cfg(feature = "cms")]
+    fn ocsp_digest(&self, purpose: Purpose) -> OcspIdentificationDigest<'_> {
+        let context = &self.context;
+        OcspIdentificationDigest::new(context.provider, &context.policy.key_trust, purpose)
     }
 
     /// This verified request's own execution. A continuation that funds its

@@ -927,7 +927,7 @@ fn cleared_responders<'p, 'd, W: Work>(
     evidence: &Evidence<'d>,
 ) -> Result<OwnedVec<Cleared<'p, 'd>>, StatusError> {
     let (memory, others) = (evidence.memory, authorities.others);
-    let digest = session.ocsp_identification_digest();
+    let digest = session.ocsp_responder_key_digest();
     let mut cleared = memory.vector();
     for statement in found.assessment.statements() {
         let unchecked = Finding::Unusable(Unusable::ResponderRevocationUnchecked);
@@ -1007,6 +1007,7 @@ fn assess<'p, 'd, W: Work>(
         watch: &(),
         recognizer: &(),
     };
+    // The assessment matches responders and `CertID`s with one digest.
     let digest = session.ocsp_identification_digest();
     let assess = |sources: &[Source<'_, 'd>]| {
         revocation::assess(path, member, sources, &query, &context, &verifier, &digest)

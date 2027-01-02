@@ -1201,28 +1201,36 @@ fn a_responder_named_by_key_hash_is_authenticated() {
 
 #[test]
 fn the_level_identifies_a_responder_under_the_key_trust_policy() {
-    // The SHA-1 key hash selects a certificate, so the list for the digests of
-    // signed data neither admits nor refuses it (RFC 6960 §4.2.1).
-    use xml_sec::xmldsig::DigestAlgorithm;
-    let sha1_for = |signed: bool, ocsp: bool| {
-        let list = |admitted: bool| {
-            let sha1 = admitted.then_some(DigestAlgorithm::Sha1);
-            Some(sha1.into_iter().chain([DigestAlgorithm::Sha256]).collect())
-        };
+    // The SHA-1 key hash selects a certificate, so neither the digests of
+    // signed data nor those of a CertID admit or refuse it (RFC 6960 §4.2.1).
+    use xml_sec::policy::OcspResponderByKey::{self, Accepted, Refused};
+    use xml_sec::xmldsig::DigestAlgorithm::{self, Sha1, Sha256};
+    let under = |signed: &[DigestAlgorithm], cert_id: &[DigestAlgorithm], by_key| {
+        let by_key: OcspResponderByKey = by_key;
         let mut policy = VerificationPolicy {
-            digest_algorithms: list(signed),
+            digest_algorithms: Some(signed.iter().copied().collect()),
             ..VerificationPolicy::default()
         };
-        policy.key_trust.ocsp_identification_digests = list(ocsp);
+        policy.key_trust.ocsp_cert_id_digests = Some(cert_id.iter().copied().collect());
+        policy.key_trust.ocsp_responder_by_key = by_key;
         every_signature_under(policy, B_LT_BY_KEY, Requirements::LongTerm)
     };
-    assert_eq!(sha1_for(false, true), ["Ok(Assessed(true))"]);
-    let refused = sha1_for(true, false);
-    assert!(
-        refused[0].starts_with("Err(Status(Digest(Policy(Algorithm {")
-            && refused[0].contains("OCSP identification"),
-        "{refused:?}"
+    let refusal = |found: Vec<String>, operation: &str| {
+        assert!(
+            found[0].starts_with("Err(Status(Digest(Policy(Algorithm {")
+                && found[0].contains(operation),
+            "{found:?}"
+        );
+    };
+    assert_eq!(
+        under(&[Sha256], &[Sha1, Sha256], Accepted),
+        ["Ok(Assessed(true))"]
     );
+    refusal(
+        under(&[Sha1, Sha256], &[Sha1, Sha256], Refused),
+        "OCSP responder key hash",
+    );
+    refusal(under(&[Sha1, Sha256], &[], Accepted), "OCSP CertID");
 }
 
 #[test]

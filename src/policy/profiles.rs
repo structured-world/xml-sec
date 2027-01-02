@@ -5,11 +5,11 @@ use super::clock::Instant;
 use super::{
     AbsentPrefixList, CrlIssuerAnchor, DhKeyValueGroup, DigestAlgorithm, EmptyX509Values,
     ExternalResourceFragments, KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm,
-    KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourceKind, KeySourcePolicy,
-    PolicyViolation, RelationshipTargetModeSemantics, RequestSelections, RsaPssPermission,
-    SameDocumentIdSemantics, SignatureAlgorithm, SigningPolicy, TransformPolicy, TrustAnchorSigner,
-    UnknownX509CertificateSemantics, UriPolicy, UriTypeSet, VerificationPolicy, X509NameSyntax,
-    XadesSyntax, XsltStylesheetSemantics,
+    KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourceKind, KeySourcePolicy, KeyTrustPolicy,
+    OcspResponderByKey, PolicyViolation, RelationshipTargetModeSemantics, RequestSelections,
+    RsaPssPermission, SameDocumentIdSemantics, SignatureAlgorithm, SigningPolicy, TransformPolicy,
+    TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy, UriTypeSet, VerificationPolicy,
+    X509NameSyntax, XadesSyntax, XsltStylesheetSemantics,
 };
 #[cfg(feature = "xmlenc")]
 use super::{
@@ -658,6 +658,18 @@ const SHA1_SIGNATURES: [SignatureAlgorithm; 4] = [
     SignatureAlgorithm::RsaPssSha1,
 ];
 
+/// A profile admits the `digests` it verifies for a `CertID` too, and a
+/// responder named by its key when SHA-1, the hash of that name (RFC 6960
+/// §4.2.1), is one of them.
+fn admit_ocsp_identification(trust: &mut KeyTrustPolicy, digests: BTreeSet<DigestAlgorithm>) {
+    trust.ocsp_responder_by_key = if digests.contains(&DigestAlgorithm::Sha1) {
+        OcspResponderByKey::Accepted
+    } else {
+        OcspResponderByKey::Refused
+    };
+    trust.ocsp_cert_id_digests = Some(digests);
+}
+
 /// `compatibility` selects libxmlsec1's verification rules, `post_quantum`
 /// whether its post-quantum methods come with them.
 fn verification_profile(
@@ -708,7 +720,7 @@ fn verification_profile(
         transforms: transforms.clone(),
         ..VerificationPolicy::default()
     };
-    verification.key_trust.ocsp_identification_digests = Some(digests);
+    admit_ocsp_identification(&mut verification.key_trust, digests);
     verification.key_trust.parameterized_rsa_pss = verification.parameterized_rsa_pss;
     if conformant {
         verification.key_trust.allowed_legacy_signature_algorithms = verification

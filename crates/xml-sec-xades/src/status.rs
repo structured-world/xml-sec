@@ -181,7 +181,6 @@ struct Pools<'x> {
 /// authenticate.
 fn pools<'x, W: Work>(
     session: &VerifiedSession<'_, '_, '_, W>,
-    digest: &OcspIdentificationDigest<'_>,
     authorities: &Authorities<'x>,
     sources: &StatusSources<'_, 'x>,
 ) -> Result<Pools<'x>, StatusError> {
@@ -196,9 +195,9 @@ fn pools<'x, W: Work>(
     for list in rest_deltas {
         deltas.try_push(list).map_err(Error::from)?;
     }
-    let mut signed = signed_responses(session, digest, authorities, responses_first)?;
+    let mut signed = signed_responses(session, authorities, responses_first)?;
     let supplied_responses = signed.len();
-    for response in signed_responses(session, digest, authorities, responses_rest)? {
+    for response in signed_responses(session, authorities, responses_rest)? {
         signed.try_push(response).map_err(Error::from)?;
     }
     Ok(Pools {
@@ -268,12 +267,12 @@ fn authenticated_lists<'x, W: Work>(
 /// RFC 6960 §4.2.2.2 authorization is a separate per-target decision.
 fn signed_responses<'x, W: Work>(
     session: &VerifiedSession<'_, '_, '_, W>,
-    digest: &OcspIdentificationDigest<'_>,
     authorities: &Authorities<'x>,
     responses: &[&'x BasicResponse<'x>],
 ) -> Result<OwnedVec<SignedResponse<'x, 'x>>, StatusError> {
     let memory = authorities.memory;
     let verifier = session.revocation_verifier();
+    let digest = session.ocsp_responder_key_digest();
     let mut signed = memory.vector();
     for response in responses {
         // RFC 6960 §4.2.1: a response may carry no certificates, so its signer
@@ -286,7 +285,7 @@ fn signed_responses<'x, W: Work>(
         {
             let key = EffectiveKey::standing(candidate.tbs().public_key());
             let answer = response
-                .authenticate_signature(candidate, key, &verifier, digest, memory)
+                .authenticate_signature(candidate, key, &verifier, &digest, memory)
                 .map_err(|error| match error {
                     SignatureError::Processing(error) => StatusError::Pkix(error),
                     SignatureError::Verification(error) => StatusError::Verification(error),
@@ -729,8 +728,8 @@ pub(crate) fn with_statuses<'x, W: Work, R>(
     then: impl for<'v> FnOnce(&'v [&'v PathStatuses<'v, 'x, 'x>], &'v [AuthorityNode<'v, 'x, 'x>]) -> R,
 ) -> Result<Result<R, StatusFailure>, StatusError> {
     let memory = authorities.memory;
-    let digest = session.ocsp_identification_digest();
-    let pools = pools(session, &digest, authorities, sources)?;
+    let pools = pools(session, authorities, sources)?;
+    let digest = session.ocsp_cert_id_digest();
     let engine = Engine {
         session,
         digest: &digest,

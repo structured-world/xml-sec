@@ -5,6 +5,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
+#[cfg(feature = "cms")]
+use xml_sec::policy::OcspResponderByKey;
 use xml_sec::policy::{PolicyViolation, SameDocumentIdSemantics, VerificationPolicy};
 use xml_sec::provider::ProviderError;
 use xml_sec::{XmlDocument, xmldsig::*};
@@ -155,7 +157,8 @@ fn a_hash_admitted_for_ocsp_identification_protects_no_data() {
     });
     let reversed = |policy: &mut VerificationPolicy| {
         policy.digest_algorithms = Some([sha1, DigestAlgorithm::Sha256].into());
-        policy.key_trust.ocsp_identification_digests = Some([DigestAlgorithm::Sha256].into());
+        policy.key_trust.ocsp_cert_id_digests = Some([DigestAlgorithm::Sha256].into());
+        policy.key_trust.ocsp_responder_by_key = OcspResponderByKey::Refused;
     };
     with_session_in(reversed, |session, work| {
         assert!(Digest::start(&session.cms_provider(), &sha1, work).is_ok());
@@ -163,12 +166,51 @@ fn a_hash_admitted_for_ocsp_identification_protects_no_data() {
         assert!(Digest::start(&ocsp, &DigestAlgorithm::Sha256, work).is_ok());
         assert!(matches!(
             Digest::start(&ocsp, &sha1, work),
-            Err(CmsProviderError::Policy(PolicyViolation::Algorithm {
-                operation: "OCSP identification",
-                ..
-            }))
+            Err(CmsProviderError::Policy(PolicyViolation::Algorithm { .. }))
         ));
     });
+}
+
+#[cfg(feature = "cms")]
+#[test]
+fn the_hash_of_a_cert_id_and_of_a_responder_key_are_permitted_apart() {
+    // RFC 6960 §4.1.1 lets a CertID choose its hash, §4.2.1 fixes that of a
+    // key. Either permission alone serves its own purpose, and a request that
+    // may be for both needs both.
+    use structured_asn1::digest::Digest;
+    use xml_sec::xmldsig::cms::CmsProviderError;
+    let sha1 = DigestAlgorithm::Sha1;
+    for by_key in [OcspResponderByKey::Accepted, OcspResponderByKey::Refused] {
+        let named_by_key = by_key == OcspResponderByKey::Accepted;
+        let configure = |policy: &mut VerificationPolicy| {
+            let sha256 = DigestAlgorithm::Sha256;
+            policy.key_trust.ocsp_cert_id_digests = Some(if named_by_key {
+                [sha256].into()
+            } else {
+                [sha1, sha256].into()
+            });
+            policy.key_trust.ocsp_responder_by_key = by_key;
+        };
+        with_session_in(configure, |session, work| {
+            let refused = |digest: &xml_sec::xmldsig::ocsp::OcspIdentificationDigest<'_>| {
+                match Digest::start(digest, &sha1, work) {
+                    Ok(_) => None,
+                    Err(CmsProviderError::Policy(PolicyViolation::Algorithm {
+                        operation, ..
+                    })) => Some(operation),
+                    Err(other) => panic!("{other:?}"),
+                }
+            };
+            let cert_id = named_by_key.then_some("OCSP CertID");
+            let key = (!named_by_key).then_some("OCSP responder key hash");
+            assert_eq!(refused(&session.ocsp_cert_id_digest()), cert_id);
+            assert_eq!(refused(&session.ocsp_responder_key_digest()), key);
+            assert_eq!(
+                refused(&session.ocsp_identification_digest()),
+                cert_id.or(key)
+            );
+        });
+    }
 }
 
 #[test]

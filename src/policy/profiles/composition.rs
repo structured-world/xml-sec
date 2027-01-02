@@ -3,10 +3,10 @@ use crate::policy::{
     AbsentPrefixList, CertificateSignatureAlgorithms, DetachedDigestAttestation, DsaKeyPolicy,
     EmptyDigestInput, EmptyX509Values, ExternalResourceFragments, HmacPolicy,
     KemContentAuthentication, KemSignatureTrust, KeyDerivationAlgorithm, KeyEstablishmentPolicy,
-    KeySourcePolicy, KeyTrustPolicy, ManifestProcessing, PolicyViolation, ResourcePolicy,
-    RsaKeyPolicy, RsaPssPermission, SigningPolicy, StreamingSourceReplay, TimestampTokenEncoding,
-    TransformPolicy, TrustAnchorSigner, UriPolicy, VerificationPolicy, VerificationTrustMode,
-    XadesSyntax, XmlInputPolicy,
+    KeySourcePolicy, KeyTrustPolicy, ManifestProcessing, OcspResponderByKey, PolicyViolation,
+    ResourcePolicy, RsaKeyPolicy, RsaPssPermission, SigningPolicy, StreamingSourceReplay,
+    TimestampTokenEncoding, TransformPolicy, TrustAnchorSigner, UriPolicy, VerificationPolicy,
+    VerificationTrustMode, XadesSyntax, XmlInputPolicy,
 };
 #[cfg(feature = "xmlenc")]
 use crate::policy::{
@@ -548,12 +548,19 @@ fn key_trust(a: &KeyTrustPolicy, b: &KeyTrustPolicy) -> Result<KeyTrustPolicy, P
             a.certificate_signature_algorithms.as_ref(),
             b.certificate_signature_algorithms.as_ref(),
         ),
-        ocsp_identification_digests: algorithms(
-            a.ocsp_identification_digests.as_ref(),
-            b.ocsp_identification_digests.as_ref(),
-            |v| a.check_ocsp_identification_digest(v).is_ok(),
-            |v| b.check_ocsp_identification_digest(v).is_ok(),
+        ocsp_cert_id_digests: algorithms(
+            a.ocsp_cert_id_digests.as_ref(),
+            b.ocsp_cert_id_digests.as_ref(),
+            |v| a.check_ocsp_cert_id_digest(v).is_ok(),
+            |v| b.check_ocsp_cert_id_digest(v).is_ok(),
         ),
+        ocsp_responder_by_key: if a.ocsp_responder_by_key == OcspResponderByKey::Accepted
+            && b.ocsp_responder_by_key == OcspResponderByKey::Accepted
+        {
+            OcspResponderByKey::Accepted
+        } else {
+            OcspResponderByKey::Refused
+        },
         rsa_keys: rsa(a.rsa_keys, b.rsa_keys),
         dsa_keys: dsa(a.dsa_keys, b.dsa_keys),
         allowed_extended_key_usages: set(

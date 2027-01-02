@@ -564,7 +564,7 @@ fn hashes_of_ocsp_identification_are_configured_apart_from_signed_data() {
     // effective policy changes with it.
     const SHA1: &str = "http://www.w3.org/2000/09/xmldsig#sha1";
     const SHA256: &str = "http://www.w3.org/2001/04/xmlenc#sha256";
-    const FIELD: &str = "verification.key_trust.ocsp_identification_digests";
+    const FIELD: &str = "verification.key_trust.ocsp_cert_id_digests";
     let under = |base: &str, settings: &str| {
         let text = format!("schema_version = 1\n[profiles.team]\nbase = '{base}'\n{settings}");
         let config = Configuration::from_str(&text, LoadLimits::default());
@@ -574,8 +574,12 @@ fn hashes_of_ocsp_identification_are_configured_apart_from_signed_data() {
         let table = "[profiles.team.verification.key_trust]";
         under(
             base,
-            &format!("{table}\nocsp_identification_digests = [{digests}]"),
+            &format!("{table}\nocsp_cert_id_digests = [{digests}]"),
         )
+    };
+    let by_key = |base: &str, value: &str| {
+        let table = "[profiles.team.verification.key_trust]";
+        under(base, &format!("{table}\nocsp_responder_by_key = '{value}'"))
     };
     let whole = under("XadesConformant", "");
     let both = listed("XadesConformant", &format!("'{SHA1}', '{SHA256}'"));
@@ -601,6 +605,27 @@ fn hashes_of_ocsp_identification_are_configured_apart_from_signed_data() {
     // A base without SHA-1 does not gain it from the list.
     let asked = listed("Modern", &format!("'{SHA1}', '{SHA256}'"));
     assert_eq!(asked.diff(&listed("Modern", &format!("'{SHA256}'"))), []);
+    // The responder named by its key is a field of its own, under the same
+    // rules.
+    let refused = by_key("XadesConformant", "Refused");
+    for (from, to, direction) in [
+        (&whole, &refused, Direction::Restrictive),
+        (&refused, &whole, Direction::Relaxing),
+    ] {
+        let changes = from.diff(to);
+        let changes: Vec<_> = changes
+            .iter()
+            .map(|change| (change.field.as_str(), change.direction))
+            .collect();
+        let field = "verification.key_trust.ocsp_responder_by_key";
+        assert_eq!(changes, [(field, direction)]);
+    }
+    let output = refused.to_toml().expect("canonical output");
+    let restored = Configuration::from_str(&output, LoadLimits::default());
+    let restored = effective(&restored.expect("strict config"), "effective");
+    assert_eq!(refused.diff(&restored), []);
+    let asked = by_key("Modern", "Accepted");
+    assert_eq!(asked.diff(&under("Modern", "")), []);
 }
 
 #[test]
