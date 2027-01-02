@@ -302,6 +302,26 @@ fn a_critical_extension_that_is_not_understood_refuses_the_list() {
             assert!(current.qualifications.is_empty());
         });
     }
+    // A service of the same list still has its own, and only those.
+    let state = state(
+        "CA",
+        &certificate(THIRD.certificate),
+        GRANTED,
+        "2016-07-01T00:00:00Z",
+        &extension(true, &misplaced),
+    );
+    let services = [service(&state, &[])];
+    let mixed = provider("First", &extension(false, &misplaced), &services);
+    with_record(&mixed, |list| {
+        let current = list.providers()[0].services[0].current();
+        assert_eq!(current.qualifications.len(), 1);
+        assert!(current.qualifications[0].critical);
+    });
+    let refused = refusal(
+        &provider("First", &extension(true, &misplaced), &services),
+        "",
+    );
+    assert!(matches!(refused, Refusal::CriticalExtension), "{refused:?}");
 }
 
 #[test]
