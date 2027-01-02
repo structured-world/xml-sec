@@ -140,8 +140,11 @@ national list. The `eu` module has the example.
   before. The signer of that one still has to be named by the current LOTL.
 - `next_authority` follows a new signer, a new location and a new publication
   that a pivot confirms. `unconfirmed_publication` names one that none does.
-- Keep the publications, the authority and the time of a generation, and the
-  same steps rebuild it. This is also how you answer for a past date.
+- Keep the publications, the authority, the time and `accepted()` of a
+  generation, and the same steps rebuild it after a restart. `accepted()` is the
+  newest list of each territory so far: pass it on, and nothing older follows,
+  even where the signer changed. Without it, the steps rebuild a generation of
+  the past to answer for that date.
 - An expired LOTL is refused. An expired national list is accepted, and
   `freshness` says so: whether to rely on it is your decision.
 - `TrustedList` has every provider, service, past status, qualifier and

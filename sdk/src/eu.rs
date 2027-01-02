@@ -17,9 +17,13 @@
 //! 4. [`Update::finish`] makes the new [`Generation`]. Until then, and if the
 //!    update is dropped, the previous one is unchanged.
 //!
-//! To keep a generation, an application stores the publications, the authority
-//! and the time. The same steps at that time rebuild it, without a previous
-//! generation, and authenticate everything again.
+//! To keep a generation, an application stores the authority, the time, the
+//! LOTL, what [`Lotl::needed`] named, the national lists in use and
+//! [`Generation::accepted`]. The same steps at that time rebuild it, without a
+//! previous generation, and authenticate everything again.
+//! [`Request::accepted`] then bounds the next updates as before: a list that is
+//! no longer in use, such as after a change of its signer, cannot be replaced
+//! by an older one.
 //!
 //! A generation says which lists are authentic and what they state. It makes
 //! nothing in them a trust anchor.
@@ -40,7 +44,7 @@
 //! ) -> Result<Generation, Box<dyn std::error::Error>> {
 //!     let importer = Importer::new(RustCryptoProvider, PolicyProfile::Xades)?;
 //!     let operation = Operation::new(account, None);
-//!     let request = Request { authority, at, utc, previous };
+//!     let request = Request { authority, at, utc, previous, accepted: &[] };
 //!     let lotl = importer.open(&fetch(&authority.location)?, request, &operation)?;
 //!
 //!     let mut fetched = Vec::new();
@@ -81,7 +85,7 @@ use alloc::vec::Vec;
 use structured_asn1::memory::{MemoryError, Work};
 use xml_sec::policy::{TrustAnchorSigner, XadesSyntax};
 
-pub use update::{Availability, Generation, Lotl, Update};
+pub use update::{Accepted, Availability, Generation, Lotl, Update};
 
 use crate::format::Operation;
 use crate::xades::{CryptoProvider, PolicyProfile, Xades, XadesPolicy};
@@ -110,10 +114,14 @@ pub struct Request<'r> {
     pub at: i64,
     /// The leap seconds known.
     pub utc: &'r Utc,
-    /// The active generation. Nothing older than what it holds is accepted,
-    /// and its lists stay until a newer one is admitted. It has to come from
-    /// an importer with a policy at least as strict.
+    /// The active generation. Nothing older than what was accepted up to it is
+    /// accepted now. Each of its lists stays until a newer one is admitted, as
+    /// long as the LOTL names its signer. It has to come from an importer with
+    /// a policy at least as strict.
     pub previous: Option<&'r Generation>,
+    /// What [`Generation::accepted`] said of a generation that is rebuilt from
+    /// storage to become the active one. Otherwise empty.
+    pub accepted: &'r [Accepted],
 }
 
 /// Why an update, or a step of it, was not carried out. Nothing changed, and

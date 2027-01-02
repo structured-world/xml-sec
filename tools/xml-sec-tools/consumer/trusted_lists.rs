@@ -3,16 +3,18 @@
 //! publications, which stands for the network.
 //!
 //! It stores the bytes of every publication by digest, and one index of the
-//! generation in use. Replacing the index is a rename, so a process that stops
-//! at any point leaves the former generation or the new one.
+//! generation in use. A file appears under its name complete, by a rename, and
+//! the index is replaced last, so a process that stops at any point leaves the
+//! former generation or the new one.
 
 use std::error::Error;
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use structured_signature::eu::{
-    Authority, Availability, Generation, Importer, Refusal, Request, UpdateError,
+    Accepted, Authority, Availability, Generation, Importer, Refusal, Request, UpdateError,
 };
 use structured_signature::format::Operation;
 use structured_signature::{
@@ -30,7 +32,7 @@ struct Network(PathBuf);
 impl Network {
     fn fetch(&self, location: &str) -> Outcome<Vec<u8>> {
         let name = match location {
-            "https://AA.example/list" => "aa-1.xml",
+            "https://AA.example/list" => "aa-2.xml",
             "https://BB.example/list" => "bb-1.xml",
             _ => location.rsplit('/').next().unwrap_or_default(),
         };
@@ -43,10 +45,12 @@ struct Kept {
     at: i64,
     authority: Authority,
     lotl: Vec<u8>,
-    /// Pivots, by their location.
+    /// What the LOTL needed, by location: its pivots, and itself if it moved.
     publications: Vec<(String, Vec<u8>)>,
     /// National lists, by their territory.
     lists: Vec<(String, Vec<u8>)>,
+    /// The newest list so far of each territory.
+    accepted: Vec<Accepted>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -67,6 +71,24 @@ impl Store {
         self.0.join(digest)
     }
 
+    /// Put a complete file under `name`, or leave the one that is there.
+    fn write(&self, name: &str, bytes: &[u8]) -> Outcome<()> {
+        let unfinished = self.0.join("unfinished");
+        let mut file = std::fs::File::create(&unfinished)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(std::fs::rename(unfinished, self.0.join(name))?)
+    }
+
+    /// Store a publication. The index in use may name the same one, which is
+    /// left alone then.
+    fn keep(&self, digest: &str, bytes: &[u8]) -> Outcome<()> {
+        if self.object(digest).exists() {
+            return Ok(());
+        }
+        self.write(digest, bytes)
+    }
+
     /// Make `kept`, which `generation` was built from, the one in use.
     fn replace(&self, kept: &Kept, generation: &Generation) -> Outcome<()> {
         let authority = &kept.authority;
@@ -78,24 +100,29 @@ impl Store {
             writeln!(index, "certificate {}", hex(certificate))?;
         }
         let digest = hex(generation.lotl().sha256());
-        std::fs::write(self.object(&digest), &kept.lotl)?;
+        self.keep(&digest, &kept.lotl)?;
         writeln!(index, "lotl {digest}")?;
-        for (pivot, (location, bytes)) in generation.pivots().zip(&kept.publications) {
-            let digest = hex(pivot.sha256());
-            std::fs::write(self.object(&digest), bytes)?;
-            writeln!(index, "pivot {digest} {location}")?;
+        // In the order of `Lotl::needed`.
+        let needed = generation.pivots().chain([generation.lotl()]);
+        for (list, (location, bytes)) in needed.zip(&kept.publications) {
+            let digest = hex(list.sha256());
+            self.keep(&digest, bytes)?;
+            writeln!(index, "needed {digest} {location}")?;
         }
         for (territory, bytes) in &kept.lists {
             let Some(Availability::Listed(list)) = generation.list(territory) else {
                 continue;
             };
             let digest = hex(list.sha256());
-            std::fs::write(self.object(&digest), bytes)?;
+            self.keep(&digest, bytes)?;
             writeln!(index, "list {digest} {territory}")?;
         }
-        std::fs::write(self.0.join("index.new"), index)?;
-        std::fs::rename(self.0.join("index.new"), self.0.join("index"))?;
-        Ok(())
+        for newest in generation.accepted() {
+            let digest = hex(&newest.sha256);
+            let (number, territory) = (newest.sequence_number, &newest.territory);
+            writeln!(index, "accepted {digest} {number} {territory}")?;
+        }
+        self.write("index", index.as_bytes())
     }
 
     fn load(&self) -> Outcome<Kept> {
@@ -109,6 +136,7 @@ impl Store {
             lotl: Vec::new(),
             publications: Vec::new(),
             lists: Vec::new(),
+            accepted: Vec::new(),
         };
         for line in std::fs::read_to_string(self.0.join("index"))?.lines() {
             let (kind, value) = line.split_once(' ').ok_or("an index line")?;
@@ -119,7 +147,16 @@ impl Store {
                 "location" => kept.authority.location = value.into(),
                 "certificate" => kept.authority.certificates.push(unhex(value)?),
                 "lotl" => kept.lotl = std::fs::read(self.object(digest))?,
-                "pivot" => kept
+                "accepted" => {
+                    let (number, territory) = name.split_once(' ').ok_or("a territory")?;
+                    let sha256 = unhex(digest)?;
+                    kept.accepted.push(Accepted {
+                        territory: territory.into(),
+                        sequence_number: number.parse()?,
+                        sha256: sha256.try_into().map_err(|_| "a digest")?,
+                    });
+                }
+                "needed" => kept
                     .publications
                     .push((name.into(), std::fs::read(self.object(digest))?)),
                 "list" => kept
@@ -154,6 +191,7 @@ impl Application {
             at: kept.at,
             utc: &self.utc,
             previous: None,
+            accepted: &kept.accepted,
         };
         let publications: Vec<_> = kept
             .publications
@@ -187,6 +225,7 @@ impl Application {
             publications: Vec::new(),
             // What stays accepted stays stored.
             lists: active.map_or_else(Vec::new, |(kept, _)| kept.lists.clone()),
+            accepted: Vec::new(),
         };
         let account = account();
         let operation = Operation::new(&account, None);
@@ -195,6 +234,7 @@ impl Application {
             at: kept.at,
             utc: &self.utc,
             previous: active.map(|(_, generation)| generation),
+            accepted: &[],
         };
         let opened = self.importer.open(&kept.lotl, request, &operation)?;
         for location in opened.needed() {
@@ -220,8 +260,25 @@ impl Application {
             kept.lists.push((territory, bytes));
         }
         let generation = update.finish();
+        kept.accepted = generation.accepted().to_vec();
         Ok((kept, generation))
     }
+}
+
+/// Require that `refused` is so as a list number 1 after number 2.
+fn rolled_back<T>(refused: Outcome<T>) -> Outcome<()> {
+    let refused = refused.err().ok_or("a rollback was accepted")?;
+    assert!(matches!(
+        refused.downcast_ref(),
+        Some(UpdateError::Refused {
+            reason: Refusal::Rollback {
+                active: 2,
+                offered: 1
+            },
+            ..
+        })
+    ));
+    Ok(())
 }
 
 fn main() -> Outcome<()> {
@@ -268,18 +325,22 @@ fn main() -> Outcome<()> {
 
     // The older LOTL is authentic and comes too late.
     let active_parts = Some((&kept, &active));
-    let refused = application.refresh("lotl-1.xml", &[], active_parts, &journal);
-    let refused = refused.err().ok_or("a rollback was accepted")?;
+    rolled_back(application.refresh("lotl-1.xml", &[], active_parts, &journal))?;
+
+    // The LOTL moved and names another signer for AA, whose list is not there
+    // yet. After a restart the new signer cannot go back to an older one.
+    let (kept, generation) = application.refresh("lotl-3.xml", &[], active_parts, &journal)?;
+    application.store.replace(&kept, &generation)?;
+    let (kept, active) = application.restore()?;
     assert!(matches!(
-        refused.downcast_ref(),
-        Some(UpdateError::Refused {
-            reason: Refusal::Rollback {
-                active: 2,
-                offered: 1
-            },
-            ..
-        })
+        active.list("AA"),
+        Some(Availability::Unauthorized)
     ));
+    assert!(matches!(active.list("BB"), Some(Availability::Listed(_))));
+    let moved = active.next_authority().location;
+    assert_eq!(moved, "https://lists.example/lotl-3.xml");
+    let active_parts = Some((&kept, &active));
+    rolled_back(application.refresh("lotl-3.xml", &["AA"], active_parts, &journal))?;
     println!("trusted lists: bootstrap, interrupted update, new signer, restart, rollback refused");
     Ok(())
 }

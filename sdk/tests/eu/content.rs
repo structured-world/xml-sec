@@ -286,9 +286,22 @@ fn a_critical_extension_that_is_not_understood_refuses_the_list() {
         assert!(matches!(reason, Refusal::CriticalExtension), "{reason:?}");
     }
 
-    // One that is not critical may be ignored.
-    let ignored = held(&extension(false, unknown));
-    with_record(&ignored, |list| assert_eq!(list.providers().len(), 1));
+    // One that is not critical may be ignored, also one that means something
+    // in another place.
+    let misplaced = qualifications(
+        "<sie:CriteriaList assert=\"all\"><sie:KeyUsage>\
+         <sie:KeyUsageBit name=\"nonRepudiation\">true</sie:KeyUsageBit>\
+         </sie:KeyUsage></sie:CriteriaList>",
+    );
+    for ignored in [
+        held(&extension(false, unknown)),
+        held_by(&extension(false, &misplaced), ""),
+    ] {
+        with_record(&ignored, |list| {
+            let current = list.providers()[0].services[0].current();
+            assert!(current.qualifications.is_empty());
+        });
+    }
 }
 
 #[test]
@@ -372,6 +385,7 @@ fn a_record_outlives_its_document_and_pays_for_itself() {
             at: world.at,
             utc: &world.utc,
             previous: None,
+            accepted: &[],
         };
         let opened = world.importer.open(&lotl, request, &operation);
         let update = opened.and_then(|lotl| lotl.authenticate(&[], &operation));

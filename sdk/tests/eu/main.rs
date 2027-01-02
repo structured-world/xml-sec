@@ -14,7 +14,8 @@ use std::sync::atomic::AtomicBool;
 
 use lists::{FIRST, LOTL, List, NATIONAL, Operator, Pointer, SECOND, THIRD};
 use structured_signature::eu::{
-    Authority, Availability, Generation, Importer, Lotl, Refusal, Request, Update, UpdateError,
+    Accepted, Authority, Availability, Generation, Importer, Lotl, Refusal, Request, Update,
+    UpdateError,
 };
 use structured_signature::format::Operation;
 use structured_signature::trusted_list::{Freshness, TrustedList};
@@ -68,6 +69,7 @@ struct World {
     authority: Authority,
     utc: Utc,
     at: i64,
+    accepted: Vec<Accepted>,
 }
 
 impl World {
@@ -78,6 +80,7 @@ impl World {
             authority: authority(signers),
             utc: utc(),
             at: AT,
+            accepted: Vec::new(),
         }
     }
 
@@ -91,6 +94,7 @@ impl World {
             at: self.at,
             utc: &self.utc,
             previous,
+            accepted: &self.accepted,
         };
         let account = account();
         self.importer
@@ -195,6 +199,16 @@ fn the_files_of_the_example_application_are_what_their_names_say() {
         list.pointers[0].signers.push(THIRD.certificate);
         list
     };
+    // The signer of AA changes, and the LOTL moves. What is published for AA is
+    // authentic by its new signer and older than the list before.
+    let late = {
+        let mut list = moved.clone();
+        list.number = 3;
+        list.pointers[0].location = "https://lists.example/lotl-3.xml".into();
+        list.pointers[1].signers = vec![THIRD.certificate];
+        list.pointers[1].location = "https://aa.example/aa-1.xml".into();
+        list
+    };
     let directory =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/trusted-lists");
     for (name, made) in [
@@ -202,7 +216,9 @@ fn the_files_of_the_example_application_are_what_their_names_say() {
         ("lotl-1.xml", scheme(1).signed(&FIRST)),
         ("lotl-2.xml", moved.signed(&THIRD)),
         ("lotl-pivot-1.xml", pivot.signed(&FIRST)),
-        ("aa-1.xml", List::national("AA", 1).signed(&SECOND)),
+        ("lotl-3.xml", late.signed(&THIRD)),
+        ("aa-1.xml", List::national("AA", 1).signed(&THIRD)),
+        ("aa-2.xml", List::national("AA", 2).signed(&SECOND)),
         ("bb-1.xml", List::national("BB", 1).signed(&SECOND)),
     ] {
         let path = directory.join(name);
@@ -502,12 +518,91 @@ fn a_list_keeps_its_place_only_while_its_signer_is_named() {
     let newer = List::national("AA", 4).signed(&THIRD);
     admit(&mut update, "AA", &newer).expect("the list");
     assert_eq!(listed(&update.finish(), "AA").signer(), THIRD.certificate);
+}
 
-    // A territory the LOTL no longer points to has no list.
-    let mut gone = scheme(3);
+#[test]
+fn a_territory_that_comes_back_does_not_go_below_what_was_accepted() {
+    let world = World::new(&[&FIRST]);
+    let list = List::national("AA", 5).signed(&SECOND);
+    let active = world.generation(&scheme(1).signed(&FIRST), &[("AA", &list)], None);
+    let mut gone = scheme(2);
     gone.pointers.remove(1);
-    let update = world.update(&gone.signed(&FIRST), &[], Some(&active));
-    assert!(update.expect("authentic").finish().list("AA").is_none());
+    let gone = world.generation(&gone.signed(&FIRST), &[], Some(&active));
+    assert!(gone.list("AA").is_none());
+
+    let back = scheme(3).signed(&FIRST);
+    let mut update = world.update(&back, &[], Some(&gone)).expect("authentic");
+    let older = List::national("AA", 4).signed(&SECOND);
+    let (_, reason) = refused(admit(&mut update, "AA", &older));
+    assert!(matches!(
+        reason,
+        Refusal::Rollback {
+            active: 5,
+            offered: 4
+        }
+    ));
+    admit(&mut update, "AA", &list).expect("the same list");
+    assert_eq!(listed(&update.finish(), "AA").sequence_number(), 5);
+}
+
+#[test]
+fn a_rebuilt_generation_bounds_lists_that_are_no_longer_in_use() {
+    // The signer of AA changed before its new list was there, and the
+    // application restarts in between.
+    let mut world = World::new(&[&FIRST]);
+    let list = List::national("AA", 5).signed(&SECOND);
+    let before = world.generation(&scheme(1).signed(&FIRST), &[("AA", &list)], None);
+    let mut replaced = scheme(2);
+    replaced.pointers[1].signers = vec![THIRD.certificate];
+    let replaced = replaced.signed(&FIRST);
+    let active = world.generation(&replaced, &[], Some(&before));
+    let accepted = active.accepted().to_vec();
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].territory, "AA");
+    assert_eq!(accepted[0].sequence_number, 5);
+    assert_eq!(accepted[0].sha256, *listed(&before, "AA").sha256());
+
+    let older = List::national("AA", 4).signed(&THIRD);
+    // As a generation of the past it is not bound by what came later.
+    world.generation(&replaced, &[("AA", &older)], None);
+    world.accepted.clone_from(&accepted);
+    let rebuilt = world.generation(&replaced, &[], None);
+    assert!(matches!(
+        rebuilt.list("AA"),
+        Some(Availability::Unauthorized)
+    ));
+    assert!(matches!(rebuilt.list("BB"), Some(Availability::Absent)));
+    assert_eq!(rebuilt.accepted(), accepted);
+
+    // It holds for the rebuilding itself and for what follows it.
+    world.accepted.clear();
+    for previous in [None, Some(&rebuilt)] {
+        if previous.is_none() {
+            world.accepted.clone_from(&accepted);
+        }
+        let mut update = world.update(&replaced, &[], previous).expect("authentic");
+        let (_, reason) = refused(admit(&mut update, "AA", &older));
+        assert!(matches!(
+            reason,
+            Refusal::Rollback {
+                active: 5,
+                offered: 4
+            }
+        ));
+        let other = List::national("AA", 5).signed(&THIRD);
+        let (_, reason) = refused(admit(&mut update, "AA", &other));
+        assert!(matches!(reason, Refusal::Conflict));
+        let newer = List::national("AA", 6).signed(&THIRD);
+        admit(&mut update, "AA", &newer).expect("the list");
+        assert_eq!(update.finish().accepted()[0].sequence_number, 6);
+    }
+
+    // The newer one counts, whichever of the two says it.
+    let next = List::national("AA", 6).signed(&THIRD);
+    let next = world.generation(&replaced, &[("AA", &next)], Some(&rebuilt));
+    world.accepted = accepted;
+    let again = world.generation(&replaced, &[], Some(&next));
+    assert_eq!(again.accepted(), next.accepted());
 }
 
 #[test]
@@ -626,6 +721,21 @@ fn an_operation_that_stops_says_nothing_and_can_be_repeated() {
     let cancelled = AtomicBool::new(true);
     let account = account();
     let stopped = update.admit("AA", &list, &Operation::new(&account, Some(&cancelled)));
+    assert!(matches!(
+        stopped,
+        Err(UpdateError::Stopped(Error::Cancelled))
+    ));
+    // Also where nothing is left to verify: a LOTL without pivots, and the
+    // bytes of a list that was admitted.
+    let opened = world.open(&bytes, None).expect("the LOTL reads");
+    let stopped = opened.authenticate(&[], &Operation::new(&account, Some(&cancelled)));
+    assert!(matches!(
+        stopped.map(|_| ()),
+        Err(UpdateError::Stopped(Error::Cancelled))
+    ));
+    let active = world.generation(&bytes, &[("AA", &list)], None);
+    let mut same = world.update(&bytes, &[], Some(&active)).expect("authentic");
+    let stopped = same.admit("AA", &list, &Operation::new(&account, Some(&cancelled)));
     assert!(matches!(
         stopped,
         Err(UpdateError::Stopped(Error::Cancelled))

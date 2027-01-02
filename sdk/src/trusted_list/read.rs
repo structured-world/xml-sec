@@ -297,7 +297,9 @@ impl<'r, 'a, 's, 'view, 'scope, 'inputs, W: Work> Reading<'r, 'a, 's, 'view, 'sc
                 {
                     extension.understood = self.part == Part::Service;
                 }
-                self.qualified |= element == Element::Qualifications;
+                // Elsewhere they say nothing, and the projection fails at them,
+                // also in a list whose services have some (#666).
+                self.qualified |= element == Element::Qualifications && self.part == Part::Service;
                 if element == Element::TakenOverBy && self.part == Part::Service {
                     let takeover = Takeover {
                         information: OwnedText::try_from_str("", self.memory)?,

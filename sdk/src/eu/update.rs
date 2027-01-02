@@ -53,16 +53,16 @@ fn expect(list: &TrustedList, list_type: &str, territory: &str) -> Result<(), Up
     Err(UpdateError::refused(list.location(), reason))
 }
 
-/// Require that `offered` may follow `active` (TS 119 612 §5.3.2: the number
-/// grows with every release).
-fn succeeds(offered: &TrustedList, active: &TrustedList) -> Result<(), UpdateError> {
-    let (held, number) = (active.sequence_number(), offered.sequence_number());
-    let reason = match number.cmp(&held) {
+/// Require that `offered` may follow the list with the number `active` and the
+/// digest `sha256` (TS 119 612 §5.3.2: the number grows with every release).
+fn succeeds(offered: &TrustedList, active: u64, sha256: &[u8; 32]) -> Result<(), UpdateError> {
+    let number = offered.sequence_number();
+    let reason = match number.cmp(&active) {
         Ordering::Less => Refusal::Rollback {
-            active: held,
+            active,
             offered: number,
         },
-        Ordering::Equal if offered.sha256() != active.sha256() => Refusal::Conflict,
+        Ordering::Equal if offered.sha256() != sha256 => Refusal::Conflict,
         Ordering::Equal | Ordering::Greater => return Ok(()),
     };
     Err(UpdateError::refused(offered.location(), reason))
@@ -168,6 +168,7 @@ impl<'i> Lotl<'i> {
         publications: &[Detached<'_>],
         operation: &Operation<'_, W>,
     ) -> Result<Update<'i>, UpdateError> {
+        operation.checkpoint()?;
         let work = operation.work();
         let supplied = |location: &str| -> Result<&[u8], UpdateError> {
             let mut named = publications.iter().filter(|each| each.name == location);
@@ -207,9 +208,15 @@ impl<'i> Lotl<'i> {
         if !names(&authority.certificates, newer.signer(), work)? {
             return Err(unnamed(newer, &authority.publication));
         }
-        let previous = self.request.previous;
-        if let Some(previous) = previous {
-            succeeds(&self.list, &previous.lotl)?;
+        let (mut lists, mut accepted) = (Vec::new(), Vec::new());
+        if let Some(previous) = self.request.previous {
+            let active = &previous.lotl;
+            succeeds(&self.list, active.sequence_number(), active.sha256())?;
+            lists = still_named(&previous.lists, &self.list, work)?;
+            accepted.clone_from(&previous.accepted);
+        }
+        for stored in self.request.accepted {
+            accept(&mut accepted, stored.clone());
         }
         Ok(Update {
             context: self.context,
@@ -217,7 +224,8 @@ impl<'i> Lotl<'i> {
                 authority: authority.clone(),
                 lotl: Arc::clone(&self.list),
                 pivots,
-                lists: kept(previous, &self.list, work)?,
+                lists,
+                accepted,
             },
         })
     }
@@ -243,24 +251,45 @@ fn list_of_lists<W: Work>(
     Ok(list)
 }
 
-/// The lists of `previous` that `lotl` still points to.
-fn kept<W: Work>(
-    previous: Option<&Generation>,
+/// Those of `lists` whose signer `lotl` names for their territory.
+fn still_named<W: Work>(
+    lists: &[Arc<TrustedList>],
     lotl: &TrustedList,
     work: &W,
-) -> Result<Vec<Kept>, UpdateError> {
-    let mut lists = Vec::new();
-    for kept in previous.into_iter().flat_map(|previous| &previous.lists) {
-        let Some(pointer) = national(lotl, kept.list.territory().unwrap_or_default()) else {
+) -> Result<Vec<Arc<TrustedList>>, UpdateError> {
+    let mut named = Vec::with_capacity(lists.len());
+    for list in lists {
+        let Some(pointer) = national(lotl, list.territory().unwrap_or_default()) else {
             continue;
         };
         let signers = pointer.certificates.iter().map(|each| &**each);
-        lists.push(Kept {
-            authorized: names(signers, kept.list.signer(), work)?,
-            list: Arc::clone(&kept.list),
-        });
+        if names(signers, list.signer(), work)? {
+            named.push(Arc::clone(list));
+        }
     }
-    Ok(lists)
+    Ok(named)
+}
+
+/// The newest national list that was accepted for a territory. It bounds what
+/// may follow, also while the list itself is not in use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accepted {
+    /// The territory, as the LOTL writes it.
+    pub territory: String,
+    /// The number of the list.
+    pub sequence_number: u64,
+    /// The SHA-256 digest of its bytes.
+    pub sha256: [u8; 32],
+}
+
+/// Record `newest`, unless a newer list of its territory is recorded.
+fn accept(accepted: &mut Vec<Accepted>, newest: Accepted) {
+    let mut known = accepted.iter_mut();
+    match known.find(|known| known.territory == newest.territory) {
+        Some(known) if known.sequence_number < newest.sequence_number => *known = newest,
+        Some(_) => {}
+        None => accepted.push(newest),
+    }
 }
 
 /// An authenticated LOTL on the way to a generation.
@@ -288,18 +317,21 @@ impl Update<'_> {
         bytes: &[u8],
         operation: &Operation<'_, W>,
     ) -> Result<(), UpdateError> {
-        let Generation { lotl, lists, .. } = &mut self.generation;
+        operation.checkpoint()?;
+        let Generation {
+            lotl,
+            lists,
+            accepted,
+            ..
+        } = &mut self.generation;
         let Some(pointer) = national(lotl, territory) else {
             return Err(UpdateError::refused(territory, Refusal::NotListed));
         };
-        let active = lists
+        let held = lists
             .iter_mut()
-            .find(|kept| kept.list.territory() == Some(territory));
+            .find(|list| list.territory() == Some(territory));
         let sha256 = digest(self.context, bytes, operation.work())?;
-        if let Some(active) = &active
-            && active.authorized
-            && *active.list.sha256() == sha256
-        {
+        if held.as_ref().is_some_and(|held| *held.sha256() == sha256) {
             return Ok(());
         }
         let signers = Signers::Named {
@@ -309,16 +341,18 @@ impl Update<'_> {
         let source = (&*pointer.location, bytes, sha256);
         let list = authenticate::publication(self.context, source, signers, operation)?;
         expect(&list, NATIONAL_TYPE, territory)?;
-        let admitted = Kept {
-            list,
-            authorized: true,
+        if let Some(newest) = accepted.iter().find(|each| each.territory == territory) {
+            succeeds(&list, newest.sequence_number, &newest.sha256)?;
+        }
+        let newest = Accepted {
+            territory: territory.into(),
+            sequence_number: list.sequence_number(),
+            sha256,
         };
-        match active {
-            Some(active) => {
-                succeeds(&admitted.list, &active.list)?;
-                *active = admitted;
-            }
-            None => lists.push(admitted),
+        accept(accepted, newest);
+        match held {
+            Some(held) => *held = list,
+            None => lists.push(list),
         }
         Ok(())
     }
@@ -330,23 +364,15 @@ impl Update<'_> {
     }
 }
 
-/// A national list that was admitted, now or before.
-#[derive(Debug)]
-struct Kept {
-    list: Arc<TrustedList>,
-    /// Whether the LOTL of this generation names its signer.
-    authorized: bool,
-}
-
 /// What a generation has for a territory the LOTL points to.
 #[derive(Debug, Clone, Copy)]
 pub enum Availability<'g> {
     /// An authentic list, which may be expired.
     Listed(&'g TrustedList),
-    /// No list was admitted.
+    /// No list was ever accepted.
     Absent,
-    /// The list admitted before is signed by a certificate the LOTL no longer
-    /// names, and no other one was admitted.
+    /// A list was accepted before, and this generation has none whose signer
+    /// the LOTL names.
     Unauthorized,
 }
 
@@ -357,7 +383,9 @@ pub struct Generation {
     authority: Authority,
     lotl: Arc<TrustedList>,
     pivots: Vec<Arc<TrustedList>>,
-    lists: Vec<Kept>,
+    /// National lists whose signers the LOTL names.
+    lists: Vec<Arc<TrustedList>>,
+    accepted: Vec<Accepted>,
 }
 
 impl Generation {
@@ -383,12 +411,23 @@ impl Generation {
     pub fn list(&self, territory: &str) -> Option<Availability<'_>> {
         national(&self.lotl, territory)?;
         let mut lists = self.lists.iter();
-        let found = lists.find(|kept| kept.list.territory() == Some(territory));
-        Some(match found {
-            None => Availability::Absent,
-            Some(kept) if kept.authorized => Availability::Listed(&kept.list),
-            Some(_) => Availability::Unauthorized,
+        if let Some(list) = lists.find(|list| list.territory() == Some(territory)) {
+            return Some(Availability::Listed(list));
+        }
+        let mut accepted = self.accepted.iter();
+        Some(if accepted.any(|each| each.territory == territory) {
+            Availability::Unauthorized
+        } else {
+            Availability::Absent
         })
+    }
+
+    /// The newest list accepted for each territory up to this generation. An
+    /// application stores them with the publications, for
+    /// [`Request::accepted`].
+    #[must_use]
+    pub fn accepted(&self) -> &[Accepted] {
+        &self.accepted
     }
 
     /// The authority to start the next update from (TS 119 615 PRO-4.1.4-16
