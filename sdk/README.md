@@ -20,7 +20,7 @@ This version reads XML documents: `XAdES` in every baseline level, the older
 
 ```toml
 [dependencies]
-structured-signature = "0.1"
+structured-signature = "0.2"
 ```
 
 ```rust,no_run
