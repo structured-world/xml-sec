@@ -15,11 +15,13 @@ use structured_base64::{STANDARD, URL_SAFE_NO_PAD};
 use structured_cms::provider::{SignatureAnswer, SignatureProvider};
 use structured_cms::verify::{CheckError, ContentMode, DocumentBatch};
 use structured_cms::{ErrorCode, SignedData, binding, oid, prepare};
-use structured_jades::{Detached, Document, Failure, Payload, Resolver, Verification};
+use structured_jades::{
+    Crypto, Detached, DigestRegistry, Document, Failure, Payload, Resolver, Verification,
+};
 use structured_pkix::algorithm::digest::Algorithm;
 use structured_pkix::path::EffectiveKey;
 use structured_signature::jws::{JwsProvider, JwsProviderError};
-use structured_signature::{Memory, MemoryAccount, Work};
+use structured_signature::{Memory, MemoryAccount, MemoryError, Work};
 use xml_sec::policy::{CertificateSignatureAlgorithms, PolicyViolation, VerificationPolicy};
 use xml_sec::provider::{RustCryptoProvider, X509SignatureAlgorithm};
 use xml_sec::xmldsig::cms::{CmsProvider, CmsProviderError};
@@ -522,6 +524,7 @@ fn is_resource<E: Resource>(error: &Failure<JwsProviderError<E>, Infallible>) ->
     match error {
         Failure::Format(error) => error.is_resource(),
         Failure::Crypto(JwsProviderError::Provider(error)) => error.is_resource(),
+        Failure::Crypto(JwsProviderError::Resource(_)) => true,
         Failure::Crypto(JwsProviderError::Certificate(error)) => error.is_resource(),
         Failure::Crypto(JwsProviderError::Processing(error)) => matches!(
             error,
@@ -578,6 +581,21 @@ where
         memory_limit += 64;
     }
     assert!(memory_limit > 0);
+}
+
+/// The lookup of a digest name keeps the refusal of the account itself.
+#[test]
+fn a_digest_name_is_looked_up_on_the_account_of_the_operation() {
+    let crypto = JwsProvider::new(AwsLc::default());
+    let look_up = |work| crypto.resolve_named(DigestRegistry::Jose, "S256", &account(0, work));
+    assert!(matches!(
+        look_up(0),
+        Err(JwsProviderError::Resource(MemoryError::WorkExceeded))
+    ));
+    assert!(matches!(
+        look_up(1),
+        Ok(Resolution::Supported(Algorithm::Sha256))
+    ));
 }
 
 #[test]

@@ -155,11 +155,11 @@ let validator: Validator = Validator::without_formats(trust).with_format(format)
 Without the `rustcrypto` feature you pass your own `CryptoProvider`.
 
 The `jws` feature has the cryptographic side of JWS signatures, and no XML
-package. `jws::JwsProvider` lets `structured-jades` check them with any provider
-that implements `SignatureProvider` of `structured-cms`: your own, or that of
-`xml-sec` with its policy, through its `cms` feature. One provider and one
-policy then answer for XML, CMS and JWS signatures alike. `Validator` does not
-read JWS documents yet.
+package. `jws::JwsProvider`, the one of `structured-jades`, checks them with any
+provider that implements `SignatureProvider` of `structured-cms`: your own, or
+that of `xml-sec` with its policy, through its `cms` feature. One provider and
+one policy then answer for XML, CMS and JWS signatures alike. `Validator` does
+not read JWS documents yet.
 
 | Feature | Default | Effect |
 | --- | --- | --- |
