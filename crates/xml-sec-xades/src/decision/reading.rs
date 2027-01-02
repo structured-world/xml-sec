@@ -109,8 +109,12 @@ impl<'a, 'v, 's, 'i, W: Work> Signed<'a, 'v, 's, 'i, W> {
                 if matches!(*error, prepare::Error::Property(_)) && admitted(Profile::PreEn) =>
             {
                 // Out of its box, since another cause can take the place of
-                // this one: no more than one is allocated at a time.
-                let error = *error;
+                // this one: no more than one is allocated at a time. The block
+                // ends the box, which otherwise stays, empty, for the whole arm.
+                let error = {
+                    let boxed = error;
+                    *boxed
+                };
                 match Self::historical(access, signature, Profile::PreEn) {
                     Err(other) if is_unreadable(&other) => {
                         drop(other);
