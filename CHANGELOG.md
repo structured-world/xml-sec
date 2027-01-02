@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0](https://github.com/structured-world/xml-sec/compare/v0.13.0...v0.14.0) - 2027-01-02
+
+### Added
+
+- [**breaking**] adopt signature primitives 0.38 ([#663](https://github.com/structured-world/xml-sec/pull/663))
+  - the structured-* types in the public API are those of release 0.38; a caller that passes them has to depend on that release.
+- *(sdk)* check JWS with the CMS provider ([#659](https://github.com/structured-world/xml-sec/pull/659))
+
+### Documentation
+
+- replace wallet links with foundation funding ([#660](https://github.com/structured-world/xml-sec/pull/660))
+
 ## [0.13.0](https://github.com/structured-world/xml-sec/compare/v0.12.0...v0.13.0) - 2027-01-02
 
 ### Added
