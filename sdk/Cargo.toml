@@ -22,11 +22,13 @@ structured-pkix = { version = "0.38", default-features = false, features = ["all
 thiserror = { version = "2", default-features = false }
 structured-cms = { version = "0.38", default-features = false, features = ["alloc"], optional = true }
 structured-jades = { version = "0.38", default-features = false, features = ["alloc"], optional = true }
+structured-xades = { version = "0.38", default-features = false, features = ["alloc"], optional = true }
 xml-sec = { version = "0.14.0", path = "..", default-features = false, features = ["xmldsig", "c14n", "cms", "xml-backend-xmloxide"], optional = true }
 xml-sec-xades = { version = "0.14.0", path = "../crates/xml-sec-xades", default-features = false, optional = true }
 
 [dev-dependencies]
 xml-sec = { path = "..", default-features = false, features = ["xmldsig-sign", "cms", "xml-backend-xmloxide"] }
+xml-sec-xades = { path = "../crates/xml-sec-xades", default-features = false, features = ["produce"] }
 structured-base64 = { version = "0.38", features = ["alloc"] }
 structured-cades = { version = "0.38", default-features = false, features = ["alloc"] }
 # A second provider for the tests; Windows has no assembler to build it.
@@ -40,12 +42,15 @@ std = [
     "structured-jades?/std",
     "structured-ltv/std",
     "structured-pkix/std",
+    "structured-xades?/std",
     "thiserror/std",
     "xml-sec?/std",
     "xml-sec-xades?/std",
 ]
 # The XAdES and XMLDSig format.
 xades = ["dep:structured-cms", "dep:xml-sec", "dep:xml-sec-xades"]
+# The EU lists of trusted lists, authenticated and kept between updates.
+eu-trusted-lists = ["xades", "dep:structured-xades"]
 # JWS signatures checked by a provider of the CMS contract. No XML package.
 jws = ["dep:structured-jades"]
 # The built-in cryptographic provider. Without it the caller passes its own.
@@ -58,6 +63,11 @@ xslt = ["xml-sec?/xslt", "xml-sec-xades?/xslt"]
 [[test]]
 name = "validation"
 required-features = ["xades", "rustcrypto"]
+
+[[test]]
+name = "eu"
+path = "tests/eu/main.rs"
+required-features = ["eu-trusted-lists", "rustcrypto"]
 
 # One provider over XML, CMS and JWS.
 [[test]]

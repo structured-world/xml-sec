@@ -19,7 +19,13 @@ by one of them validates only under a policy that lists its parameter set.
 The same `Document` view answers the ETSI TS 119 612 trusted-list signature
 profile that `structured_xades::trusted_list::profile::check` reads: the
 list's document root, the enveloped coverage of its reference and each
-`KeyInfo` value against the checked operator certificate.
+`KeyInfo` value against the checked operator certificate. After
+`Document::with_list_signature` names that signature,
+`structured_xades::trusted_list::read` reads the list it covers. Coverage says
+who wrote the list; whether that signer may speak for its scheme is for the
+application to decide. The `eu-trusted-lists` feature of
+[structured-signature](https://crates.io/crates/structured-signature) does so
+for the lists of the European Union.
 
 ## Files of an ASiC container
 

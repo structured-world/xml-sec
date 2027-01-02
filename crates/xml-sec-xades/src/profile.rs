@@ -1,12 +1,17 @@
 //! ETSI TS 119 612 trusted-list signature facts from the verified session.
 
 use crate::{Document, Error, Snapshot};
+use core::convert::Infallible;
 use structured_asn1::memory::Work;
 use structured_pkix::Certificate;
 use structured_xades::trusted_list::profile::{DocumentRoot, KeyInfoValue, ProfileXml};
+use structured_xades::trusted_list::{AuthenticatedXml, Coverage};
 use xml_sec::document::NodeIdentity;
 use xml_sec::xmldsig::extension::{self, NodeView};
-use xml_sec::xmldsig::{KeyInfoEntryComparison, ReferenceCoverage};
+use xml_sec::xmldsig::{
+    CatalogueError, DsigStatus, KeyInfoEntryComparison, ReferenceCoverage, ReferenceLocation,
+    ReferenceParent,
+};
 
 const DS: &str = "http://www.w3.org/2000/09/xmldsig#";
 const DS11: &str = "http://www.w3.org/2009/xmldsig11#";
@@ -76,6 +81,62 @@ impl<W: Work> Document<'_, '_, '_, '_, W> {
             current = parent;
         }
         Err(Error::UnknownSignature)
+    }
+}
+
+impl<W: Work> AuthenticatedXml for Document<'_, '_, '_, '_, W> {
+    /// What the signature of [`Document::with_list_signature`] covers of
+    /// `root`: the references of a valid signature that resolve to it alone.
+    fn trusted_list_coverage<Q: Work>(
+        &self,
+        snapshot: Snapshot,
+        root: NodeIdentity,
+        execution: &Q,
+    ) -> Result<Coverage<NodeIdentity>, Error> {
+        self.check(snapshot)?;
+        let Some(signature) = self.list_signature else {
+            return Ok(Coverage::Uncovered);
+        };
+        let valid = self
+            .outcome(signature, execution)?
+            .is_some_and(|result| matches!(result.status, DsigStatus::Valid));
+        if !valid {
+            return Ok(Coverage::Uncovered);
+        }
+        let view = self.session.view();
+        let mut found = Coverage::Uncovered;
+        self.session
+            .with_query(signature, execution, |selected| {
+                selected.visit_authenticated_references(|reference| {
+                    // A Manifest entry is no promise of SignedInfo, and a
+                    // reference to the document node covers its root element.
+                    let covers = matches!(reference.parent, ReferenceParent::SignedInfo(_))
+                        && matches!(
+                            reference.location,
+                            ReferenceLocation::SameDocument(target)
+                                if target == root
+                                    || (target == view.root() && root == view.root_element())
+                        );
+                    if let Some(result) = reference.result.filter(|_| covers) {
+                        found = match result.coverage {
+                            ReferenceCoverage::ElementContent => Coverage::Complete,
+                            ReferenceCoverage::EnvelopedElementContent
+                                if !matches!(found, Coverage::Complete) =>
+                            {
+                                Coverage::Enveloped(signature)
+                            }
+                            _ => found,
+                        };
+                    }
+                    Ok::<_, Infallible>(())
+                })
+            })
+            .map_err(|error| match error {
+                CatalogueError::Processing(error)
+                | CatalogueError::Visitor(CatalogueError::Processing(error)) => error,
+                CatalogueError::Visitor(CatalogueError::Visitor(never)) => match never {},
+            })?;
+        Ok(found)
     }
 }
 

@@ -2,17 +2,21 @@
 
 use crate::{Document, Error, Snapshot};
 use core::convert::Infallible;
-use structured_asn1::memory::Work;
+use structured_asn1::memory::{MemoryError, Work};
+use structured_pkix::temporal::Instant;
+use structured_pkix::time::Calendar;
 use structured_xades::attributes::AttributeXml;
 use structured_xades::properties::{DateTimeFact, DateTimeXml};
 use structured_xades::reference::{LexicalSource, VisitError};
 use structured_xades::scalar::{
-    Datatype, Fact, QNameFact, QNameReading, QNameValue, QNameXml, ScalarXml, UriValue, UriXml,
+    Datatype, Fact, QNameFact, QNameReading, QNameValue, QNameXml, ScalarXml, TextValue, TextXml,
+    UriValue, UriXml,
 };
 use structured_xades::xml::{Name, Node, Xml};
 use xml_sec::document::{DocumentIdentity, NodeIdentity};
 use xml_sec::xmldsig::extension::{
-    self, InspectionError, NodeView, ScalarFact, ScalarInspection, ScalarType, ScalarValue,
+    self, DateTimeLexical, InspectionError, NodeView, ScalarFact, ScalarInspection, ScalarType,
+    ScalarValue,
 };
 
 impl<W: Work> Xml for Document<'_, '_, '_, '_, W> {
@@ -144,6 +148,34 @@ impl<W: Work> Document<'_, '_, '_, '_, W> {
         })
     }
 
+    /// The instant the `dateTime` content of the element `node` names, to the
+    /// nanosecond. `None` for content that is no `dateTime`, has no timezone,
+    /// or is outside the representable range.
+    ///
+    /// # Errors
+    /// Refuses a node of another document or generation, and returns the
+    /// refusal of `execution`.
+    pub fn instant<Q: Work>(
+        &self,
+        node: NodeIdentity,
+        execution: &Q,
+    ) -> Result<Option<Instant>, Error> {
+        let read = self.with_scalar(
+            node,
+            LexicalSource::SimpleContent,
+            ScalarType::DateTime,
+            execution,
+            |inspection| match inspection.fact {
+                ScalarFact::Value(ScalarValue::DateTime(value)) => instant(&value, execution),
+                _ => Ok(None),
+            },
+        );
+        read.map_err(|error| match error {
+            VisitError::Processing(error) => error,
+            VisitError::Visitor(error) => error.into(),
+        })
+    }
+
     fn with_scalar<R, VE>(
         &self,
         node: NodeIdentity,
@@ -165,6 +197,64 @@ impl<W: Work> Document<'_, '_, '_, '_, W> {
             InspectionError::Visitor(error) => VisitError::Visitor(error),
         })
     }
+}
+
+/// The seconds of 400 years, after which the Gregorian calendar repeats.
+const CYCLE: i64 = 146_097 * 86_400;
+
+/// The instant a `dateTime` with a timezone names, to the nanosecond, or none
+/// outside the representable range and for a second of 60 that does not end a
+/// UTC day.
+fn instant(
+    value: &DateTimeLexical<'_>,
+    execution: &impl Work,
+) -> Result<Option<Instant>, MemoryError> {
+    let (Ok(digits), Some(offset)) = (value.year_digits.parse::<i64>(), value.timezone_minutes)
+    else {
+        return Ok(None);
+    };
+    // XML Schema 1.0 Part 2 §3.2.7 has no year 0000: -0001 is the year before
+    // 0001, which the calendar counts as 0.
+    let year = if value.negative_year {
+        1 - digits
+    } else {
+        digits
+    };
+    // XML Schema 1.0 Part 2 §3.2.7.1: 24:00:00 is the first instant of the
+    // next day, which is midnight of this one in a zone a day behind.
+    let (hour, offset) = match value.hour {
+        24 => (0, offset - 24 * 60),
+        hour => (hour, offset),
+    };
+    let mut nanos = 0;
+    let mut unit = 100_000_000;
+    for digit in value.fraction_digits.unwrap_or_default().bytes().take(9) {
+        nanos += u32::from(digit - b'0') * unit;
+        unit /= 10;
+    }
+    // The calendar takes years of four digits, the schema any: the same date
+    // of the first cycle, moved by whole ones.
+    let label = Calendar {
+        year: year.rem_euclid(400),
+        month: value.month,
+        day: value.day,
+        hour,
+        minute: value.minute,
+        second: value.second,
+        nanos,
+    };
+    let within = label.instant_at_minutes(offset, execution)?;
+    Ok(within.and_then(|within| {
+        // The first cycle began before 1970, so the cycles alone may be past
+        // the last second where the sum is not.
+        let moved = i128::from(year.div_euclid(400)) * i128::from(CYCLE);
+        let seconds = i64::try_from(moved + i128::from(within.seconds())).ok()?;
+        if within.is_leap_second() {
+            Instant::leap_after(seconds, nanos)
+        } else {
+            Instant::new(seconds, nanos)
+        }
+    }))
 }
 
 fn processing<T>(result: Result<T, VisitError<Error, Infallible>>) -> Result<T, Error> {
@@ -220,6 +310,32 @@ impl<W: Work> QNameXml for Document<'_, '_, '_, '_, W> {
                     }),
                     ScalarFact::Unsupported | ScalarFact::Value(_) => QNameFact::Unsupported,
                 },
+            })
+        })
+    }
+}
+
+impl<W: Work> TextXml for Document<'_, '_, '_, '_, W> {
+    fn with_text<R, VE, Q: Work>(
+        &self,
+        snapshot: Snapshot,
+        node: NodeIdentity,
+        source: LexicalSource<'_>,
+        execution: &Q,
+        visitor: impl for<'view> FnOnce(TextValue<'view>) -> Result<R, VE>,
+    ) -> Result<R, VisitError<Error, VE>> {
+        self.check(snapshot).map_err(VisitError::Processing)?;
+        // XML Schema 1.0 Part 2 §3.2.1: a string keeps its white space, so its
+        // value is read and no lexical form is checked.
+        let string = ScalarType::Other {
+            namespace: "http://www.w3.org/2001/XMLSchema",
+            local_name: "string",
+        };
+        self.with_scalar(node, source, string, execution, |inspection| {
+            visitor(match (inspection.lexical, inspection.fact) {
+                (Some(text), _) => TextValue::Present(text),
+                (None, ScalarFact::ComplexContent) => TextValue::ComplexContent,
+                (None, _) => TextValue::Absent,
             })
         })
     }

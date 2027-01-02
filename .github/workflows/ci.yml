@@ -791,6 +791,10 @@ jobs:
           cargo clippy -p structured-signature --lib --no-default-features
           --features jws
           --target thumbv7em-none-eabihf -- -D warnings
+      - run: >-
+          cargo clippy -p structured-signature --lib --no-default-features
+          --features eu-trusted-lists
+          --target thumbv7em-none-eabihf -- -D warnings
       - uses: ./.github/actions/nextest
       - name: Target coverage on the build without std
         run: |

@@ -16,4 +16,5 @@ tests/fixtures/security/*.tsv text eol=lf
 # Signatures and the exact octets they cover.
 sdk/tests/fixtures/cades/** -text
 sdk/tests/fixtures/jws/** -text
+sdk/tests/fixtures/trusted-lists/** -text
 docs/cve-inventory.md text eol=lf

@@ -9,11 +9,13 @@ use std::sync::Arc;
 use structured_asn1::memory::{Memory, MemoryAccount};
 use structured_asn1::{Encoding, Limits, Parser};
 use structured_pkix::Certificate;
-use structured_xades::trusted_list::Element;
+use structured_xades::reference::LexicalSource;
+use structured_xades::scalar::{TextValue, TextXml};
 use structured_xades::trusted_list::profile::{
     self, KeyInfoValue, Operator, ProfileXml, Reference,
 };
-use structured_xades::xml::{Access, Xml};
+use structured_xades::trusted_list::{AuthenticatedXml, Coverage, Element};
+use structured_xades::xml::{Access, Name, Xml};
 use xml_sec::XmlDocument;
 use xml_sec::c14n::{C14nAlgorithm, C14nMode};
 use xml_sec::document::NodeIdentity;
@@ -355,6 +357,111 @@ fn a_certificate_whose_parser_is_spent_is_not_compared() -> Result<(), Failure> 
     })
 }
 
+#[test]
+fn a_list_is_covered_only_under_its_own_valid_signature() -> Result<(), Failure> {
+    let coverage = |document: &XmlDocument, policy: VerificationPolicy, selected: bool| {
+        with_list_under(document, policy, |session, signature| {
+            let mut xml = Document::new(session);
+            if selected {
+                xml = xml.with_list_signature(signature);
+            }
+            let root = session.view().root_element();
+            let work = account();
+            let access = Access::new(&xml, xml.snapshot(), &work);
+            let list = Element::TrustServiceStatusList.name();
+            let inner = child_of_name(&access, root, list.namespace, "SchemeInformation")?;
+            // Part of the list is not what the reference names.
+            assert_eq!(
+                xml.trusted_list_coverage(xml.snapshot(), inner, &work)?,
+                Coverage::Uncovered
+            );
+            let found = xml.trusted_list_coverage(xml.snapshot(), root, &work)?;
+            Ok(match found {
+                Coverage::Enveloped(excluded) => excluded == signature,
+                Coverage::Uncovered => false,
+                other => return Err(refused(other)),
+            })
+        })
+    };
+    let document = signed_list(Envelope::Enveloped)?;
+    assert!(coverage(&document, verification_policy(), true)?);
+    // No signature is selected by being in the document.
+    assert!(!coverage(&document, verification_policy(), false)?);
+    // What an XPath filter leaves is not the list.
+    let filtered = signed_list(Envelope::ExcludingSignatures)?;
+    assert!(!coverage(&filtered, verification_policy(), true)?);
+    // A changed list, and a signature without an outcome.
+    let changed = document.as_xml().replace("Identifier>6<", "Identifier>5<");
+    assert!(!coverage(
+        &XmlDocument::parse(changed)?,
+        verification_policy(),
+        true
+    )?);
+    let mut policy = verification_policy();
+    policy.resources.max_x509_work = 0;
+    assert!(!coverage(&document, policy, true)?);
+    Ok(())
+}
+
+#[test]
+fn text_is_read_as_written_and_a_date_time_as_its_instant() -> Result<(), Failure> {
+    let signed = signed_list(Envelope::Enveloped)?;
+    let text = "Identifier> 6\n<";
+    let xml = signed.as_xml().replace("Identifier>6<", text);
+    with_list(&XmlDocument::parse(xml)?, |session, signature| {
+        let xml = Document::new(session);
+        let work = account();
+        let access = Access::new(&xml, xml.snapshot(), &work);
+        let root = session.view().root_element();
+        let tsl = Element::TrustServiceStatusList.name().namespace;
+        let scheme = child_of_name(&access, root, tsl, "SchemeInformation")?;
+        let version = child_of_name(&access, scheme, tsl, "TSLVersionIdentifier")?;
+        let read = |node, source| {
+            xml.with_text(xml.snapshot(), node, source, &work, |value| {
+                Ok::<_, std::convert::Infallible>(match value {
+                    TextValue::Present(text) => Ok(text.to_owned()),
+                    TextValue::ComplexContent => Err("elements"),
+                    TextValue::Absent => Err("absent"),
+                })
+            })
+            .map_err(refused)
+        };
+        let attribute = |local| {
+            LexicalSource::Attribute(Name {
+                namespace: "",
+                local,
+            })
+        };
+        assert_eq!(
+            read(version, LexicalSource::SimpleContent)?,
+            Ok(" 6\n".to_owned())
+        );
+        assert_eq!(read(scheme, LexicalSource::SimpleContent)?, Err("elements"));
+        assert_eq!(
+            read(root, attribute("TSLTag"))?,
+            Ok("http://uri.etsi.org/19612/TSLTag".to_owned())
+        );
+        assert_eq!(read(root, attribute("Id"))?, Err("absent"));
+
+        // 2026-10-18T12:00:00Z, and a value that is no dateTime.
+        let mut time = child(&access, signature, "Object")?;
+        for local in [
+            "QualifyingProperties",
+            "SignedProperties",
+            "SignedSignatureProperties",
+            "SigningTime",
+        ] {
+            time = child_of_name(&access, time, "http://uri.etsi.org/01903/v1.3.2#", local)?;
+        }
+        assert_eq!(
+            xml.instant(time, &work)?,
+            structured_pkix::temporal::Instant::new(1_792_324_800, 0)
+        );
+        assert_eq!(xml.instant(version, &work)?, None);
+        Ok(())
+    })
+}
+
 /// The signer certificate's details, as `X509Data` reads them.
 fn signer_details() -> Result<xml_sec::xmldsig::ParsedX509Certificate, Failure> {
     use xml_sec::xmldsig::{KeyInfoSource, parse_key_info};
@@ -484,20 +591,24 @@ fn child(
     parent: NodeIdentity,
     local: &str,
 ) -> Result<NodeIdentity, Failure> {
+    child_of_name(access, parent, DS, local)
+}
+
+/// The first `local` child of `parent` in `namespace`.
+fn child_of_name(
+    access: &Access<'_, Document<'_, '_, '_, '_, Memory>, Memory>,
+    parent: NodeIdentity,
+    namespace: &str,
+    local: &str,
+) -> Result<NodeIdentity, Failure> {
     for node in access.children(parent) {
         let node = node.map_err(|error| format!("{error:?}"))?;
         if access
-            .has_name(
-                node,
-                structured_xades::xml::Name {
-                    namespace: DS,
-                    local,
-                },
-            )
+            .has_name(node, Name { namespace, local })
             .map_err(|error| format!("{error:?}"))?
         {
             return Ok(node);
         }
     }
-    Err(format!("no ds:{local} child").into())
+    Err(format!("no {local} child").into())
 }

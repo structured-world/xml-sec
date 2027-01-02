@@ -12,9 +12,13 @@
 extern crate alloc;
 
 mod ades;
+#[cfg(feature = "eu-trusted-lists")]
+pub mod eu;
 pub mod format;
 #[cfg(feature = "jws")]
 pub mod jws;
+#[cfg(feature = "eu-trusted-lists")]
+pub mod trusted_list;
 mod validator;
 #[cfg(feature = "xades")]
 pub mod xades;

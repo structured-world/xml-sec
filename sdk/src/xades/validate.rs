@@ -122,7 +122,7 @@ fn policies<W: Work>(trust: &Trust, work: &W) -> Result<Vec<OwnedOid>, Error> {
 
 /// Copies of `certificates` for the key resolver, which owns what it searches,
 /// and what the account holds for them. The account pays before any is made.
-fn searched<'c, W: Work>(
+pub(crate) fn searched<'c, W: Work>(
     certificates: impl Iterator<Item = &'c [u8]> + Clone,
     work: &W,
 ) -> Result<(Vec<Vec<u8>>, MemoryReservation), MemoryError> {
@@ -198,7 +198,7 @@ pub(crate) fn document<W: Work>(
 
 /// `policy` at `now`, which only a policy with an authorized period of its own
 /// depends on.
-fn policy_at(policy: &ValidationPolicy, now: Instant) -> Cow<'_, ValidationPolicy> {
+pub(crate) fn policy_at(policy: &ValidationPolicy, now: Instant) -> Cow<'_, ValidationPolicy> {
     if policy.verification().validity.is_none() {
         return Cow::Borrowed(policy);
     }
@@ -245,7 +245,10 @@ impl<E: Into<Error>> From<E> for Stop {
 }
 
 /// The error of the signature at `position`, taken out of its session.
-fn own_failure<W: Work>(session: VerifiedSession<'_, '_, '_, W>, position: usize) -> Error {
+pub(crate) fn own_failure<W: Work>(
+    session: VerifiedSession<'_, '_, '_, W>,
+    position: usize,
+) -> Error {
     let signatures = session.into_evidence().into_signatures();
     match signatures.into_iter().nth(position) {
         Some(entry) => match entry.into_result() {
