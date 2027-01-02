@@ -55,21 +55,22 @@ fn main() {
         .expect("the directory of the signatures");
     let read = |name: &str| std::fs::read(format!("{documents}/{name}")).expect("a fixture");
     let input = |name: &str| String::from_utf8(read(name)).expect("text");
-    let crypto = JwsProvider::new(AwsLc::default());
+    for provider in [AwsLc::default(), AwsLc::over_raw_input()] {
+        let crypto = JwsProvider::new(provider);
+        let (signed, signature) = (input("RS256.input"), read("RS256.sig"));
+        assert!(verify(&signed, &signature, &crypto).expect("RS256 is available"));
 
-    let (signed, signature) = (input("RS256.input"), read("RS256.sig"));
-    assert!(verify(&signed, &signature, &crypto).expect("RS256 is available"));
+        // The payload of another signature under the header of this one.
+        let (header, _) = signed.rsplit_once('.').expect("header and payload");
+        let other = input("RS384.input");
+        let (_, payload) = other.rsplit_once('.').expect("header and payload");
+        let changed = format!("{header}.{payload}");
+        assert!(!verify(&changed, &signature, &crypto).expect("RS256 is available"));
 
-    // The payload of another signature under the header of this one.
-    let (header, _) = signed.rsplit_once('.').expect("header and payload");
-    let other = input("RS384.input");
-    let (_, payload) = other.rsplit_once('.').expect("header and payload");
-    let changed = format!("{header}.{payload}");
-    assert!(!verify(&changed, &signature, &crypto).expect("RS256 is available"));
-
-    // AwsLc does not implement Ed25519, and nothing else is asked for it.
-    let refused = verify(&input("Ed25519.input"), &read("Ed25519.sig"), &crypto);
-    assert!(matches!(refused, Err(JwsProviderError::Unsupported)));
-    assert_eq!(crypto.provider().verified(), 2);
+        // AwsLc does not implement Ed25519, and nothing else is asked for it.
+        let refused = verify(&input("Ed25519.input"), &read("Ed25519.sig"), &crypto);
+        assert!(matches!(refused, Err(JwsProviderError::Unsupported)));
+        assert_eq!(crypto.provider().verified(), 2);
+    }
     println!("JWS signatures are verified by the provider of the application");
 }

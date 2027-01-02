@@ -16,19 +16,20 @@ include = ["/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE", "/src/**"]
 all-features = true
 
 [dependencies]
-structured-asn1 = { version = "0.37", default-features = false, features = ["alloc"] }
-structured-ltv = { version = "0.37", default-features = false, features = ["alloc"] }
-structured-pkix = { version = "0.37", default-features = false, features = ["alloc"] }
+structured-asn1 = { version = "0.38", default-features = false, features = ["alloc"] }
+structured-ltv = { version = "0.38", default-features = false, features = ["alloc"] }
+structured-pkix = { version = "0.38", default-features = false, features = ["alloc"] }
 thiserror = { version = "2", default-features = false }
-structured-cms = { version = "0.37", default-features = false, features = ["alloc"], optional = true }
-structured-jades = { version = "0.37.3", default-features = false, features = ["alloc"], optional = true }
+structured-cms = { version = "0.38", default-features = false, features = ["alloc"], optional = true }
+structured-jades = { version = "0.38", default-features = false, features = ["alloc"], optional = true }
 xml-sec = { version = "0.13.0", path = "..", default-features = false, features = ["xmldsig", "c14n", "cms", "xml-backend-xmloxide"], optional = true }
 xml-sec-xades = { version = "0.13.0", path = "../crates/xml-sec-xades", default-features = false, optional = true }
 
 [dev-dependencies]
 xml-sec = { path = "..", default-features = false, features = ["xmldsig-sign", "cms", "xml-backend-xmloxide"] }
-structured-base64 = { version = "0.37", features = ["alloc"] }
-# A second provider for the JWS tests; Windows has no assembler to build it.
+structured-base64 = { version = "0.38", features = ["alloc"] }
+structured-cades = { version = "0.38", default-features = false, features = ["alloc"] }
+# A second provider for the tests; Windows has no assembler to build it.
 aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 
 [features]
@@ -62,6 +63,11 @@ required-features = ["xades", "rustcrypto"]
 [[test]]
 name = "jws"
 required-features = ["jws", "xades", "rustcrypto"]
+
+# CAdES production with the provider and the policy of the XML formats.
+[[test]]
+name = "cades"
+required-features = ["xades", "rustcrypto"]
 
 [lints]
 workspace = true
