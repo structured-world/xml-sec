@@ -59,7 +59,8 @@ impl From<MemoryError> for Fault {
     }
 }
 
-/// The digest as AWS-LC names it, for an algorithm `identity` admitted.
+/// The digest as AWS-LC names it, or `None` for one this provider does not
+/// offer.
 fn native(algorithm: Algorithm) -> Option<&'static native::Algorithm> {
     match algorithm {
         Algorithm::Sha256 => Some(&native::SHA256),
@@ -103,13 +104,13 @@ fn kind<W: Work>(key: EffectiveKey<'_>, work: &W) -> Result<Option<Kind>, Fault>
 }
 
 impl<'a> Digest<'a> for AwsLc {
-    type Identity = &'static native::Algorithm;
+    type Identity = Algorithm;
     type State = native::Context;
     type Output = native::Digest;
     type Error = Fault;
 
     fn width(&self, identity: &Self::Identity) -> Option<usize> {
-        Some(identity.output_len())
+        Some(identity.width())
     }
 
     fn compare<W: Work>(
@@ -119,8 +120,7 @@ impl<'a> Digest<'a> for AwsLc {
         work: &W,
     ) -> Result<Ordering, Fault> {
         work.charge_work(1)?;
-        // The output length tells the three SHA-2 digests apart.
-        Ok(left.output_len().cmp(&right.output_len()))
+        Ok(left.cmp(right))
     }
 
     fn start<W: Work>(
@@ -129,7 +129,11 @@ impl<'a> Digest<'a> for AwsLc {
         work: &W,
     ) -> Result<Resolution<Self::State>, Fault> {
         work.charge_work(1)?;
-        Ok(Resolution::Supported(native::Context::new(identity)))
+        Ok(
+            native(*identity).map_or(Resolution::Unsupported, |algorithm| {
+                Resolution::Supported(native::Context::new(algorithm))
+            }),
+        )
     }
 
     fn update<W: Work>(
@@ -162,7 +166,7 @@ impl<'a> Digest<'a> for AwsLc {
 
 impl AsnDigest<'_> for AwsLc {
     fn identity(&self, algorithm: Algorithm) -> Option<Self::Identity> {
-        native(algorithm)
+        native(algorithm).map(|_| algorithm)
     }
 }
 
@@ -202,13 +206,13 @@ impl<'a> SignatureProvider<'a> for AwsLc {
                 }
                 _ => return None,
             };
-            Some((native(hash)?, method))
+            Some((hash, method))
         })
         .map_err(Fault::Algorithm)?;
         Ok(match named {
             None => Resolution::Unsupported,
             // The digest of the message has to be the one the signature names.
-            Some((hash, _)) if hash.output_len() != digest.output_len() => Resolution::Malformed,
+            Some((hash, _)) if hash != *digest => Resolution::Malformed,
             Some((_, method)) => Resolution::Supported(SignatureMode::Prehashed(method)),
         })
     }
@@ -254,8 +258,10 @@ impl<'a> SignatureProvider<'a> for AwsLc {
         let signature = signature.as_one().ok_or(Fault::Pieces)?;
         self.verified.set(self.verified.get() + 1);
         // The digest was finished by this provider and keeps its algorithm.
-        let Ok(digest) = native::Digest::import_less_safe(digest.as_bytes(), digest.identity())
-        else {
+        let imported = native(*digest.identity()).and_then(|algorithm| {
+            native::Digest::import_less_safe(digest.as_bytes(), algorithm).ok()
+        });
+        let Some(digest) = imported else {
             return Ok(SignatureAnswer::Invalid);
         };
         let key = UnparsedPublicKey::new(*method, key.key().as_bytes());

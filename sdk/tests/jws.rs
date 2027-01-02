@@ -8,13 +8,15 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 
+use structured_asn1::digest::Resolution;
 use structured_asn1::limits::Limits;
 use structured_asn1::{Encoding, Parser};
 use structured_base64::{STANDARD, URL_SAFE_NO_PAD};
 use structured_cms::provider::{SignatureAnswer, SignatureProvider};
-use structured_cms::verify::{ContentMode, DocumentBatch};
-use structured_cms::{SignedData, binding, oid, prepare};
+use structured_cms::verify::{CheckError, ContentMode, DocumentBatch};
+use structured_cms::{ErrorCode, SignedData, binding, oid, prepare};
 use structured_jades::{Detached, Document, Failure, Payload, Resolver, Verification};
+use structured_pkix::algorithm::digest::Algorithm;
 use structured_pkix::path::EffectiveKey;
 use structured_signature::jws::{JwsProvider, JwsProviderError};
 use structured_signature::{Memory, MemoryAccount, Work};
@@ -248,6 +250,18 @@ fn cms_answer<P, E: core::fmt::Debug>(provider: &P) -> Option<SignatureAnswer>
 where
     P: for<'s> SignatureProvider<'s, Error = E>,
 {
+    cms_answer_of(provider, provider).expect("the request is admitted")
+}
+
+/// As [`cms_answer`], where `resolver` resolves the signer that `provider`
+/// then checks.
+fn cms_answer_of<P, E: core::fmt::Debug>(
+    resolver: &P,
+    provider: &P,
+) -> Result<Option<SignatureAnswer>, CheckError<E>>
+where
+    P: for<'s> SignatureProvider<'s, Error = E>,
+{
     let memory = ample();
     let parser = Parser::ber(memory.clone());
     let message = SignedData::read(&parser, P256_CMS, 0).expect("a SignedData");
@@ -261,7 +275,7 @@ where
     assert_eq!(certificate.as_bytes(), P256_CERTIFICATE);
     let key = EffectiveKey::standing(certificate.tbs().public_key());
     let scope = binding::Scope::Content(oid::DATA);
-    let ready = prepare::resolve(provider, signer, key, &parent, scope).expect("no refusal");
+    let ready = prepare::resolve(resolver, signer, key, &parent, scope).expect("no refusal");
     let prepare::Preparation::Ready(request) = ready else {
         panic!("the provider takes the signer");
     };
@@ -276,11 +290,59 @@ where
         ContentMode::Carried,
         &parent,
     );
-    let (checks, _) = batch
-        .expect("the request is admitted")
-        .run_carried(&message)
-        .expect("the content is read");
-    checks.checks()[0].signature()
+    let (checks, _) = batch?.run_carried(&message).expect("the content is read");
+    Ok(checks.checks()[0].signature())
+}
+
+/// A signer resolved by one instance belongs to it: another instance of the
+/// same type does not check it.
+#[test]
+fn another_instance_does_not_check_what_one_resolved() {
+    fn refused<P, E: core::fmt::Debug>(resolver: &P, provider: &P)
+    where
+        P: for<'s> SignatureProvider<'s, Error = E>,
+    {
+        let error = cms_answer_of(resolver, provider).expect_err("a foreign signer");
+        assert!(
+            matches!(&error, CheckError::Processing(error) if error.code() == ErrorCode::ProviderMismatch),
+            "{error:?}"
+        );
+    }
+    let policy = only_ecdsa(DigestAlgorithm::Sha256);
+    let provider = || CmsProvider::new(&RustCryptoProvider, &policy);
+    refused(&provider(), &provider());
+    let (one, other) = (AwsLc::default(), AwsLc::default());
+    refused(&one, &other);
+    assert_eq!((one.verified(), other.verified()), (0, 0));
+}
+
+/// SHA3-256 has the length of the SHA-256 that ecdsa-with-SHA256 names, and is
+/// not it.
+#[test]
+fn a_digest_of_the_right_length_is_not_the_named_one() {
+    fn resolved<P, I>(provider: &P, digest: &I) -> bool
+    where
+        P: for<'s> SignatureProvider<'s, Identity = I>,
+    {
+        let parser = Parser::ber(ample());
+        let message = SignedData::read(&parser, P256_CMS, 0).expect("a SignedData");
+        let parent = parser.read(&[], 0).expect("a reader");
+        let key = EffectiveKey::standing(message.certificates()[0].tbs().public_key());
+        let algorithm = message.signers()[0].signature_algorithm();
+        let algorithm = algorithm.require_identifier().expect("an identifier");
+        match provider.resolve_signature(algorithm, digest, key, Encoding::Ber, &parent) {
+            Ok(Resolution::Supported(_)) => true,
+            Ok(Resolution::Malformed) => false,
+            _ => panic!("the algorithm is available"),
+        }
+    }
+    let policy = VerificationPolicy::default();
+    let provider = CmsProvider::new(&RustCryptoProvider, &policy);
+    assert!(resolved(&provider, &DigestAlgorithm::Sha256));
+    assert!(!resolved(&provider, &DigestAlgorithm::Sha3_256));
+    let provider = AwsLc::default();
+    assert!(resolved(&provider, &Algorithm::Sha256));
+    assert!(!resolved(&provider, &Algorithm::Sha3_256));
 }
 
 /// One key signed an XML document, a CMS message and a JWS; three programs
